@@ -1,0 +1,41 @@
+"""The bridge's TypeScript build, as one Bazel action.
+
+`tsc` is what produces `dist/`, and it stays that way. What Bazel adds is the same thing it
+adds to the talk repository: the action's inputs and command are declared, so its output is
+cached by content. A cold `tsc` over this tree is about thirty seconds -- most of it
+instantiating types from the pi-* dependencies -- and that is worth not repeating in a deploy
+that changed only a web asset.
+
+The sources are the whole of `src/` as one action rather than one per file. Splitting it would
+mean reproducing TypeScript's module graph in Bazel, and `tsc` would then be run once per file
+against declarations it had to be told about -- reimplementing the compiler to cache it.
+"""
+
+load("//bazel:tsc.bzl", "tsc_build")
+
+package(default_visibility = ["//visibility:public"])
+
+# The runtime code. `start-bridge.sh` runs `node dist/durable/main.js`, which this produces.
+filegroup(
+    name = "src",
+    srcs = glob(
+        # Only `src/`: `tsconfig.json` has `rootDir: src`, and the installed tree is an input
+        # in its own right. A bare `**/*.ts` matched 4,690 files -- the e2e specs, the tests,
+        # and every `.d.ts` in `node_modules` -- none of which `tsc` compiles.
+        ["src/**/*.ts"],
+    ),
+)
+
+tsc_build(
+    name = "dist.tar",
+    src = ":src",
+    tsconfig = "tsconfig.json",
+    package_json = "package.json",
+    node_modules = "@npm//:node_modules",
+)
+
+# The whole thing, under the name a deploy would ask for.
+filegroup(
+    name = "bridge",
+    srcs = [":dist.tar"],
+)
