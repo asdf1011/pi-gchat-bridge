@@ -11,6 +11,16 @@ build --disk_cache=/var/cache/pi-bridge/bazel
 
 # No remote execution, and no need for a server per checkout's worth of memory.
 startup --host_jvm_args=-Xmx1g
+
+# The server is a persistent JVM per workspace, and the default is to keep it for three hours
+# after the last command. That is not free: a machine with a dozen scratch checkouts ended up
+# with sixteen servers holding three gigabytes between them, ten times what the bridge under
+# test was using. Fifteen minutes is long enough to keep an edit-build-test loop warm and short
+# enough that a forgotten checkout gives its memory back.
+#
+# It applies when the server *starts*, so a server already running keeps its old value until
+# it exits.
+startup --max_idle_secs=900
 build --jobs=2
 
 # A build that prints every action is noise here: there are three of them.
