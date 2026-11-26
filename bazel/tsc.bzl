@@ -12,11 +12,9 @@ file against declarations it had to be told about -- reimplementing `tsc` in ord
 
 def _tsc_impl(ctx):
     out = ctx.actions.declare_file(ctx.attr.name)
+    # One directory artifact, which is also the path the link points at.
     node_modules = ctx.attr.node_modules[DefaultInfo].files
-    # The tree's root, not the first file's directory: a globbed file is inside a package,
-    # so `dirname` of one answers `node_modules/foo` rather than `node_modules`.
-    first = node_modules.to_list()[0].path
-    root = first[:first.index("node_modules/") + len("node_modules")]
+    root = node_modules.to_list()[0].path
 
     # The compiler writes its output beside the sources it compiled from, and the sandbox's
     # inputs are read-only. So the sources are copied into a private tree at their paths

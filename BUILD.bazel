@@ -11,6 +11,7 @@ mean reproducing TypeScript's module graph in Bazel, and `tsc` would then be run
 against declarations it had to be told about -- reimplementing the compiler to cache it.
 """
 
+load("//bazel:deps.bzl", "dir_artifact")
 load("//bazel:tsc.bzl", "tsc_build")
 
 package(default_visibility = ["//visibility:public"])
@@ -26,12 +27,20 @@ filegroup(
     ),
 )
 
+# The installed packages as one opaque directory artifact rather than 17,678 declared files.
+# Nothing in this repository edits them; `tsc` reads the tree by module resolution.
+dir_artifact(
+    name = "node_modules",
+    anchor = "@npm//:root",
+    subdir = "node_modules",
+)
+
 tsc_build(
     name = "dist.tar",
     src = ":src",
     tsconfig = "tsconfig.json",
     package_json = "package.json",
-    node_modules = "@npm//:node_modules",
+    node_modules = ":node_modules",
 )
 
 # The whole thing, under the name a deploy would ask for.

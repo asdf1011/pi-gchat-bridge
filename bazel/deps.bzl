@@ -37,23 +37,71 @@ def _node_modules_impl(rctx):
     if result.return_code != 0:
         fail("npm ci failed:\n%s\n%s" % (result.stdout[-4000:], result.stderr[-4000:]))
 
+    rctx.file("marker", "")
     rctx.file(
         "BUILD.bazel",
         "\n".join([
             'package(default_visibility = ["//visibility:public"])',
             "",
-            "# The installed tree, as one target -- the same role `@localvqe//:tree` plays in",
-            "# the talk repository. The build names this and nothing else; which packages are",
-            "# in it is the lockfile's business.",
-            "filegroup(",
-            '    name = "node_modules",',
-            '    srcs = glob(["node_modules/**"], allow_empty = False),',
+            "# The installed tree, as ONE file: `marker`, an empty file, representing the whole",
+            "# directory. Nothing reads it. Its purpose is that a `glob([\"node_modules/**\"])`",
+            "# makes 17,678 declared inputs, and every server start then spends half a minute",
+            "# walking them -- for a tree that is never edited file by file and is only ever read",
+            "# as a blob by the compiler.",
+            'filegroup(',
+            '    name = "root",',
+            '    srcs = ["marker"],',
             ")",
             "",
-            'filegroup(name = "root", srcs = [":node_modules"])',
             "",
         ]),
     )
+
+
+# --- the directory artifact --------------------------------------------------
+#
+# The repository above is one target. This rule turns it into ONE input artifact: a declared
+# directory, which Bazel does not enumerate. The difference is measurable -- as a `glob` the
+# tree is 17,678 declared files and every server start configures 17,798 targets; as a tree
+# artifact it is a single path whose contents the compiler reads for itself.
+#
+# The tree is opaque by nature: nothing in this repository edits a file inside `node_modules`,
+# and nothing resolves against it except `tsc`, which walks it the way Node does.
+
+def _dir_impl(ctx):
+    out = ctx.actions.declare_directory(ctx.attr.name)
+    # The repository root, derived from the directory a declared file is in. `path` is
+    # execroot-relative and the action runs from the execroot, so it is usable as-is;
+    # `short_path` would carry a `../` that steps outside.
+    repo = ctx.file.anchor.path.rsplit("/", 1)[0]
+    tree = repo + "/" + ctx.attr.subdir
+    ctx.actions.run_shell(
+        outputs = [out],
+        inputs = [ctx.file.anchor],
+        command = "set -euo pipefail; mkdir -p '%s'; cp -a '%s/.' '%s/'" % (out.path, tree, out.path),
+        progress_message = "Copying %s into one artifact" % ctx.attr.subdir,
+        # Not sandboxed, and this is the one thing that made the whole approach possible: a
+        # sandbox mounts only what an action *declares*, so a sibling directory of the declared
+        # file is simply absent and `cp` fails. `no-sandbox` runs the action in the execroot,
+        # where the repository was written.
+        #
+        # The cost is honest to state: the action reads a path beside its declared input rather
+        # than the input itself, so Bazel cannot verify the bytes it copies. That is acceptable
+        # only because the tree is produced by this build's own repo rule and is read-only
+        # afterwards -- no other action writes to it.
+        execution_requirements = {"no-sandbox": "1"},
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+
+dir_artifact = rule(
+    implementation = _dir_impl,
+    attrs = {
+        "anchor": attr.label(allow_single_file = True, mandatory = True, doc = "Any file in the fetched repository."),
+        "subdir": attr.string(mandatory = True, doc = "The directory to take, relative to that repository."),
+    },
+    doc = """A fetched repository's directory, as one opaque build input.""",
+)
 
 
 node_modules = repository_rule(
