@@ -2355,6 +2355,22 @@ let talkPaused = false;
  */
 let micState = 'off';
 let speechFrame;
+/**
+ * Whether the app has said its microphone half is listening for `listen`.
+ *
+ * Not the frame's `readyState`: `speech.html` reaches "complete" long before `listen.js` — which
+ * is imported after two awaited modules — registers the listener that answers `listen`. Posting
+ * into that gap is silent: the message goes to a window with nothing listening, and talking mode
+ * comes up lit and deaf. The app says `ready` at the end of `listen.js`, once the listener exists,
+ * so that is what the control waits for.
+ */
+let speechReady = false;
+/** Set while the frame is loading and the app has not announced itself yet. */
+let speechLoading = false;
+/** Fires if `ready` never arrives, so a dead frame cannot leave the control disabled forever. */
+let speechReadyTimer;
+/** How long to wait for the app before treating it as broken. Generous: it is a cold model cache. */
+const SPEECH_READY_MS = 20_000;
 let spokenWords = [];      // the ranges being highlighted, in reading order
 let highlight;
 
@@ -2477,6 +2493,47 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => { void probeEnvironment(); }, 60_000);
 
 /**
+ * Paint the talk button from what the app has said about itself.
+ *
+ * The button is the only control for a mode whose microphone half needs a module to finish loading
+ * before it can be told anything. Disabling it until `ready` is what keeps the reader from pressing
+ * a button that would otherwise switch a mode on and quietly fail to hear anything; the tooltip
+ * says why it cannot be pressed yet, because a control that is off and silent is the worst of both.
+ *
+ * `failed` is not the same as "still loading": a frame that never announces itself is broken, and
+ * saying so is more useful than a button that stays disabled.
+ */
+function paintTalkReady() {
+  const waiting = speechLoading && !speechReady;
+  talk.disabled = waiting;
+  if (waiting) {
+    talk.title = 'Loading speech…';
+    talk.setAttribute('aria-label', 'Loading speech');
+    return;
+  }
+  if (!talk.classList.contains('failed')) {
+    talk.title = talkOn ? 'Stop reading answers aloud' : 'Read answers aloud';
+    talk.setAttribute('aria-label', talkOn ? 'Stop reading answers aloud' : 'Read answers aloud');
+  }
+}
+
+/**
+ * The app loaded but never said it was ready.
+ *
+ * Named rather than inline so the deadline's body is one thing, exercised once: a test that
+ * re-created these statements would be testing its own copy.
+ */
+function speechNeverStarted() {
+  if (speechReady) return;
+  speechLoading = false;
+  paintTalkReady();
+  talk.classList.add('failed');
+  talk.title = 'Speech app did not start';
+  indicator?.classList.add('failed');
+  console.warn('speech: the app never sent `ready`');
+}
+
+/**
  * Turn talking mode on or off.
  *
  * On means: find the speech app, load it once, and start reading the block being written. Off
@@ -2487,6 +2544,15 @@ async function setTalking(on) {
   talk.setAttribute('aria-pressed', on ? 'true' : 'false');
   talk.classList.remove('failed');
   talk.title = on ? 'Stop reading answers aloud' : 'Read answers aloud';
+  // Turning it *off* is always possible, so the control must not be left disabled with no way
+  // back. Turning it on leaves the loading state to `ensureSpeechFrame`, which is the only place
+  // that knows whether the app can hear yet.
+  if (!on) {
+    speechLoading = false;
+    clearTimeout(speechReadyTimer);
+    speechReadyTimer = undefined;
+    paintTalkReady();
+  }
   showIndicator(on);
   refreshSendButton();
   void keepAwake(on);
@@ -2501,10 +2567,24 @@ async function setTalking(on) {
     // cleared here rather than waiting for the app's `listening: off`, because a dead frame never
     // sends one and the icon would otherwise stay lit after the mode was switched off.
     setMicState('off');
-    speechFrame?.contentWindow?.postMessage({ type: 'listen', on: false }, '*');
+    // Only worth saying to an app that could hear it. Before `ready` there is no listener, and the
+    // microphone was never opened, so the message would go nowhere — and claiming to have closed
+    // something that was never opened is how a later `listen` gets dropped by the app's own guard.
+    if (speechReady) speechFrame?.contentWindow?.postMessage({ type: 'listen', on: false }, '*');
     return;
   }
   await ensureSpeechFrame();
+  // An already-loaded frame does not announce itself again — it only says `ready` once, when its
+  // module runs. So switching the mode back on has to hand over here, or the second "on" is silent:
+  // the frame is loaded, nothing calls through, and the mode looks on with no microphone. The
+  // first load takes the other path, where `ready` calls this once the app can hear it.
+  if (speechReady) {
+    afterSpeechFrame();
+  } else {
+    // Still starting. `ready` calls `afterSpeechFrame` when it arrives; the button says so.
+    speechLoading = true;
+    paintTalkReady();
+  }
   // Straight away, not "the next time an answer arrives": pressing the button is a request to hear
   // something now, so the last answer is read. If a turn is mid-flight the streamed path will speak
   // it as sentences complete, and speaking the stored copy as well would say it twice.
@@ -2580,7 +2660,12 @@ function afterSpeechFrame() {
   // transcript *means* is this page's decision, which is why the app never submits anything itself.
   // Paused means paused: the frame finishing its load while the reader has already paused must not
   // quietly reopen the device the pause button closed.
-  if (!talkPaused) speechFrame?.contentWindow?.postMessage({ type: 'listen', on: true }, '*');
+  // Only once the app has said it is listening for this. Posting earlier is silent, not queued:
+  // the message goes to a window with no listener and is gone. `ready` is the app's own word for
+  // "the listener is installed", so it is the only safe moment to send this.
+  if (!talkPaused && speechReady) {
+    speechFrame?.contentWindow?.postMessage({ type: 'listen', on: true }, '*');
+  }
   if (liveText.trim() !== '') {
     // The same hand-over the stream uses, done once for what the stream said before we could
     // hear it. `talkBlock` is empty, so this is a new block rather than a restart, and the app's
@@ -2656,7 +2741,15 @@ async function ensureSpeechFrame() {
     // Waiting on the frame's own location, not on `readyState`: `about:blank` reports
     // "complete" immediately, so the obvious guard passes before the navigation has begun.
     const target = new URL(url, location.href).href;
-    if (speechFrame.src === '' || speechFrame.src === 'about:blank') speechFrame.src = url;
+    if (speechFrame.src === '' || speechFrame.src === 'about:blank') {
+      speechLoading = true;
+      paintTalkReady();
+      // A frame that never announces itself is broken, not slow. Time out into `failed` rather than
+      // leaving the control disabled — "still loading" forever is indistinguishable from a hang.
+      clearTimeout(speechReadyTimer);
+      speechReadyTimer = setTimeout(speechNeverStarted, SPEECH_READY_MS);
+      speechFrame.src = url;
+    }
     const deadline = Date.now() + 20_000;
     while (Date.now() < deadline) {
       const href = speechFrame.contentWindow?.location?.href ?? '';
@@ -2669,6 +2762,19 @@ async function ensureSpeechFrame() {
       if (event.source !== speechFrame.contentWindow) return;
       const data = event.data;
       if (data === null || typeof data !== 'object') return;
+      // The app's own word that its microphone half is listening for `listen`. This is the moment
+      // the mode can actually be told anything, so it is both the point the control becomes usable
+      // and the point a pending "turn the mode on" is finally sent.
+      if (data.type === 'ready') {
+        speechReady = true;
+        speechLoading = false;
+        clearTimeout(speechReadyTimer);
+        speechReadyTimer = undefined;
+        talk.classList.remove('failed');
+        paintTalkReady();
+        if (talkOn) afterSpeechFrame();
+        return;
+      }
       if (data.type === 'models') applyModelOptions(data);
       if (data.type === 'word') highlightWord(Number(data.index));
       if (data.type === 'started') setSpeaking(true);
@@ -2710,21 +2816,29 @@ async function ensureSpeechFrame() {
         submitHeard(data.text);
         return;
       }
-      if (data.type === 'error') {
+      // Two names for one thing. `error` is the speaking half failing; `listen-error` is the
+      // microphone half. Both mean the mode is not doing what its icon claims, so both are shown
+      // the same way — `listen-error` used to match nothing here and a refused microphone was
+      // reported to a page that never read it, which reads exactly like a mode that works.
+      if (data.type === 'error' || data.type === 'listen-error') {
+        const failing = data.type === 'listen-error' ? 'Microphone' : 'Speech';
         // A microphone that animates while nothing is audible is worse than no icon: say so.
-        setSpeaking(false);
+        if (data.type === 'error') setSpeaking(false);
+        else { setMicState('off'); }
         talk.classList.add('failed');
-        talk.title = `Speech failed: ${String(data.message ?? 'unknown error')}`;
+        talk.title = `${failing} failed: ${String(data.message ?? 'unknown error')}`;
         indicator?.classList.add('failed');
-        console.warn('speech app error:', data.message);
+        refreshIndicatorLabel();
+        console.warn(`speech app ${data.type}:`, data.message);
       }
     });
   })();
   try { await speechFrameLoading; } finally { speechFrameLoading = undefined; }
   if (speechFrame.src !== '') speechFrame.dataset.loaded = 'true';
-  // Only ever set by `setTalking`'s load, which is the call that has something to say the moment
-  // the frame can hear it; the per-message Read button has already decided what to speak.
-  if (talkOn) afterSpeechFrame();
+  // Deliberately *not* `afterSpeechFrame()`: the document being loaded says nothing about whether
+  // `listen.js` has registered the listener that answers `listen`. The app says `ready` when it
+  // has, and that message is what calls through — so there is one moment the mode can start, and
+  // it is the one the app chose. A frame that never gets there is reported rather than assumed.
   return speechFrame;
 }
 
@@ -4107,18 +4221,20 @@ document.getElementById('talk-indicator').onclick = () => {
     // The microphone paused with the reading, so it resumes with it. Same message, same frame:
     // the app owns the device, and a page that opened it twice would either be ignored or fight
     // itself for the mic.
-    speechFrame?.contentWindow?.postMessage({ type: 'listen', on: true }, '*');
-    speechFrame?.contentWindow?.postMessage({ type: 'resume' }, '*');
+    if (speechReady) {
+      speechFrame?.contentWindow?.postMessage({ type: 'listen', on: true }, '*');
+      speechFrame?.contentWindow?.postMessage({ type: 'resume' }, '*');
+    }
     return;
   }
   talkPaused = true;
   talk.classList.add('paused');
   showIndicator(true);
-  speechFrame?.contentWindow?.postMessage({ type: 'pause' }, '*');
+  if (speechReady) speechFrame?.contentWindow?.postMessage({ type: 'pause' }, '*');
   // Closed while paused, not left open and ignored: `pause` only stops playback, and a microphone
   // still recording after "pause" is a mode still listening to the room. What was already heard
   // arrives as `heard` after the app closes the device, and is held in the composer.
-  speechFrame?.contentWindow?.postMessage({ type: 'listen', on: false }, '*');
+  if (speechReady) speechFrame?.contentWindow?.postMessage({ type: 'listen', on: false }, '*');
   setMicState('off');
   setSpeaking(false);
 };

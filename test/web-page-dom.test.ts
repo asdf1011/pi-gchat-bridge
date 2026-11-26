@@ -3291,6 +3291,25 @@ async function turnTalkOn(h: Harness): Promise<void> {
     new h.dom.window.MouseEvent("click", { bubbles: true }),
   );
   await h.settle();
+  // The app announces that its microphone half is listening for `listen`, which is the moment the
+  // mode may be told anything. The real app sends this at the end of `listen.js`; the page waits
+  // for it rather than guessing from the document's `readyState`, because `speech.html` is
+  // "complete" long before that module has run. Every test that turns the mode on gets the same
+  // announcement the real app makes, so what is asserted is the page's behaviour, not the harness'.
+  await sayReady(h);
+}
+
+/** The speech app's `ready` message, once it can answer `listen`. */
+async function sayReady(h: Harness): Promise<void> {
+  const frame = h.dom.window.document.getElementById("speech-host") as HTMLIFrameElement | null;
+  if (frame?.contentWindow === null || frame?.contentWindow === undefined) return;
+  h.dom.window.dispatchEvent(
+    new h.dom.window.MessageEvent("message", {
+      data: { type: "ready", listen: true },
+      source: frame.contentWindow as Window,
+    }),
+  );
+  await h.settle();
 }
 
 /** Let the page's `requestAnimationFrame` callbacks run: jsdom's never fire on their own. */
@@ -3458,6 +3477,72 @@ async function fromSpeech(h: Harness, data: unknown): Promise<void> {
 function indicatorEl(h: Harness): HTMLElement {
   return h.dom.window.document.getElementById("talk-indicator") as HTMLElement;
 }
+
+test("nothing is asked of the app until it says it is ready", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
+    const button = () => h!.dom.window.document.getElementById("talk") as HTMLButtonElement;
+
+    // Switching the mode on loads the frame; the document being "complete" is *not* the app
+    // saying it can hear. This is the bug that was shipped: `listen` was posted the moment the
+    // frame loaded, into a window whose `listen.js` had not run yet, and the message was gone.
+    button().dispatchEvent(new h.dom.window.MouseEvent("click", { bubbles: true }));
+    await h.settle();
+
+    assert.equal(listening(h), undefined, "no `listen` before the app announces itself");
+    assert.equal(button().disabled, true, "and the control says so by being unusable");
+    assert.match(button().title, /loading/i);
+
+    await sayReady(h);
+    assert.equal(listening(h), true, "once ready, the microphone is asked for");
+    assert.equal(button().disabled, false, "and the control is usable again");
+  } finally {
+    h?.close();
+  }
+});
+
+test("an app that never announces itself is reported, not left loading forever", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
+    const button = () => h!.dom.window.document.getElementById("talk") as HTMLButtonElement;
+
+    button().dispatchEvent(new h.dom.window.MouseEvent("click", { bubbles: true }));
+    await h.settle();
+    assert.equal(button().disabled, true);
+
+    // The deadline is 20 s of real time; call the same function it is armed with, so this tests
+    // the code that runs rather than a copy of its statements.
+    (h.dom.window as unknown as { speechNeverStarted(): void }).speechNeverStarted();
+    await h.settle();
+    assert.equal(button().disabled, false, "a broken app does not leave the control disabled");
+    assert.ok(button().classList.contains("failed"), "it is shown as failed instead");
+    assert.match(button().title, /did not start/);
+  } finally {
+    h?.close();
+  }
+});
+
+test("a microphone the app refuses is shown, not swallowed", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
+    await turnTalkOn(h);
+    await sayReady(h);
+
+    // `listen-error` is the microphone half's name for a failure. It used to match nothing in the
+    // page, so a refused microphone looked exactly like a working, silent one.
+    await fromSpeech(h, { type: "listen-error", message: "Permission denied" });
+
+    const button = h.dom.window.document.getElementById("talk") as HTMLButtonElement;
+    assert.ok(button.classList.contains("failed"), "the failure is on the control");
+    assert.match(button.title, /Microphone failed: Permission denied/);
+    assert.ok(indicatorEl(h).classList.contains("failed"), "and on the floating indicator");
+  } finally {
+    h?.close();
+  }
+});
 
 test("the microphone is opened with the mode, and closed with it", async () => {
   let h: Harness | undefined;
