@@ -3302,7 +3302,10 @@ async function turnTalkOn(h: Harness): Promise<void> {
 /** The speech app's `ready` message, once it can answer `listen`. */
 async function sayReady(h: Harness): Promise<void> {
   const frame = h.dom.window.document.getElementById("speech-host") as HTMLIFrameElement | null;
-  if (frame?.contentWindow === null || frame?.contentWindow === undefined) return;
+  // Returning silently here hid a real fault for a while: a test that expected the page to react
+  // to `ready` passed through with no `ready` ever sent, and then failed on a symptom two steps
+  // away. A missing frame is a harness fault and should say so.
+  assert.ok(frame?.contentWindow, "the speech frame exists before `ready` is sent");
   h.dom.window.dispatchEvent(
     new h.dom.window.MessageEvent("message", {
       data: { type: "ready", listen: true },
@@ -3677,3 +3680,4 @@ test("the talk button shows a loading state until the app can hear", async () =>
     h?.close();
   }
 });
+

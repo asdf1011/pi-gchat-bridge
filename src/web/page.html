@@ -2641,7 +2641,13 @@ async function setTalking(on) {
   // Straight away, not "the next time an answer arrives": pressing the button is a request to hear
   // something now, so the last answer is read. If a turn is mid-flight the streamed path will speak
   // it as sentences complete, and speaking the stored copy as well would say it twice.
-  if (liveText === '') speakLatestAnswer();
+  //
+  // Only once the app can hear it. Posting `speak` before `ready` is the same race as posting
+  // `listen` before it -- the message goes to a window with no listener and is gone -- and this
+  // is exactly where it happened: the first press after a cold load sent `speak` into the dark,
+  // the app never reported `started`, and nothing was read. When the app is not ready yet,
+  // `afterSpeechFrame` reads the answer instead (see `ready`).
+  if (liveText === '' && speechReady) speakLatestAnswer();
   // Unless we are mid-turn, in which case the stream is already ahead of us: the block being
   // written is handed over in `afterSpeechFrame` because the frame was not listening until now,
   // and the status of whatever the turn is running waits behind it — see `speakStatus`.
@@ -2726,7 +2732,11 @@ function afterSpeechFrame() {
     speakStreamingBlock(liveText);
     return;
   }
-  speakStatus(statusLine);
+  // Nothing in flight: this is the moment `setTalking` could not read the last answer, because
+  // the frame was not ready when it asked. A status line is worth saying, but an answer already
+  // on screen is what the reader pressed the button for.
+  if (speakStatus(statusLine)) return;
+  speakLatestAnswer();
 }
 
 /**
@@ -2736,6 +2746,9 @@ function afterSpeechFrame() {
  * the per-message Read button gives it, minus the button.
  */
 function speakLatestAnswer() {
+  // The same guard as every other post to the app: before `ready` the window has no listener and
+  // a message posted to it is gone. `afterSpeechFrame` is the caller that matters here.
+  if (!speechReady) return;
   const rows = log.querySelectorAll('.msg.pi .bubble');
   const target = rows.length > 0 ? rows[rows.length - 1] : null;
   if (target === null) return;
@@ -3048,9 +3061,9 @@ function speakStreamingBlock(text) {
  */
 function speakStatus(line) {
   const text = String(line || '').trim();
-  if (!talkOn || speechFrame?.contentWindow === undefined) return;
-  if (text === '' || text === spokenStatus) return;
-  if (liveText.trim() !== '') return;
+  if (!talkOn || speechFrame?.contentWindow === undefined) return false;
+  if (text === '' || text === spokenStatus) return false;
+  if (liveText.trim() !== '') return false;
   spokenStatus = text;
   talkBlock = '';
   talkBlockId += 1;
@@ -3058,6 +3071,7 @@ function speakStatus(line) {
     { type: 'speak', text, block: talkBlockId, interrupt: true },
     '*',
   );
+  return true;
 }
 
 /** Flush whatever a block ended on, which has no closing punctuation to make it "complete". */
