@@ -2490,7 +2490,13 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Every minute is often enough to notice a rebuild and rare enough to cost nothing.
-setInterval(() => { void probeEnvironment(); }, 60_000);
+//
+// `unref` where the host has it: a browser does not care, but a test that loads this page
+// under jsdom does. An interval is a live handle, and the 114 tests in `web-page-dom` each
+// leave one behind -- so the run finished every assertion and then never exited, which Bazel
+// reports as a failing test because the process outlives its own results.
+const environmentProbe = setInterval(() => { void probeEnvironment(); }, 60_000);
+environmentProbe?.unref?.();
 
 /**
  * Paint the talk button from what the app has said about itself.
@@ -2748,6 +2754,11 @@ async function ensureSpeechFrame() {
       // leaving the control disabled — "still loading" forever is indistinguishable from a hang.
       clearTimeout(speechReadyTimer);
       speechReadyTimer = setTimeout(speechNeverStarted, SPEECH_READY_MS);
+      // A browser does not care, but a test that loads this page under jsdom does: a pending
+      // 20-second timer is a live handle, and 114 tests each leaving one holds the process open
+      // long after the last assertion has run. `unref` says the timer must not be a reason to
+      // keep running -- it still fires, it just does not keep the loop alive.
+      speechReadyTimer?.unref?.();
       speechFrame.src = url;
     }
     const deadline = Date.now() + 20_000;

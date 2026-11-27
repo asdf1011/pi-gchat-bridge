@@ -39,6 +39,7 @@ import {
   MAX_WEB_IMAGE_BYTES,
   MAX_WEB_IMAGES,
   WEB_ICON,
+  WEB_ICON_PNG,
   WEB_RENDER_OPTIONS,
   WEBUI_SEARCH_ORIGIN,
   webPage,
@@ -229,6 +230,15 @@ export interface WebRouteOptions {
    */
   speechAppFor?: (conversationId: number) => string | undefined;
   /**
+   * A talking-mode app file, resolved to a path on disk.
+   *
+   * One directory for the deployment rather than one per conversation: the app is a build
+   * output (see `BRIDGE_TALK_DIR`), so its version is whatever was built, not whatever a
+   * conversation happened to write. `speechAppFor` above remains for an app installed into a
+   * conversation's artifacts, and is only consulted when this returns nothing.
+   */
+  talkFileFor?: (relative: string) => string | undefined;
+  /**
    * An app file, resolved to a path on disk for serving from *this* origin.
    *
    * Same-origin because cross-origin isolation is inherited only by same-origin frames: a
@@ -320,6 +330,24 @@ export async function handleWebRequest(
     res.end(req.method === "HEAD" ? undefined : WEB_ICON);
     return true;
   }
+
+  // The rasterised icons the manifest names. Matched by suffix for the same reason as the
+  // favicon above: the manifest is generated per mount and points at whichever root this
+  // request arrived under, so the path here is decoration — the file name is the key.
+  const png = Object.keys(WEB_ICON_PNG).find((name) => path.endsWith(name));
+  if ((req.method === "GET" || req.method === "HEAD") && png !== undefined) {
+    const body = WEB_ICON_PNG[png]!;
+    res.writeHead(200, {
+      "Content-Type": "image/png",
+      "Content-Length": String(body.byteLength),
+      // Same day as the SVG: a build artifact that changes rarely, and a deploy is allowed to
+      // be a day late on an icon.
+      "Cache-Control": "public, max-age=86400",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end(req.method === "HEAD" ? undefined : body);
+    return true;
+  }
   // --- The installable app ---
   //
   // The manifest is generated per request, because the page is mount-agnostic and a
@@ -338,7 +366,25 @@ export async function handleWebRequest(
       res.end(JSON.stringify({ ok: false, error: "not found" }));
       return true;
     }
-    const body = webManifest({ root, icon: `${root}favicon.svg` });
+    // `bare` is true only when installing at the origin root, where the hostname is
+    // the bridge's own. Behind `/pi/web/` the origin is shared, and an icon named after
+    // the product would claim more than this mount owns.
+    // The size and the purpose are both in the file names (`icon-maskable-512.png`), so the
+    // manifest cannot claim something the file is not — a size it does not have is a blurred
+    // tile, and `maskable` on an icon drawn to the edge gets its crust cropped off.
+    const pngIcons: { src: string; size: number; maskable: boolean }[] = [];
+    for (const name of Object.keys(WEB_ICON_PNG)) {
+      const size = Number(/-(\d+)\.png$/.exec(name)?.[1] ?? 0);
+      if (size > 0) {
+        pngIcons.push({ src: `${root}${name.replace(/^\//, "")}`, size, maskable: name.includes("-maskable-") });
+      }
+    }
+    const body = webManifest({
+      root,
+      icon: `${root}favicon.svg`,
+      pngIcons,
+      bare: root === "/",
+    });
     res.writeHead(200, {
       "Content-Type": "application/manifest+json; charset=utf-8",
       // Cheap to revalidate, and it must be: the bytes differ per mount, so a
@@ -614,6 +660,36 @@ export async function handleWebRequest(
     return true;
   }
 
+  // The talking-mode app, at one path for the whole deployment. Deliberately the same headers
+  // as an app file: it is framed by the chat page, so it has to be frameable by this origin and
+  // no other, and it needs the isolation headers for its wasm threads (see below).
+  const talkFile = /^\/talk\/(.+)$/.exec(path);
+  if ((req.method === "GET" || req.method === "HEAD") && talkFile) {
+    const file = options.talkFileFor?.(talkFile[1] ?? "");
+    let body: Buffer;
+    try {
+      if (file === undefined) throw new Error("no talk app");
+      body = fs.readFileSync(file);
+    } catch {
+      res.writeHead(404).end("not found");
+      return true;
+    }
+    res.writeHead(200, {
+      "Content-Type": appFileType(file),
+      "Content-Length": String(body.byteLength),
+      // The app is versioned by its build stamp in `app.json`, which the page reads with
+      // `no-store`; caching the *files* would let a frame and its modules drift apart.
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "frame-ancestors 'self'",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "Cross-Origin-Opener-Policy": "same-origin",
+      "Cross-Origin-Embedder-Policy": "require-corp",
+    });
+    res.end(req.method === "HEAD" ? undefined : body);
+    return true;
+  }
+
   const appFile = /^\/apps\/(\d+)\/([^/]+)\/(.+)$/.exec(path);
   if ((req.method === "GET" || req.method === "HEAD") && appFile) {
     const [, conv, app, relative] = appFile;
@@ -663,7 +739,12 @@ export async function handleWebRequest(
 
   const speechApp = /^\/api\/c\/(\d+)\/speech$/.exec(api);
   if (req.method === "GET" && speechApp) {
-    const url = options.speechAppFor?.(Number(speechApp[1]));
+    // `/talk/` first: it is the app the build produced, the same one for every conversation. The
+    // conversation scan is the fallback, for a deployment that installed an app into a
+    // conversation's artifacts instead -- and it stays a scan rather than becoming a hard
+    // requirement, because a conversation with no artifacts should still be able to talk.
+    const built = options.talkFileFor?.("speech.html") === undefined ? "" : "/talk/speech.html";
+    const url = built !== "" ? built : options.speechAppFor?.(Number(speechApp[1]));
     res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     res.end(JSON.stringify({ url: url ?? "" }));
     return true;

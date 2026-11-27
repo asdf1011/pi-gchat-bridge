@@ -41,6 +41,13 @@ const artifactsBaseUrl = process.env.BRIDGE_ARTIFACTS_BASE_URL ?? "";
  */
 const artifactsDir = (process.env.BRIDGE_ARTIFACTS_DIR ?? "").trim();
 /**
+ * The talking-mode app, as one directory for the deployment.
+ *
+ * Built by `webtalk.git` (`./build.sh`) and served at `/talk/`. Empty means it has not been
+ * built, and talking mode reports that rather than framing a page that will fail to load.
+ */
+const talkDir = (process.env.BRIDGE_TALK_DIR ?? "").trim();
+/**
  * Where the artifact listener is, when this process should proxy to it.
  *
  * Set only when `BRIDGE_ARTIFACTS_BASE_URL` is empty: that is the deployment
@@ -182,6 +189,10 @@ const server = http.createServer(  serveRoutes({
                 const dir = appDirOf(path.join(artifactsDir, "conversation", String(conversationId)), app);
                 return dir === undefined ? undefined : resolveAppFile(dir, relative);
               },
+              // `/talk/`: the app the build produced, resolved with the same containment check
+              // an app file gets -- `relative` comes from the URL, so `../` must not escape.
+              talkFileFor: (relative: string): string | undefined =>
+                talkDir === "" ? undefined : resolveAppFile(talkDir, relative),
               speechAppFor: (conversationId: number): string | undefined => {
                 const dir = path.join(artifactsDir, "conversation", String(conversationId));
                 let names: string[];

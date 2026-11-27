@@ -32,6 +32,15 @@ export interface Config {
    * leaves the mtime walk as the only witness.
    */
   artifactsDir: string;
+  /**
+   * Where the talking-mode app lives, or empty when it has not been built.
+   *
+   * One directory for the whole deployment: `webtalk.git` builds it, and every conversation
+   * frames the same files. Serving it from here rather than from a conversation's artifacts is
+   * what makes the app's version a property of the build instead of of whichever conversation
+   * last wrote one.
+   */
+  talkDir: string;
   stateFile: string;
   /** Steer: how long to wait for an in-flight tool call before aborting to redirect (ms). */
   steerWaitMs: number;
@@ -130,6 +139,15 @@ export function loadConfig(): Config {
   // behind the operator's back.
   const artifactsDir = (process.env.BRIDGE_ARTIFACTS_DIR ?? "").trim();
 
+  // Where the talking-mode app is served from. Empty by default: a checkout that has never
+  // built it should say "no speech app" rather than serve a frame that fails to load.
+  //
+  // A build output, not a conversation's artifact: `webtalk.git` builds it (`./build.sh`), and
+  // it is the same app for every conversation. The scan of conversation artifacts that used to
+  // find one is gone -- it made the app that talks a property of whichever conversation happened
+  // to have written it, at whatever version, with `ready` and `listen` agreeing only by luck.
+  const talkDir = (process.env.BRIDGE_TALK_DIR ?? "").trim();
+
   return {
     serviceAccountPath,
     pubsubSubscription: process.env.PUBSUB_SUBSCRIPTION ?? "",
@@ -138,6 +156,7 @@ export function loadConfig(): Config {
     trustedProxy: process.env.BRIDGE_TRUSTED_PROXY ?? "",
     cwd,
     artifactsDir: artifactsDir === "" ? "" : path.resolve(artifactsDir),
+    talkDir: talkDir === "" ? "" : path.resolve(talkDir),
     stateFile,
     steerWaitMs: Number(process.env.BRIDGE_STEER_WAIT_MS ?? 10_000),
     allowedSpaces: listEnv("ALLOWED_SPACES"),

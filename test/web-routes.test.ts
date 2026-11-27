@@ -96,7 +96,11 @@ interface Served {
 }
 
 /** A real socket, so the SSE and body-reading paths are exercised as they are. */
-async function serve(seam: SessionHost, artifactsBaseUrl?: string): Promise<Served> {
+async function serve(
+  seam: SessionHost,
+  artifactsBaseUrl?: string,
+  extra: { talkFileFor?: (relative: string) => string | undefined; speechAppFor?: (id: number) => string | undefined } = {},
+): Promise<Served> {
   const server = http.createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? "/", "http://localhost");
@@ -105,6 +109,7 @@ async function serve(seam: SessionHost, artifactsBaseUrl?: string): Promise<Serv
         model: { provider: "p", modelId: "m" },
         who: { email: "someone@example.com" },
         ...(artifactsBaseUrl === undefined ? {} : { artifactsBaseUrl }),
+        ...extra,
       });
       if (!handled) {
         res.writeHead(404, { "Content-Type": "application/json" });
@@ -878,5 +883,104 @@ test("a reply and a resolve post to the thread, and the thread carries the answe
     assert.equal((await resolved.json() as { resolved: boolean }).resolved, true);
   } finally {
     await served.close();
+  }
+});
+
+// --- the talking-mode app, at /talk/ -----------------------------------------
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { resolveAppFile } from "../src/durable/apps.js";
+
+/** A built talk app in a temp directory, plus the resolver the host would give. */
+function builtTalk(): { dir: string; talkFileFor: (relative: string) => string | undefined; clean(): void } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "talk-"));
+  fs.writeFileSync(path.join(dir, "speech.html"), "<!doctype html><title>Speech</title>");
+  fs.writeFileSync(path.join(dir, "listen.js"), "export {};\n");
+  fs.mkdirSync(path.join(dir, "models"));
+  fs.writeFileSync(path.join(dir, "models", "vad.gguf"), "w");
+  return {
+    dir,
+    talkFileFor: (relative) => resolveAppFile(dir, relative),
+    clean: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test("/talk/ serves the built app, with the headers its wasm needs", async () => {
+  const talk = builtTalk();
+  try {
+    const served = await serve({} as SessionHost, undefined, { talkFileFor: talk.talkFileFor });
+    try {
+      const response = await fetch(`${served.base}/talk/speech.html`);
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get("content-type") ?? "", /text\/html/);
+      // Isolation is inherited by a same-origin frame only from a document that carries both --
+      // without them the app's wasm threads cannot start, and it reports only "could not load
+      // the speech model".
+      assert.equal(response.headers.get("cross-origin-opener-policy"), "same-origin");
+      assert.equal(response.headers.get("cross-origin-embedder-policy"), "require-corp");
+      assert.equal(response.headers.get("cross-origin-resource-policy"), "same-origin");
+
+      // A nested file, because the models are served from beside the pages.
+      const model = await fetch(`${served.base}/talk/models/vad.gguf`);
+      assert.equal(model.status, 200);
+    } finally {
+      await served.close();
+    }
+  } finally {
+    talk.clean();
+  }
+});
+
+test("/talk/ cannot be walked out of", async () => {
+  const talk = builtTalk();
+  try {
+    const served = await serve({} as SessionHost, undefined, { talkFileFor: talk.talkFileFor });
+    try {
+      // `relative` comes straight from the URL, so anything that escapes the app directory has
+      // to be refused -- the same containment check an app file gets.
+      for (const attempt of ["../package.json", "..%2F..%2Fetc%2Fpasswd", "/etc/passwd"]) {
+        const response = await fetch(`${served.base}/talk/${attempt}`);
+        assert.notEqual(response.status, 200, `${attempt} must not be served`);
+      }
+    } finally {
+      await served.close();
+    }
+  } finally {
+    talk.clean();
+  }
+});
+
+test("the speech app is /talk/ when it is built, and the conversation's app otherwise", async () => {
+  const talk = builtTalk();
+  const scanned = (): string => "/apps/7/webtalk/speech.html";
+  try {
+    // Built: one path for every conversation, whoever is asking.
+    const withTalk = await serve({} as SessionHost, undefined, {
+      talkFileFor: talk.talkFileFor,
+      speechAppFor: scanned,
+    });
+    try {
+      const body = await (await fetch(`${withTalk.base}/api/c/9/speech`)).json();
+      assert.deepEqual(body, { url: "/talk/speech.html" });
+    } finally {
+      await withTalk.close();
+    }
+
+    // Not built: fall back to whatever a conversation installed, rather than reporting nothing.
+    const without = await serve({} as SessionHost, undefined, {
+      talkFileFor: () => undefined,
+      speechAppFor: scanned,
+    });
+    try {
+      const body = await (await fetch(`${without.base}/api/c/9/speech`)).json();
+      assert.deepEqual(body, { url: "/apps/7/webtalk/speech.html" });
+    } finally {
+      await without.close();
+    }
+  } finally {
+    talk.clean();
   }
 });
