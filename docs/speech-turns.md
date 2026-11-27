@@ -231,29 +231,42 @@ stages are useful without the later ones, and so that no stage depends on a deci
 ### Stage 1 — message states, no validation
 
 A spoken message is shown italic and stays in `received` until something confirms it. Nothing
-verifies anything yet, so confirmation has to come from somewhere else or the message would sit
-italic forever — which makes this stage's one open choice explicit rather than assumed:
+verifies anything yet, so the confirmation is immediate:
 
-- **confirm on submission** — the server writes `received` and `confirmed` in the same breath.
-  The message is italic for a frame, which is honest about the plumbing but demonstrates nothing.
-- **confirm when the client says so** — `listen.js` posts `heard`, then confirms once its own fast
-  transcript is final. Slightly slower, and it is the shape stage 3 fills in rather than replaces.
+**The server confirms on receipt.** There is no client round-trip: the server writes `received`
+and then `confirmed`, and the page finds out the way it finds out about everything else — the
+event stream tells it something changed, and history carries what changed.
 
-The second is what I would build: it puts the transition where the eventual verification will go,
-so stage 3 changes *who decides*, not *where the seam is*. Either way, what this stage buys is the
-plumbing and the look — the state exists, survives a reload, and is visible — and the fact that a
-message can be **marked without being sent to the agent**.
+That is worth stating precisely, because it is not a new mechanism:
+
+- **The stream is the trigger, history is the content.** On a turn ending, the page already
+  refetches history (`loadHistory()` in the `text` frame handler) and repaints from it. A state
+  entry is in that history like any other entry, so the confirmed state arrives with no event of
+  its own.
+- **The reload case is free.** State lives in the entry, so a page that loads later sees the same
+  thing the stream would have told it.
+
+**One thing does not work yet, and it is the reason this stage is not free.** `sink.ts` decides
+what to send by comparing `turnText`/`liveText` (and separately the newest tool). A pure state
+write changes neither, so the frame is suppressed as "no change" and a page that is *open* is
+never told. The projected view does carry `entries`, so the information is there — the sink simply
+does not compare it.
+
+Stage 1 therefore needs one small change in the sink: treat a change in any entry's `data` as a
+repaint. That is the same shape as `lastTool`, which exists because a finished tool call once left
+a zombie "Running: …" on screen for exactly this reason.
 
 Delivers:
 
 - `AdapterEntry` writes carrying `{state}` in `data` and no `model`, so a provisional message is
   visible to the reader and absent from the conversation's context. (`clipId` arrives in stage 2.)
-- Italic rendering in the page for `pending`/`received`, from `data` rather than from the model's
-  view.
+- Italic rendering in the page for `pending`/`received`, read from the entry's `data` rather than
+  from the model's view.
+- The sink comparing entry `data`, so an open page is told when a state changes.
 - The state survives a reload, because it is an entry rather than page state.
 
-Not yet: any verification, any clips, any retirement. Nothing is delayed, because in this stage
-the client's own "the transcript is final" is the confirmation.
+Not yet: any verification, any clips, any retirement. Nothing is delayed: the server confirms on
+receipt, so a message is italic only for the moment between two writes.
 
 ### Stage 2 — clips: capture and store
 
