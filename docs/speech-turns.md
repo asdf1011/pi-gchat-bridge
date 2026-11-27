@@ -168,16 +168,33 @@ was established not to be words.
 
 ## Where the audio goes
 
-The shape follows the reports path: `listen.js` encodes FLAC (already vendored, and already used
-for reports), posts it upward, and it is stored per conversation.
+`listen.js` encodes FLAC — already vendored, and already used for reports — and the bytes go to
+the conversation's artifact directory.
 
-*Open:* the store. A per-conversation directory makes clips addressable and durable; putting them
-in the artifact repository would version them too, which may or may not be wanted for audio.
+**Decided: clips live in the conversation's artifact directory, and are committed.**
+
+`artifacts/conversation/<id>/<app>/clips/<base>.mic.flac`, `…ref.flac` and one `…json` describing
+both. The `POST /apps/<conversation>/<app>/clip` route writes this shape today, in WAV — a clip,
+a sidecar with `conversationId`, `messageId`, transcript, model, onset and duration, and an
+`index.json` so a page can list what exists — so this is an extension of it, not a new route. The
+extension is the second channel: mic and reference are two files with one sidecar, because a clip
+that cannot answer "was the canceller working" is half the point missing.
+
+The format does change, and that is worth saying plainly: the route writes WAV today, and a
+20-second clip of two channels is ~1.3 MB uncompressed against ~200 KB as FLAC. Since these are
+committed, the size is paid on every clone forever, so FLAC is the right call — `listen.js` already
+encodes it for reports, and the sidecar can name the encoding so a reader is not left guessing.
+
+Committed rather than ignored, deliberately: a clip is evidence, and evidence that can be
+discarded to save space is not evidence. The trade is real and accepted — audio is large, and a
+repository that keeps every spoken message grows with every turn. Worth revisiting if it becomes
+a problem; the alternative (ignore the directories) means a clean checkout has messages whose
+audio is gone, which is the state this whole design exists to leave.
 
 *Open:* whether the page relays the bytes or the app posts them itself. The app is same-origin
-and already has the `/apps/<id>/<app>/clip` route, which is bounded and written for exactly this;
-the page has the conversation id. The app cannot know the conversation id, so either the page
-tells it or the page does the upload.
+and the route is bounded and written for exactly this; the page has the conversation id, which
+the app cannot know. Either the page tells the app before it uploads, or the page does the
+upload with bytes handed up from the app.
 
 ## Ownership: the webui, not the conversation server
 
