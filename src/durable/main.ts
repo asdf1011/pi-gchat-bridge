@@ -362,6 +362,10 @@ async function main(): Promise<void> {
           // adapter does not strip is a 404 at every page, and one it strips that the proxy does
           // not send is a 404 the other way.
           BRIDGE_MOUNT_PREFIX: process.env.BRIDGE_DEV_MOUNT ?? "/apps/dev",
+          // Explicitly empty: this adapter *is* the thing being proxied to, and a child that
+          // inherited the parent's `BRIDGE_DEV_PROXY` forwarded `/apps/dev/` to itself. That is
+          // an infinite proxy loop -- 28,068 sockets in a minute -- and it looked like a hang.
+          BRIDGE_DEV_PROXY: "",
           BRIDGE_WEB_DEFAULT_PROVIDER: defaultModel.provider,
           BRIDGE_WEB_DEFAULT_MODEL: defaultModel.modelId,
         },

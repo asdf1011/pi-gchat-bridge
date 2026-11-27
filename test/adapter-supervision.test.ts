@@ -221,3 +221,37 @@ test("a child's stderr in the log, not lost to the terminal", { timeout: 60_000 
     supervisor.stop();
   }
 });
+
+test("a blanked variable really is blank in the child", { timeout: 60_000 }, async () => {
+  // `forkAdapter` merges `{...process.env, ...options.env}`, so a child inherits everything the
+  // parent has unless the caller blanks it. That caught the dev adapter out: it inherited
+  // `BRIDGE_DEV_PROXY`, which points at the dev adapter, and forwarded `/apps/dev/` to itself --
+  // 28,068 sockets, and from outside it looked exactly like a hang. So the fix relies on
+  // `X: ""` overriding an inherited value, and that is what this asserts: the child prints what
+  // it actually received.
+  process.env.FIXTURE_INHERITED = "from-the-parent";
+  const lines: string[] = [];
+  const supervisor = forkAdapter(
+    {
+      entry: new URL("./fixtures/env-adapter.ts", import.meta.url),
+      execArgv: ["--import", "tsx"],
+      env: { FIXTURE_INHERITED: "" },
+      marker: "FIXTURE_ADAPTER_LISTENING ",
+      name: "fixture",
+      onReady: () => {},
+      log: (line) => lines.push(line),
+    },
+    () => {},
+  );
+  try {
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && !lines.some((l) => l.includes("FIXTURE_ENV"))) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const reported = lines.find((l) => l.includes("FIXTURE_ENV")) ?? "";
+    assert.match(reported, /FIXTURE_ENV $/, `the child must see the blanked value, got ${JSON.stringify(reported)}`);
+  } finally {
+    supervisor.stop();
+    delete process.env.FIXTURE_INHERITED;
+  }
+});
