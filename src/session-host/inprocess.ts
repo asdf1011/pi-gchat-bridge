@@ -241,6 +241,52 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
   const conversationOf = (conversationId: number) =>
     host.harness.conversation(conversationId as unknown as ConversationId, host.context);
 
+  // --- shared view attachments ------------------------------------------------
+  //
+  // `viewState()` hands back an `AttachedReplicatedState`, whose `dispose()` "releases the
+  // source attachment" once. Two adapters watching one conversation need two *listeners* but
+  // only one source, and releasing that source from whichever viewer left first stopped frames
+  // for whoever stayed. So the source is opened once per conversation here and released when
+  // the last listener goes.
+  //
+  // This is what makes a second web adapter safe: with one viewer the behaviour is identical --
+  // open on first attach, release on detach -- and with two, neither can silence the other.
+  type OpenedView = Awaited<ReturnType<NonNullable<Awaited<ReturnType<typeof conversationOf>>>['viewState']>>;
+  const viewAttachments = new Map<number, { opened: OpenedView; listeners: Set<(value: unknown) => void> }>();
+  const viewOpening = new Map<number, Promise<OpenedView>>();
+
+  async function sharedView(
+    conversationId: number,
+    conversation: NonNullable<Awaited<ReturnType<typeof conversationOf>>>,
+  ): Promise<OpenedView> {
+    const existing = viewAttachments.get(conversationId);
+    if (existing) return existing.opened;
+    // Two attaches racing the first open must share one source, or the loser would leak a second.
+    const pending = viewOpening.get(conversationId);
+    if (pending) return pending;
+    const opening = (async () => {
+      const opened = await conversation.viewState(host.context);
+      viewAttachments.set(conversationId, { opened, listeners: new Set() });
+      viewOpening.delete(conversationId);
+      return opened;
+    })();
+    viewOpening.set(conversationId, opening);
+    return opening;
+  }
+
+  function sharedListeners(conversationId: number): Set<(value: unknown) => void> {
+    const entry = viewAttachments.get(conversationId);
+    if (entry === undefined) throw new Error(`no view attachment for conversation ${conversationId}`);
+    return entry.listeners;
+  }
+
+  function releaseView(conversationId: number): void {
+    const entry = viewAttachments.get(conversationId);
+    if (entry === undefined) return;
+    viewAttachments.delete(conversationId);
+    entry.opened.dispose();
+  }
+
   const named = (name: string, binding: {
     conversationId: number;
     model: string;
@@ -461,12 +507,18 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
     ): Promise<ViewHandle | undefined> {
       const conversation = await conversationOf(conversationId);
       if (!conversation) return undefined;
-      const opened = await conversation.viewState(host.context);
+      const opened = await sharedView(conversationId, conversation);
       let attached = true;
-      opened.subscribe((value: unknown) => {
+      // The listener is this viewer's own; only the *source attachment* is shared. That is the
+      // distinction `dispose()` blurs: it releases the source once, so releasing it from one
+      // viewer stops frames for every other viewer of the same conversation.
+      const listeners = sharedListeners(conversationId);
+      const listener = (value: unknown) => {
         if (!attached) return;
         onFrame(projectView(value as unknown as ViewLike));
-      });
+      };
+      listeners.add(listener);
+      opened.subscribe(listener);
       // The current state as the first frame, which is what the seam promises. It is emitted *after*
       // subscribing so a frame that arrives during the attach is not lost — a later frame supersedes
       // this paint, and a frame is a whole snapshot, so painting this one over a newer commit costs
@@ -480,7 +532,10 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         detach() {
           if (!attached) return;
           attached = false;
-          opened.dispose();
+          listeners.delete(listener);
+          // The source goes only when the last viewer has: with one adapter that is the same
+          // moment as before, and with two it is the moment that was missing.
+          if (listeners.size === 0) releaseView(conversationId);
         },
       };
     },

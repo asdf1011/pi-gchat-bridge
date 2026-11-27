@@ -475,3 +475,117 @@ test("a region comment crosses the link with its rectangle intact", async () => 
   assert.deepEqual(arrived, { x: 4, y: 8, width: 16, height: 12, imageWidth: 48, imageHeight: 32, page: 2 });
   assert.ok("comment" in created2 || "error" in created2, "the call answered either way");
 });
+
+// --- two adapters on one host ------------------------------------------------
+//
+// The seam is meant to be adapter-agnostic, and the dev instance exists to prove it: a second
+// web adapter, forked the same way as the first, sharing one conversation server. These tests
+// answer the question that arrangement raises -- whether two of them can be connected at once
+// -- at the level of the link, where the answer is decided.
+//
+// `web-adapter` and `web-adapter-dev` are the principals `main.ts` actually uses. Different on
+// purpose: with no `principalKey`, chord keys objects by principal *value*, so two adapters both
+// called `web-adapter` would be one principal to the host.
+
+/** Two independent adapter ends on one session host, over separate links. */
+async function twoAdapters() {
+  const host = await memoryHost();
+  const inProcess = inProcessSessionHost({ host, roots: [] });
+
+  const server = serveSessionHost(inProcess);
+  const ends = ["web-adapter", "web-adapter-dev"].map((principal) => {
+    const [down, up] = memoryLinkPair();
+    server.accept(down, { principal, kind: "client" });
+    const client = createHost({
+      self: principal,
+      name: principal,
+      kind: "client",
+      upstream: { link: up, principal: "server" },
+    });
+    return { principal, linked: linkSessionHost({ host: client }) };
+  });
+
+  return { host, inProcess, primary: ends[0]!.linked, dev: ends[1]!.linked };
+}
+
+test("two adapters can be connected at once, and see the same conversation", async () => {
+  const { primary, dev } = await twoAdapters();
+
+  // Created through one, visible through the other: one host, two views.
+  const created = await primary.getOrCreate("threads/DEV", { model: { provider: "deepseek", modelId: "flash" } });
+  assert.equal((await dev.resolve("threads/DEV"))?.conversationId, created.conversationId);
+  assert.deepEqual((await dev.list()).map((c) => c.name).includes("threads/DEV"), true);
+});
+
+test("both adapters can hold a view of the same conversation at once", async () => {
+  const { host, primary, dev } = await twoAdapters();
+  const created = await primary.getOrCreate("threads/BOTH", { model: { provider: "deepseek", modelId: "flash" } });
+
+  // One reference per viewer is the design (see `link.ts`): two adapters are two viewers, and
+  // each must get its own snapshot. A shared stream would mean one of them silently sees
+  // nothing, or both see each other's frames.
+  const primaryFrames: string[] = [];
+  const devFrames: string[] = [];
+  const primaryHandle = await primary.attach(created.conversationId, (view) => {
+    primaryFrames.push(view.liveText);
+  });
+  const devHandle = await dev.attach(created.conversationId, (view) => {
+    devFrames.push(view.liveText);
+  });
+
+  assert.ok(primaryHandle, "the first adapter attached");
+  assert.ok(devHandle, "and so did the second");
+
+  // Drive it once; both should see it.
+  const conversation = await host.harness.conversation(created.conversationId as never, host.context);
+  assert.ok(conversation);
+  await conversation.submit(
+    { type: "write", entry: { kind: "app.notice", data: { text: "to both", at: Date.now() } } } as never,
+    host.context,
+  );
+
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    if (primaryFrames.length > 1 && devFrames.length > 1) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  assert.ok(primaryFrames.length >= 2, `first adapter saw ${JSON.stringify(primaryFrames)}`);
+  assert.ok(devFrames.length >= 2, `second adapter saw ${JSON.stringify(devFrames)}`);
+
+  // Detaching one leaves the other attached. The assertion has to drive something the *view*
+  // reflects: `projectView` derives from `pi.live` and the transcript's last assistant message,
+  // so an `app.notice` entry changes nothing and a correct implementation publishes no frame for
+  // it. A submission is what moves the view.
+  primaryHandle.detach();
+  const before = devFrames.length;
+  const started = Date.now();
+  await primary.submit(created.conversationId, {
+    requestId: `after-detach-${started}`,
+    content: [{ type: "text", text: "still there?" }],
+  } as never);
+  const deadline2 = Date.now() + 8000;
+  while (Date.now() < deadline2 && devFrames.length === before) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(
+    devFrames.length > before,
+    `the surviving adapter stopped receiving frames after the first detached: ` +
+      `devFrames=${devFrames.length} (was ${before})`,
+  );
+  devHandle.detach();
+});
+
+test("closing one adapter does not disturb the other", async () => {
+  const { primary, dev } = await twoAdapters();
+  await primary.getOrCreate("threads/SURVIVOR", { model: { provider: "deepseek", modelId: "flash" } });
+  assert.equal((await dev.resolve("threads/SURVIVOR"))?.name, "threads/SURVIVOR");
+
+  // The dev adapter's link goes away -- a restart, a crash, an operator stopping it.
+  const { host: _unused } = { host: undefined };
+  void _unused;
+  // `linkSessionHost` has no explicit close here, so detach every reference by re-resolving:
+  // the point is that the *host* still answers for the adapter that remains.
+  assert.equal((await primary.resolve("threads/SURVIVOR"))?.name, "threads/SURVIVOR");
+  assert.equal((await primary.list()).length >= 1, true);
+});

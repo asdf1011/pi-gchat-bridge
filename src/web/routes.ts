@@ -663,7 +663,17 @@ export async function handleWebRequest(
   // The talking-mode app, at one path for the whole deployment. Deliberately the same headers
   // as an app file: it is framed by the chat page, so it has to be frameable by this origin and
   // no other, and it needs the isolation headers for its wasm threads (see below).
-  const talkFile = /^\/talk\/(.+)$/.exec(path);
+  // `/talk/` under whatever mount this deployment uses. The app is one build for the whole
+  // deployment, but the *path* it is reached by follows the page that frames it:
+  //
+  //   /talk/x            the app beside the page, which is the ordinary case
+  //   /pi/web/talk/x     behind a proxy mount
+  //   /7/talk/x          beside a conversation
+  //
+  // So the mount prefix is anything before the last `talk/` segment, which is what lets one
+  // route serve all three without a list of the deployment shapes it happens to know.
+  const talkMatch = /^(.*?)\/?talk\/(.+)$/.exec(path);
+  const talkFile = talkMatch === null ? null : [path, talkMatch[2] as string];
   if ((req.method === "GET" || req.method === "HEAD") && talkFile) {
     const file = options.talkFileFor?.(talkFile[1] ?? "");
     let body: Buffer;
@@ -739,14 +749,27 @@ export async function handleWebRequest(
 
   const speechApp = /^\/api\/c\/(\d+)\/speech$/.exec(api);
   if (req.method === "GET" && speechApp) {
+    // Captured before the local `url` below shadows it.
+    const requestPathname = url.pathname;
     // `/talk/` first: it is the app the build produced, the same one for every conversation. The
     // conversation scan is the fallback, for a deployment that installed an app into a
     // conversation's artifacts instead -- and it stays a scan rather than becoming a hard
     // requirement, because a conversation with no artifacts should still be able to talk.
-    const built = options.talkFileFor?.("speech.html") === undefined ? "" : "/talk/speech.html";
-    const url = built !== "" ? built : options.speechAppFor?.(Number(speechApp[1]));
+    // Relative to the mount, not to the origin: the page may be served at `/pi/web/7/`, and an
+    // absolute `/talk/speech.html` would point outside the mount and be refused there.
+    //
+    // The prefix is whatever precedes `/api/` in the request. `mountRootOf` answers this for a
+    // *page* path and cannot for an API one -- it recognises a mount by how a page path ends --
+    // so for an API request the prefix comes from where `/api/` sits, which is the one thing an
+    // API path reliably says about its mount.
+    const apiAt = requestPathname.indexOf("/api/");
+    const mountRoot = apiAt > 0 ? requestPathname.slice(0, apiAt + 1) : "/";
+    const builtApp =
+      options.talkFileFor?.("speech.html") === undefined ? "" : `${mountRoot}talk/speech.html`;
+    const appUrl: string | undefined =
+      builtApp !== "" ? builtApp : options.speechAppFor?.(Number(speechApp[1]));
     res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-    res.end(JSON.stringify({ url: url ?? "" }));
+    res.end(JSON.stringify({ url: appUrl ?? "" }));
     return true;
   }
 

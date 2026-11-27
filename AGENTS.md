@@ -28,3 +28,32 @@ commits it once per turn that changed anything, described `turn <submissionId>`.
   separately; a broken repo costs the revision, not the answer.
 - **Teardown is `rm -rf`** the conversation directory. That is the whole cleanup
   story, and it only stays this cheap because the repos are not shared.
+
+## Tests run under Bazel
+
+The build and the test suite are Bazel targets (`//src/...` one per module, `//:name` one per
+test file). Run them with Bazel, not `npx` or `npm run`:
+
+```
+bazel test //... --test_output=summary          # everything
+bazel test //:web-routes --test_output=errors   # one file, with its log on failure
+bazel build //:dist.tar                         # the compiled tree
+```
+
+- **Bazel is the answer once a test exists.** `npx tsx --test` is the right tool while *writing*
+  one — it iterates faster and shows output without a sandbox — but reaching for it to "just run
+  the suite" skips the per-module dependency graph, which is the thing that says what a change
+  actually affects. A change to `src/session-host/link.ts` and a change to a doc comment should
+  not cost the same run.
+- **`--test_output=errors` replaces what `npx` gave you.** It prints the failing test's output;
+  there is no need to leave Bazel to see a log.
+- **The sandbox is part of the test.** These tests touch temp directories, ports and SQLite. A
+  pass outside the sandbox and a failure inside it usually means the test depends on something
+  in the shell's state, which is worth knowing.
+- **`bazel/audit.py` checks the module graph.** The per-module `deps` are hand-listed from each
+  file's imports; the audit reports an import with no dep and a dep with no import. Run it after
+  adding an import:
+
+  ```
+  python3 bazel/audit.py
+  ```

@@ -984,3 +984,66 @@ test("the speech app is /talk/ when it is built, and the conversation's app othe
     talk.clean();
   }
 });
+
+test("the speech app URL keeps the mount prefix, so a proxied page stays inside its mount", async () => {
+  const talk = builtTalk();
+  try {
+    // A page at `/pi/web/7/` asks `/pi/web/api/c/7/speech`. An absolute `/talk/speech.html` would
+    // point at the origin root and be refused there -- the same class of bug the manifest's
+    // `start_url` had.
+    const served = await serve({} as SessionHost, undefined, { talkFileFor: talk.talkFileFor });
+    try {
+      for (const [request, expected] of [
+        ["/api/c/7/speech", "/talk/speech.html"],
+        ["/pi/web/api/c/7/speech", "/pi/web/talk/speech.html"],
+      ] as const) {
+        const body = await (await fetch(`${served.base}${request}`)).json();
+        assert.equal(body.url, expected, `${request} must answer a URL inside its own mount`);
+      }
+    } finally {
+      await served.close();
+    }
+  } finally {
+    talk.clean();
+  }
+});
+
+test("/talk/ is served under a conversation mount as well as at the web root", async () => {
+  const talk = builtTalk();
+  try {
+    const served = await serve({} as SessionHost, undefined, { talkFileFor: talk.talkFileFor });
+    try {
+      for (const path of ["/talk/speech.html", "/pi/web/talk/speech.html", "/7/talk/speech.html"]) {
+        const response = await fetch(`${served.base}${path}`);
+        assert.equal(response.status, 200, `${path} must serve the app`);
+      }
+    } finally {
+      await served.close();
+    }
+  } finally {
+    talk.clean();
+  }
+});
+
+test("a nested talk segment is not a mount, and traversal is still refused", async () => {
+  const talk = builtTalk();
+  try {
+    const served = await serve({} as SessionHost, undefined, { talkFileFor: talk.talkFileFor });
+    try {
+      // The route strips everything before `talk/`, so a path that merely *contains* it must
+      // still be resolved inside the app directory -- and refused if it escapes.
+      for (const attempt of [
+        "/anything/talk/../../etc/passwd",
+        "/talk/../package.json",
+        "/talk/models/../../package.json",
+      ]) {
+        const response = await fetch(`${served.base}${attempt}`);
+        assert.notEqual(response.status, 200, `${attempt} must not be served`);
+      }
+    } finally {
+      await served.close();
+    }
+  } finally {
+    talk.clean();
+  }
+});
