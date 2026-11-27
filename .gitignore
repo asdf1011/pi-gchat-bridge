@@ -40,3 +40,10 @@ bridge-ledger.json.*.tmp
 
 # The newline-separated keys .env.durable last defined: runtime state.
 .env.durable.keys
+
+# Bazel's convenience symlinks and output tree, created per workspace. The outputs
+# themselves (dist/, node_modules/) are declared artifacts: nothing built is committed.
+/bazel-*
+
+# Python bytecode from bazel/audit.py
+__pycache__/

@@ -1,0 +1,115 @@
+"""Module src/session-host.
+
+One target per module: the `deps` below are the file's imports and nothing else. They are
+checked against the sources by `bazel/audit.py`, which reports an import with no dep and a dep
+with no import -- an edge missing here is a module that will not be rebuilt when it changes.
+"""
+
+load("//bazel:module.bzl", "ts_module")
+
+package(default_visibility = ["//visibility:public"])
+
+
+ts_module(
+    name = "api",
+    src = "api.ts",
+    deps = [
+        "//src/durable:artifacts",
+        "//src/durable:model-failures-doc",
+        "//src/session-host:projection",
+    ],
+)
+
+ts_module(
+    name = "fork-adapter",
+    src = "fork-adapter.ts",
+    deps = [
+        "//src/session-host:supervisor",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "inprocess",
+    src = "inprocess.ts",
+    deps = [
+        "//src/durable:artifact-revisions",
+        "//src/durable:artifact-vcs",
+        "//src/durable:artifacts",
+        "//src/durable:comments",
+        "//src/durable:failure-notice",
+        "//src/durable:host",
+        "//src/durable:model-failure",
+        "//src/durable:model-failures-doc",
+        "//src/durable:observed-files",
+        "//src/durable:steer-watch",
+        "//src/durable:successor",
+        "//src/session-host:api",
+        "//src/session-host:projection",
+        "//src/web:crop",
+        "//src/web:pdf",
+        "//src:logger",
+        "//src:quota",
+        "//src:secret-store",
+    ],
+)
+
+ts_module(
+    name = "link-contract",
+    src = "link-contract.ts",
+    npm = ["typebox"],
+)
+
+ts_module(
+    name = "link",
+    src = "link.ts",
+    deps = [
+        "//src/durable:artifacts",
+        "//src/session-host:api",
+        "//src/session-host:link-contract",
+        "//src/session-host:projection",
+    ],
+)
+
+ts_module(
+    name = "poll-client",
+    src = "poll-client.ts",
+)
+
+ts_module(
+    name = "projection",
+    src = "projection.ts",
+)
+
+ts_module(
+    name = "supervisor",
+    src = "supervisor.ts",
+)
+
+ts_module(
+    name = "v1-routes",
+    src = "v1-routes.ts",
+    deps = [
+        "//src/durable:entries",
+        "//src/session-host:api",
+        "//src/shared:serve-routes",
+    ],
+)
+
+ts_module(
+    name = "view-sink",
+    src = "view-sink.ts",
+    deps = [
+        "//src/session-host:api",
+        "//src/session-host:projection",
+    ],
+)
+
+# Every `.ts` in this package, for the one whole-program `tsc` run at the root. The per-module
+# targets above are the graph; this is the set the compiler reads.
+filegroup(
+    name = "all_sources",
+    srcs = glob(["*.ts"]),
+)
+
+exports_files(["api.ts"])

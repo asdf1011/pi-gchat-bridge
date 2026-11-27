@@ -1,0 +1,7 @@
+module(name = "pi_gchat_bridge", version = "0")
+
+# The dependency tree, installed by npm from the committed lockfile and cached by Bazel. One
+# target, like `@localvqe//:tree` in the talk repository.
+node_deps = use_repo_rule("//bazel:deps.bzl", "node_modules")
+
+node_deps(name = "npm")

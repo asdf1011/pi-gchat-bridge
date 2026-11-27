@@ -1,0 +1,111 @@
+"""Module src/web.
+
+One target per module: the `deps` below are the file's imports and nothing else. They are
+checked against the sources by `bazel/audit.py`, which reports an import with no dep and a dep
+with no import -- an edge missing here is a module that will not be rebuilt when it changes.
+"""
+
+load("//bazel:module.bzl", "ts_module")
+
+package(default_visibility = ["//visibility:public"])
+
+
+ts_module(
+    name = "artifacts-server",
+    src = "artifacts-server.ts",
+    deps = [
+        "//src/durable:apps",
+        "//src/durable:artifact-vcs",
+        "//src/durable:artifacts",
+        "//src/durable:comments",
+        "//src/session-host:api",
+        "//src/web:client-scripts",
+        "//src/web:crop",
+        "//src/web:markdown",
+        "//src/web:pdf",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "client-scripts",
+    src = "client-scripts.ts",
+)
+
+ts_module(
+    name = "crop",
+    src = "crop.ts",
+    deps = [
+        "//src/durable:comments",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "manifest",
+    src = "manifest.ts",
+)
+
+ts_module(
+    name = "markdown",
+    src = "markdown.ts",
+)
+
+ts_module(
+    name = "pdf",
+    src = "pdf.ts",
+    deps = [
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "routes",
+    src = "routes.ts",
+    deps = [
+        "//src/commands:command-surface",
+        "//src/durable:apps",
+        "//src/durable:artifacts",
+        "//src/durable:comments",
+        "//src/durable:entries",
+        "//src/session-host:api",
+        "//src/shared:model-key",
+        "//src/shared:serve-routes",
+        "//src/web:manifest",
+        "//src/web:markdown",
+        "//src/web:sink",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "sink",
+    src = "sink.ts",
+    deps = [
+        "//src/session-host:api",
+        "//src/session-host:projection",
+        "//src/shared:tool-line",
+        "//src/web:markdown",
+        "//src:logger",
+    ],
+)
+
+# Every `.ts` in this package, for the one whole-program `tsc` run at the root. The per-module
+# targets above are the graph; this is the set the compiler reads.
+filegroup(
+    name = "all_sources",
+    srcs = glob(["*.ts"]),
+)
+
+# The page and its assets are read at run time by name rather than imported, so they need
+# exporting for other packages to name them. `client-scripts.ts` is a *module* -- it names the
+# files in `client/` and is imported by the server -- so its own target is what a test that
+# serves them needs.
+exports_files(["page.html", "icon.svg", "artifacts.js"])
+
+# `client/*.js`: read by name at run time by `client-scripts.ts`, not imported. A filegroup of
+# the files themselves -- naming this `client-scripts` would collide with the module above.
+filegroup(
+    name = "client_files",
+    srcs = glob(["client/*.js"]),
+)

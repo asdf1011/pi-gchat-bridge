@@ -1,0 +1,171 @@
+"""Module src.
+
+One target per module: the `deps` below are the file's imports and nothing else. They are
+checked against the sources by `bazel/audit.py`, which reports an import with no dep and a dep
+with no import -- an edge missing here is a module that will not be rebuilt when it changes.
+"""
+
+load("//bazel:module.bzl", "ts_module")
+
+package(default_visibility = ["//visibility:public"])
+
+
+ts_module(
+    name = "access",
+    src = "access.ts",
+)
+
+ts_module(
+    name = "auth",
+    src = "auth.ts",
+)
+
+ts_module(
+    name = "chat-client",
+    src = "chat-client.ts",
+    deps = [
+        "//src:auth",
+        "//src:chat-markdown",
+        "//src:logger",
+        "//src:types",
+    ],
+)
+
+ts_module(
+    name = "chat-host",
+    src = "chat-host.ts",
+    deps = [
+        "//src/chat:commands",
+        "//src/chat:handler",
+        "//src/chat:painter",
+        "//src/chat:router",
+        "//src/durable:identity",
+        "//src/durable:naming",
+        "//src/durable:notify",
+        "//src/session-host:link",
+        "//src/shared:serve-routes",
+        "//src/web:routes",
+        "//src:chat-client",
+        "//src:config",
+        "//src:logger",
+        "//src:pubsub-receiver",
+        "//src:secret-store",
+        "//src:state",
+    ],
+)
+
+ts_module(
+    name = "chat-markdown",
+    src = "chat-markdown.ts",
+)
+
+ts_module(
+    name = "config",
+    src = "config.ts",
+    npm = ["dotenv"],
+)
+
+ts_module(
+    name = "constants",
+    src = "constants.ts",
+)
+
+ts_module(
+    name = "logger",
+    src = "logger.ts",
+)
+
+ts_module(
+    name = "pubsub-receiver",
+    src = "pubsub-receiver.ts",
+    deps = [
+        "//src:access",
+        "//src:auth",
+        "//src:logger",
+        "//src:receiver",
+        "//src:state",
+        "//src:types",
+    ],
+)
+
+ts_module(
+    name = "quota",
+    src = "quota.ts",
+    deps = [
+        "//src/session-host:api",
+    ],
+)
+
+ts_module(
+    name = "receiver",
+    src = "receiver.ts",
+    deps = [
+        "//src:types",
+    ],
+)
+
+ts_module(
+    name = "secret-store",
+    src = "secret-store.ts",
+    deps = [
+        "//src/durable/extensions:redact",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "session-key",
+    src = "session-key.ts",
+)
+
+ts_module(
+    name = "settings",
+    src = "settings.ts",
+    deps = [
+        "//src:constants",
+    ],
+)
+
+ts_module(
+    name = "state",
+    src = "state.ts",
+)
+
+ts_module(
+    name = "stream",
+    src = "stream.ts",
+    deps = [
+        "//src/shared:tool-line",
+        "//src:chat-client",
+        "//src:chat-markdown",
+        "//src:constants",
+        "//src:logger",
+        "//src:session-key",
+    ],
+)
+
+ts_module(
+    name = "types",
+    src = "types.ts",
+)
+
+ts_module(
+    name = "web-host",
+    src = "web-host.ts",
+    deps = [
+        "//src/durable:apps",
+        "//src/session-host:link",
+        "//src/shared:serve-routes",
+        "//src/web:routes",
+        "//src:logger",
+    ],
+)
+
+# Every `.ts` in this package, for the one whole-program `tsc` run at the root. The per-module
+# targets above are the graph; this is the set the compiler reads.
+filegroup(
+    name = "all_sources",
+    srcs = glob(["*.ts"]),
+)
+
+exports_files(["chat-host.ts"])
