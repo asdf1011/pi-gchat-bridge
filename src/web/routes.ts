@@ -239,6 +239,13 @@ export interface WebRouteOptions {
    */
   talkFileFor?: (relative: string) => string | undefined;
   /**
+   * The path this instance is mounted at, when it is not the origin root.
+   *
+   * A dev adapter served at `/apps/dev/` needs the prefix removed before routing, so that `/`,
+   * `/7/` and `/api/...` mean the same thing there as at `/`. Empty for the ordinary case.
+   */
+  mountPrefix?: string;
+  /**
    * An app file, resolved to a path on disk for serving from *this* origin.
    *
    * Same-origin because cross-origin isolation is inherited only by same-origin frames: a
@@ -265,11 +272,19 @@ export interface WebRouteOptions {
 /** Clips accepted in the last hour. Module scope: one page, one budget. */
 const clipStamps: number[] = [];
 
-export function webPath(pathname: string): string {
+export function webPath(pathname: string, mountPrefix = ""): string {
   // A *whole* segment, not a prefix of one: `/apps/64000/webtalk/speech.html` contains "/web" at
   // the start of "webtalk", and stripping from there turned an app's file path into
   // "/webtalk/speech.html" — which matched nothing and 404'd. The lookahead is what tells a mount
   // root ("/web/7/", "/pi/web/") apart from a word that merely begins with it.
+  //
+  // `mountPrefix` is for an instance served under a path of its own — a dev adapter at
+  // `/apps/dev/`, say. Stripping it leaves the path the routes already understand (`/`, `/7/`),
+  // so a second instance needs no route of its own, only a mount of its own.
+  if (mountPrefix !== "" && pathname.startsWith(mountPrefix)) {
+    const rest = pathname.slice(mountPrefix.length);
+    return rest === "" ? "/" : `/${rest.replace(/^\//, "")}`;
+  }
   const mount = /\/web(?=\/|$)/.exec(pathname);
   const at = mount === null ? -1 : mount.index;
   return at > 0 ? pathname.slice(at) : pathname;
@@ -302,7 +317,7 @@ export async function handleWebRequest(
   const log = options.log ?? logger;
   const handleOptions = { seam, model, ...(token ? { token } : {}) };
 
-  const path = webPath(url.pathname);
+  const path = webPath(url.pathname, options.mountPrefix ?? "");
 
   // --- Pages ---
   //

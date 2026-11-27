@@ -99,7 +99,11 @@ interface Served {
 async function serve(
   seam: SessionHost,
   artifactsBaseUrl?: string,
-  extra: { talkFileFor?: (relative: string) => string | undefined; speechAppFor?: (id: number) => string | undefined } = {},
+  extra: {
+    talkFileFor?: (relative: string) => string | undefined;
+    speechAppFor?: (id: number) => string | undefined;
+    mountPrefix?: string;
+  } = {},
 ): Promise<Served> {
   const server = http.createServer((req, res) => {
     void (async () => {
@@ -1040,6 +1044,68 @@ test("a nested talk segment is not a mount, and traversal is still refused", asy
         const response = await fetch(`${served.base}${attempt}`);
         assert.notEqual(response.status, 200, `${attempt} must not be served`);
       }
+    } finally {
+      await served.close();
+    }
+  } finally {
+    talk.clean();
+  }
+});
+
+// --- a dev instance, mounted under a path ------------------------------------
+//
+// The dev adapter answers on `/apps/dev/` and shares the conversation server with the primary
+// one. It runs the same routes, so the only thing it needs is its own mount: the prefix is
+// removed before routing, and every URL the page emits stays inside it.
+
+test("a mounted instance serves the page and the API under its prefix", async () => {
+  const talk = builtTalk();
+  try {
+    const served = await serve({} as SessionHost, undefined, {
+      talkFileFor: talk.talkFileFor,
+      mountPrefix: "/apps/dev",
+    });
+    try {
+      // The index at `/apps/dev/` is the same document as `/`.
+      const page = await (await fetch(`${served.base}/apps/dev/`)).text();
+      assert.match(page, /<title>/, "the page is served under the prefix");
+
+      // And the API answers under the prefix, with the app URL *inside* it -- a page at
+      // `/apps/dev/7/` that framed `/talk/speech.html` would leave its own mount.
+      const body = await (await fetch(`${served.base}/apps/dev/api/c/7/speech`)).json();
+      assert.equal(body.url, "/apps/dev/talk/speech.html");
+
+      // The app itself is reachable under the prefix too.
+      const app = await fetch(`${served.base}/apps/dev/talk/speech.html`);
+      assert.equal(app.status, 200);
+    } finally {
+      await served.close();
+    }
+  } finally {
+    talk.clean();
+  }
+});
+
+test("a mounted instance keeps its page inside the prefix", async () => {
+  const talk = builtTalk();
+  try {
+    const served = await serve({} as SessionHost, undefined, {
+      talkFileFor: talk.talkFileFor,
+      mountPrefix: "/apps/dev",
+    });
+    try {
+      // The page at the mount root resolves everything against `<base href="">`, which is its
+      // own directory -- so a conversation link, the manifest and the icon are all
+      // `/apps/dev/...` without the document naming the prefix anywhere. This asserts the
+      // document really is prefix-agnostic, by checking it carries no absolute URL that would
+      // leave the mount.
+      const page = await (await fetch(`${served.base}/apps/dev/`)).text();
+      const absolute = [...page.matchAll(/(?:href|src)="(\/[^"]*)"/g)].map((m) => m[1]!);
+      assert.deepEqual(
+        absolute.filter((url) => !url.startsWith("/apps/dev")),
+        [],
+        "no absolute URL in the page may point outside the mount",
+      );
     } finally {
       await served.close();
     }

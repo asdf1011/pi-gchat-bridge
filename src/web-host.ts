@@ -48,6 +48,14 @@ const artifactsDir = (process.env.BRIDGE_ARTIFACTS_DIR ?? "").trim();
  */
 const talkDir = (process.env.BRIDGE_TALK_DIR ?? "").trim();
 /**
+ * The path this instance is served under, when it is not the origin root.
+ *
+ * A dev adapter answers on `/apps/dev/`; the routes are written for `/`, so the prefix is
+ * removed before they run. The page needs nothing: every URL in it is relative to `<base>`,
+ * which is the document's own directory.
+ */
+const mountPrefix = (process.env.BRIDGE_MOUNT_PREFIX ?? "").trim().replace(/\/$/, "");
+/**
  * Where the artifact listener is, when this process should proxy to it.
  *
  * Set only when `BRIDGE_ARTIFACTS_BASE_URL` is empty: that is the deployment
@@ -165,6 +173,9 @@ const server = http.createServer(  serveRoutes({
       return handleWebRequest(req, res, url, {
         seam,
         model,
+        // A dev instance is served under its own path, so the routes see `/` rather than
+        // `/apps/dev/`. Empty for the ordinary deployment, where the page is at the root.
+        ...(mountPrefix === "" ? {} : { mountPrefix }),
         ...(token ? { token } : {}),
         ...(artifactsBaseUrl ? { artifactsBaseUrl } : {}),
         ...(artifactsProxy !== "" ? { artifactsSameOrigin: true } : {}),
