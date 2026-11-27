@@ -1009,6 +1009,76 @@ ${body}`,
  * The index is inert HTML under the same sandboxed policy as every other document here,
  * because it is ours. The files are the app's, and are served as they are.
  */
+/**
+ * Whether a manifest's `backend` names a server this process may forward to.
+ *
+ * Loopback only, and checked here rather than trusted to the manifest's author: the artifact
+ * host is the listener with no route to the mutating API, and an app directory is written by
+ * whatever a conversation produced. A backend that could name a remote host would make this an
+ * open proxy on an origin that sits behind the same access policy as everything else.
+ */
+export function localBackend(raw: string | undefined): URL | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "http:") return undefined;
+  // `127.0.0.1`, `[::1]` and `localhost` are all this machine. Anything else -- including a
+  // hostname that resolves to loopback -- is refused: resolution is a thing a network can change
+  // underneath a check.
+  const host = url.hostname;
+  if (host !== "127.0.0.1" && host !== "[::1]" && host !== "::1" && host !== "localhost") return undefined;
+  return url;
+}
+
+/**
+ * Forward an app request to its backend, under the app's own path.
+ *
+ * The prefix is stripped, exactly as Caddy's `handle_path` does, so the backend sees `/` and
+ * `/7/` -- which is what lets one adapter be mounted at any path without knowing where it is.
+ * Streaming, not buffered: the app is a web UI and its event stream is the point.
+ */
+function proxyApp(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  target: URL,
+  rest: string,
+): Promise<void> {
+  const upstreamPath = `/${rest}`;
+  return new Promise<void>((resolve) => {
+    const forwarded = http.request(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: upstreamPath + (new URL(req.url ?? "/", "http://x").search ?? ""),
+        method: req.method,
+        headers: { ...req.headers, host: target.host },
+      },
+      (reply) => {
+        res.writeHead(reply.statusCode ?? 502, reply.headers);
+        reply.pipe(res);
+        reply.on("end", resolve);
+        reply.on("error", () => {
+          res.destroy();
+          resolve();
+        });
+      },
+    );
+    forwarded.on("error", (error) => {
+      if (!res.headersSent) {
+        send(res, 502, "text/plain; charset=utf-8", TEXT_CSP, `app backend is not reachable: ${error.message}`);
+      } else {
+        res.destroy();
+      }
+      resolve();
+    });
+    req.pipe(forwarded);
+  });
+}
+
 async function serveApp(
   options: ArtifactsServerOptions,
   req: http.IncomingMessage,
@@ -1050,6 +1120,26 @@ async function serveApp(
       TEXT_CSP,
       `not an app of conversation ${conversationId}: ${appName} (a directory becomes an app when it holds ${APP_MANIFEST})`,
     );
+    return;
+  }
+
+  // An app with a backend is a front end for a local server, so every path under it is
+  // forwarded rather than read off disk. The prefix is stripped on the way: the backend serves
+  // `/` and `/7/`, which is what lets it be mounted anywhere.
+  const manifest = appsIn(conversationDir).find((entry) => entry.id === appName);
+  const backend = localBackend(manifest?.backend);
+  if (backend !== undefined) {
+    // `/apps/<id>/<name>/7/` -> `/7/`. `rest` is the segments after the app name, and a
+    // trailing slash is meaningful to the backend: it is the difference between a directory
+    // and a document, which is how `mountRoot` decides what the mount is.
+    const trailing = (req.url ?? "").endsWith("/") ? "/" : "";
+    await proxyApp(req, res, backend, rest.join("/") + trailing);
+    return;
+  }
+  if (manifest?.backend !== undefined && backend === undefined) {
+    // Named but refused: a backend that is not loopback, or not http. Saying so beats a 404
+    // that reads as "no such app" when the app is there and its manifest is wrong.
+    send(res, 502, "text/plain; charset=utf-8", TEXT_CSP, `app ${appName}: backend must be an http loopback URL`);
     return;
   }
 

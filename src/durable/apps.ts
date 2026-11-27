@@ -56,6 +56,21 @@ export interface AppManifest {
    * implements the `{speak, stop}` / `{started, word, end}` postMessage protocol.
    */
   speech?: boolean;
+  /**
+   * A local server this app is a front end for, proxied under the app's own path.
+   *
+   * An app is normally files. One that needs a backend -- a second web adapter on the same
+   * conversation server, say -- says where it is and the artifact host forwards to it, so the
+   * app is reached at `/apps/<conversation>/<name>/` like any other. That is the whole point:
+   * a test instance should cost a directory and nothing else, not a route, an env var and a
+   * proxy restart.
+   *
+   * Only loopback is allowed, and that is enforced rather than documented in a comment: the
+   * artifact host is the one listener with no route to the mutating API, and a manifest is
+   * written by whatever a conversation produced. A backend that could name a remote host would
+   * turn this into an open proxy.
+   */
+  backend?: string;
   /** Whether a report posted by this app should start a conversation turn by itself. */
   reports?: {
     /** Start a turn when a report arrives. Default false. */
@@ -69,6 +84,8 @@ export interface AppEntry {
   id: string;
   name: string;
   description: string;
+  /** The local server this app is a front end for, if any. See `AppManifest.backend`. */
+  backend?: string;
 }
 
 /**
@@ -150,6 +167,7 @@ function readManifest(appDir: string, id: string): AppEntry {
     id,
     name: typeof manifest.name === "string" && manifest.name !== "" ? manifest.name : id,
     description: typeof manifest.description === "string" ? manifest.description : "",
+    ...(typeof manifest.backend === "string" ? { backend: manifest.backend } : {}),
   };
 }
 
