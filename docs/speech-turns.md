@@ -222,6 +222,94 @@ Checked while writing this, so the document does not assume machinery that is no
   This corrects an earlier version of this note, which said revising a message was not possible.
   It is: not by editing an entry, but by appending one that supersedes it.
 
+
+## Stages
+
+Each stage leaves something that works on its own. The order is chosen so that the earlier
+stages are useful without the later ones, and so that no stage depends on a decision still open.
+
+### Stage 1 — message states, no validation
+
+A spoken message is shown italic and stays in `received` until something confirms it. Nothing
+verifies anything yet, so confirmation has to come from somewhere else or the message would sit
+italic forever — which makes this stage's one open choice explicit rather than assumed:
+
+- **confirm on submission** — the server writes `received` and `confirmed` in the same breath.
+  The message is italic for a frame, which is honest about the plumbing but demonstrates nothing.
+- **confirm when the client says so** — `listen.js` posts `heard`, then confirms once its own fast
+  transcript is final. Slightly slower, and it is the shape stage 3 fills in rather than replaces.
+
+The second is what I would build: it puts the transition where the eventual verification will go,
+so stage 3 changes *who decides*, not *where the seam is*. Either way, what this stage buys is the
+plumbing and the look — the state exists, survives a reload, and is visible — and the fact that a
+message can be **marked without being sent to the agent**.
+
+Delivers:
+
+- `AdapterEntry` writes carrying `{state}` in `data` and no `model`, so a provisional message is
+  visible to the reader and absent from the conversation's context. (`clipId` arrives in stage 2.)
+- Italic rendering in the page for `pending`/`received`, from `data` rather than from the model's
+  view.
+- The state survives a reload, because it is an entry rather than page state.
+
+Not yet: any verification, any clips, any retirement. Nothing is delayed, because in this stage
+the client's own "the transcript is final" is the confirmation.
+
+### Stage 2 — clips: capture and store
+
+Audio is captured and stored, linked to the message that produced it. Video-less, validation-free:
+this stage exists so the evidence is being collected while the rest is built, and because the
+echo-cancellation question can be answered by clips alone.
+
+Delivers:
+
+- `listen.js` keeps a ring buffer of microphone and reference, and writes out a window per turn.
+- A clip id minted by the client and carried on `heard`, before any upload.
+- The clip stored per conversation, addressable by that id.
+- A message's `data` gains `{clipId, segment}`.
+
+Not yet: nothing reads the clips. This is the stage that answers "did the canceller work" and
+"was that transcribed right", by hand.
+
+### Stage 3 — server-side verification, single model
+
+The verification flow, with the cheap check only. A message stays `received` until the check
+answers, then confirms, retires, or falls back.
+
+Delivers:
+
+- The queue barrier: messages behind a `received` one wait.
+- The check, the four outcomes, and the timeout.
+- Retirement, and the queue moving past it.
+
+Requires the one seam change: `AdapterEntry` needs `edits`, so a confirmation can omit the
+provisional entry's contribution rather than leaving it in the context. That is the smallest
+version of the change — one optional field, carried through `link.ts` and `write`.
+
+### Stage 4 — the larger model
+
+The escalation: when the cheap check says no, transcribe again with a larger model, and accept
+"no text" as an answer. This is a separate stage because it is a second model, a second timeout,
+and a second failure mode, and stage 3 is already useful without it.
+
+### Stage 5 — feeding the agent
+
+Whatever the conversation gains from knowing that a message was spoken — using the clip as model
+input if the model ever takes audio, and anything else that turns out to want the provenance.
+
+Deliberately last, because it is the only stage that changes the conversation's own model
+context rather than adding to what surrounds it.
+
+## What each stage is answering
+
+| stage | the question it settles |
+|---|---|
+| 1 | does a provisional message look right, and stay provisional across a reload? |
+| 2 | did the recogniser and the canceller do their jobs? |
+| 3 | is a transcript good enough to answer? |
+| 4 | is a bad transcript recoverable with a better model? |
+| 5 | does the conversation behave differently for having heard rather than read? |
+
 ## Open questions
 
 1. **The verification timeout**, and what it is measured against.
