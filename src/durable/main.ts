@@ -329,11 +329,49 @@ async function main(): Promise<void> {
   );
   logger.info(`[bridge] web adapter forked; /web is served on ${webPort}`);
 
+  // --- A second web adapter, for a dev instance. ---
+  //
+  // The point of it is to prove the *connection*, not the UI: the seam is meant to be adapter-
+  // agnostic, and the only way to know that two identical bridges can share one conversation
+  // server is to run two and look. So this is deliberately the same entry point as the first,
+  // forked the same way, over the same link, with the same principal kind -- what differs is the
+  // port it listens on and the principal it is known by.
+  //
+  // **Different principal on purpose.** The principal is what chord keys objects by, and with
+  // no `principalKey` it compares by value: two adapters both called `web-adapter` would be one
+  // principal to the host, indistinguishable in the log and sharing whatever the host keys per
+  // person. `web-adapter-dev` keeps them apart, which is also what makes the log readable --
+  // every line from this instance says which one it came from.
+  //
+  // Its own `BRIDGE_TALK_DIR` is not overridden: the app is the same build, and two instances
+  // serving the same directory is the ordinary case, not a special one.
+  const devPort = Number(process.env.BRIDGE_WEB_DEV_PORT ?? 0);
+  let devSupervisor: Supervisor<import("node:child_process").ChildProcess> | undefined;
+  if (devPort) {
+    devSupervisor = forkAdapter(
+      {
+        entry: new URL("../web-host.js", import.meta.url),
+        env: {
+          BRIDGE_DB: "",
+          GOOGLE_SERVICE_ACCOUNT_JSON: "",
+          BRIDGE_WEB_PORT: String(devPort),
+          BRIDGE_WEB_DEFAULT_PROVIDER: defaultModel.provider,
+          BRIDGE_WEB_DEFAULT_MODEL: defaultModel.modelId,
+        },
+        marker: "WEB_ADAPTER_LISTENING ",
+        onReady: (where) => logger.info(`[bridge] dev web adapter ready on ${where}`),
+      },
+      (child) => acceptAdapterLink(objectHost, child, "web-adapter-dev"),
+    );
+    logger.info(`[bridge] dev web adapter forked; served on ${devPort}`);
+  }
+
   const shutdown = async (): Promise<void> => {
     logger.info("[bridge] shutting down...");
     chatSupervisor?.stop();
     artifactsServer?.close();
     webSupervisor?.stop();
+    devSupervisor?.stop();
     // Closing the harness waits for running task code to return and leaves the
     // store consistent; anything unfinished resumes on the next start.
     await host.close().catch(() => {});
