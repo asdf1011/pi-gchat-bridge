@@ -1677,3 +1677,45 @@ test("an app with a backend is proxied under its own path", async () => {
     await new Promise<void>((r) => backend.close(() => r()));
   }
 });
+
+test("the app root is forwarded as / rather than //", async () => {
+  // `rest` is empty for the app root, and building the path with a leading slash added made it
+  // `//` -- which `new URL("//", base)` reads as a protocol-relative URL with no host and
+  // rejects. It took the dev adapter down sixty-three times, because the throw was uncaught
+  // inside the request handler. So this asserts what the backend actually receives.
+  const seen: string[] = [];
+  const backend = http.createServer((req, res) => {
+    seen.push(req.url ?? "");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ path: req.url }));
+  });
+  await new Promise<void>((r) => backend.listen(0, "127.0.0.1", () => r()));
+  const port = (backend.address() as AddressInfo).port;
+
+  const manifest = "/workspace/artifacts/conversation/94471/dev-ui/app.json";
+  const original = fs.readFileSync(manifest, "utf8");
+  fs.writeFileSync(manifest, JSON.stringify({ name: "Dev UI", backend: `http://127.0.0.1:${port}` }));
+
+  const server = await startArtifactsServer({
+    conversationDirFor: (id) => (id === 94471 ? "/workspace/artifacts/conversation/94471" : undefined),
+    appFileFor: () => "/nonexistent",
+    onReport: async () => {},
+  } as never);
+
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    for (const [path, expected] of [
+      ["/apps/94471/dev-ui/", "/"],
+      ["/apps/94471/dev-ui/7/", "/7/"],
+      ["/apps/94471/dev-ui/7", "/7"],
+    ] as const) {
+      const body = await (await fetch(`${base}${path}`)).json();
+      assert.equal(body.path, expected, `${path} must reach the backend as ${expected}`);
+    }
+    assert.deepEqual(seen.filter((p) => p.startsWith("//")), [], "no request may carry a double slash");
+  } finally {
+    fs.writeFileSync(manifest, original);
+    await server.close();
+    await new Promise<void>((r) => backend.close(() => r()));
+  }
+});

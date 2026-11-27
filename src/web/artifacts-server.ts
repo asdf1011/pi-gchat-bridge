@@ -1047,7 +1047,9 @@ function proxyApp(
   target: URL,
   rest: string,
 ): Promise<void> {
-  const upstreamPath = `/${rest}`;
+  // Exactly one leading slash. `rest` is already empty for the app root, so `/${rest}` was `//`
+  // -- which the backend parses as a protocol-relative URL and rejects.
+  const upstreamPath = `/${rest.replace(/^\/+/, "")}`;
   return new Promise<void>((resolve) => {
     const forwarded = http.request(
       {

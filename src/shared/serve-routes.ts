@@ -42,7 +42,18 @@ export function serveRoutes(options: ServeRoutesOptions): (req: http.IncomingMes
   const warn = options.warn ?? ((line: string) => console.warn(line));
   return (req, res) => {
     void (async () => {
-      const url = new URL(req.url ?? "/", "http://localhost");
+      // A malformed target must not take the process down. `//` is the one that actually
+      // happened: `new URL("//", "http://localhost")` reads it as a protocol-relative URL with
+      // no host and throws, and an uncaught throw in this handler killed the whole adapter --
+      // sixty-three times, on requests from a proxy that had built the path slightly wrong.
+      let url: URL;
+      try {
+        url = new URL(req.url ?? "/", "http://localhost");
+      } catch {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "malformed request target" }));
+        return;
+      }
       // Resolved once per request. The header is only believed when the socket peer is the configured
       // proxy, so it cannot be forged by anything that can merely reach the port.
       const who = identify(req, options.trustedProxy ?? "");
