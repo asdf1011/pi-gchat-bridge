@@ -44,6 +44,14 @@ export interface ForkAdapterOptions {
   onReady?(where: string, child: ChildProcess): void;
   /** Called with every child generation, so the caller can accept its link. */
   onChild?(child: ChildProcess): void;
+  /**
+   * What to call this adapter in a line from its stderr.
+   *
+   * One adapter needed no name. Two do: without it a crash in the dev instance reads exactly
+   * like a crash in the primary one, and the interesting question -- which of them died -- is
+   * the first thing you ask.
+   */
+  name?: string;
   /** Where the child's log lines go. Defaults to `logger.info`. */
   log?(line: string): void;
   /**
@@ -69,7 +77,11 @@ export function forkAdapter(
   return supervise({
     start: () =>
       fork(options.entry.pathname, [], {
-        stdio: ["ignore", "pipe", "inherit", "ipc"],
+        // stderr piped, not inherited. Inherited meant a child's crash went to whatever terminal
+        // started the bridge and nowhere else: sixty-three deaths of the dev adapter produced
+        // no readable cause, only "child exited (code 1)". A dying adapter has to say why in the
+        // log that is being watched.
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: { ...process.env, ...(options.env ?? {}) },
         ...(options.execArgv ? { execArgv: options.execArgv } : {}),
       }),
@@ -85,6 +97,17 @@ export function forkAdapter(
           // Forwarded unchanged: the child's line already carries its own timestamp and level, so
           // re-logging it would double both — and dropping it was the bug this exists to prevent.
           process.stdout.write(`${line}\n`);
+        }
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        const who = options.name === undefined ? "adapter" : options.name;
+        for (const line of chunk.toString().split("\n")) {
+          if (line.trim() === "") continue;
+          // Prefixed rather than re-logged: the child's own lines carry a timestamp and level
+          // when they come from its logger, and an uncaught exception does not -- so the prefix
+          // is what says which process this came from in both cases. Through `options.log`, so a
+          // caller can capture it (a test does, and it is the reason this line is testable).
+          log(`[${who}] ${line}`);
         }
       });
       acceptLink(child);

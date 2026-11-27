@@ -189,3 +189,35 @@ test("a chord host accepts more than one generation, one link each", async () =>
     assert.equal(info.cwd, process.cwd());
   }
 });
+
+test("a child's stderr in the log, not lost to the terminal", { timeout: 60_000 }, async () => {
+  // Inherited stderr goes to whatever terminal started the bridge and nowhere else. Sixty-three
+  // deaths of the dev adapter produced "child exited (code 1)" and no cause, because the cause
+  // was on a terminal nobody was reading. A dying adapter has to say why in the log.
+  const lines: string[] = [];
+  const supervisor = forkAdapter(
+    {
+      entry: new URL("./fixtures/stderr-adapter.ts", import.meta.url),
+      // TypeScript, so the child runs under the same loader this test does.
+      execArgv: ["--import", "tsx"],
+      marker: "FIXTURE_ADAPTER_LISTENING ",
+      name: "web-adapter-dev",
+      onReady: () => {},
+      log: (line) => lines.push(line),
+    },
+    () => {},
+  );
+
+  try {
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && !lines.some((line) => line.includes("a diagnostic from the child"))) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(
+      lines.some((line) => line.includes("[web-adapter-dev] a diagnostic from the child")),
+      `the child's stderr must reach the log, named: ${JSON.stringify(lines)}`,
+    );
+  } finally {
+    supervisor.stop();
+  }
+});
