@@ -56,6 +56,13 @@ const talkDir = (process.env.BRIDGE_TALK_DIR ?? "").trim();
  */
 const mountPrefix = (process.env.BRIDGE_MOUNT_PREFIX ?? "").trim().replace(/\/$/, "");
 /**
+ * Where the dev adapter is, on this origin's `/apps/dev/`.
+ *
+ * Set on the *primary* adapter only, and only when the deployment has a dev instance. Empty
+ * means the route is not installed, so an ordinary deployment carries nothing extra.
+ */
+const devProxy = (process.env.BRIDGE_DEV_PROXY ?? "").trim();
+/**
  * Where the artifact listener is, when this process should proxy to it.
  *
  * Set only when `BRIDGE_ARTIFACTS_BASE_URL` is empty: that is the deployment
@@ -151,6 +158,54 @@ function proxyArtifact(
   });
 }
 
+/**
+ * Forward a request to the dev adapter, keeping its path.
+ *
+ * Unlike `proxyArtifact`, nothing is rewritten: `/apps/dev/7/` arrives as `/apps/dev/7/`, which
+ * is what the dev adapter was told its mount is. Every method is forwarded -- this is a whole
+ * UI, not a read-only view of one -- and the body is piped rather than buffered, because a
+ * message upload is a body.
+ */
+function proxyDev(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  target: string,
+): Promise<void> {
+  const upstream = new URL(req.url ?? "/", target);
+  return new Promise<void>((resolve) => {
+    const forwarded = http.request(
+      {
+        hostname: upstream.hostname,
+        port: upstream.port,
+        path: upstream.pathname + upstream.search,
+        method: req.method,
+        headers: { ...req.headers, host: upstream.host },
+      },
+      (reply) => {
+        // Verbatim, like the artifact proxy: the dev adapter sets the isolation and CSP headers
+        // its own page needs, and a proxy that rebuilt them could only weaken them.
+        res.writeHead(reply.statusCode ?? 502, reply.headers);
+        reply.pipe(res);
+        reply.on("end", resolve);
+        reply.on("error", () => {
+          res.destroy();
+          resolve();
+        });
+      },
+    );
+    forwarded.on("error", (error) => {
+      if (!res.headersSent) {
+        res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end(`the dev instance is not reachable: ${error.message}\n`);
+      } else {
+        res.destroy();
+      }
+      resolve();
+    });
+    req.pipe(forwarded);
+  });
+}
+
 const server = http.createServer(  serveRoutes({
     trustedProxy,
     warn: (line) => logger.warn(line),
@@ -161,6 +216,21 @@ const server = http.createServer(  serveRoutes({
       // including which keys exist.
       if (artifactsProxy !== "" && (url.pathname === "/c" || url.pathname.startsWith("/c/"))) {
         await proxyArtifact(req, res, artifactsProxy);
+        return true;
+      }
+      // The dev instance, when this deployment has one: a second web adapter on the same
+      // conversation server, reached on *this* origin under `/apps/dev/`.
+      //
+      // Here rather than on the artifact origin, which is where an app normally lives, because
+      // that origin is GET/HEAD only -- it has no route to the mutating API, and that is the
+      // property that makes it safe to frame other people's files. A UI needs to POST: sending a
+      // message, starting a conversation, asking the microphone. So the dev instance is a proxy
+      // on the origin that already has those powers, and the artifact origin keeps its guarantee.
+      //
+      // The prefix is forwarded intact: the dev adapter is started with `BRIDGE_MOUNT_PREFIX`, so
+      // it strips `/apps/dev` itself and runs the same routes as this one.
+      if (devProxy !== "" && (url.pathname === "/apps/dev" || url.pathname.startsWith("/apps/dev/"))) {
+        await proxyDev(req, res, devProxy);
         return true;
       }
       if (req.method === "GET" && url.pathname === "/healthz") {

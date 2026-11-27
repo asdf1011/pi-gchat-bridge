@@ -1113,3 +1113,65 @@ test("a mounted instance keeps its page inside the prefix", async () => {
     talk.clean();
   }
 });
+
+test("a mounted instance accepts writes, which is why it is not on the artifact origin", async () => {
+  // The artifact host is GET/HEAD only -- it has no route to the mutating API, and that is what
+  // makes it safe to frame other people's files. A UI needs to POST: send a message, start a
+  // conversation. Serving the dev instance there gave 405 on every button, which is how this
+  // was found. Mounted on the web origin instead, those requests are ordinary.
+  const seen: { method: string; path: string }[] = [];
+  const upstream = http.createServer((req, res) => {
+    seen.push({ method: req.method ?? "", path: req.url ?? "" });
+    // Not routed by the real handler: this test is about what reaches the adapter, and a POST
+    // to `/api/conversations` without a session host would fail for a reason of its own.
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const port = (upstream.address() as AddressInfo).port;
+
+  // The same forwarding the primary adapter does, in the order it does it.
+  const server = http.createServer((req, res) => {
+    void (async () => {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      if (url.pathname === "/apps/dev" || url.pathname.startsWith("/apps/dev/")) {
+        const forwarded = http.request(
+          { hostname: "127.0.0.1", port, path: url.pathname + url.search, method: req.method, headers: req.headers },
+          (reply) => {
+            res.writeHead(reply.statusCode ?? 502, reply.headers);
+            reply.pipe(res);
+          },
+        );
+        req.pipe(forwarded);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    })();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    for (const [method, path] of [
+      ["POST", "/apps/dev/api/conversations"],
+      ["POST", "/apps/dev/api/c/94471/message"],
+      ["GET", "/apps/dev/7/"],
+    ] as const) {
+      const response = await fetch(`${base}${path}`, {
+        method,
+        ...(method === "POST" ? { body: "{}", headers: { "content-type": "application/json" } } : {}),
+      });
+      assert.equal(response.status, 200, `${method} ${path} must reach the dev adapter`);
+    }
+    // The path arrives whole: the dev adapter strips `/apps/dev` itself.
+    assert.deepEqual(
+      seen.map((s) => `${s.method} ${s.path}`),
+      ["POST /apps/dev/api/conversations", "POST /apps/dev/api/c/94471/message", "GET /apps/dev/7/"],
+      "the prefix is forwarded, not rewritten",
+    );
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+    await new Promise<void>((r) => upstream.close(() => r()));
+  }
+});

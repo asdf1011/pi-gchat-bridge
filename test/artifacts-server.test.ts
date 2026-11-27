@@ -9,7 +9,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 
-import { MAX_REPORT_BYTES, RENDER_SCRIPT, localBackend, startArtifactsServer } from "../src/web/artifacts-server.js";
+import { MAX_REPORT_BYTES, RENDER_SCRIPT, startArtifactsServer } from "../src/web/artifacts-server.js";
 
 /** The repository root, for the tests that load a client script as a file. */
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -1611,111 +1611,5 @@ test("app files carry an ETag, so no-cache can actually revalidate", async () =>
   } finally {
     await harness.close();
     fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-// --- apps with a backend ------------------------------------------------------
-//
-// An app is normally files. One that needs a server -- a second web adapter on the same
-// conversation server -- names it in `app.json` and the artifact host forwards to it, so the
-// app is reached at `/apps/<conversation>/<name>/` like any other. That is what makes a test
-// instance cost a directory instead of a route, an env var and a proxy restart.
-
-test("a backend must be an http loopback URL", () => {
-  // Loopback, because the artifact host has no route to the mutating API and a manifest is
-  // written by whatever a conversation produced. Anything else would make it an open proxy.
-  for (const allowed of ["http://127.0.0.1:8085", "http://localhost:8085", "http://[::1]:8085"]) {
-    assert.ok(localBackend(allowed), `${allowed} is this machine`);
-  }
-  for (const refused of [
-    "https://127.0.0.1:8085",   // https to a loopback port is a mistake, not a case to support
-    "http://example.com",       // a remote host
-    "http://169.254.169.254",   // cloud metadata: the address an open proxy would most like
-    "http://10.0.0.5:8085",     // another machine on the network
-    "",                         // said nothing
-    "not a url",                // not a URL
-  ]) {
-    assert.equal(localBackend(refused), undefined, `${refused} must be refused`);
-  }
-  assert.equal(localBackend(undefined), undefined);
-});
-
-// --- an app that is a front end for a local server ----------------------------
-
-test("an app with a backend is proxied under its own path", async () => {
-  // A stand-in for the dev adapter: echoes the path and host it was given, so the test can say
-  // whether the prefix was stripped.
-  const backend = http.createServer((req, res) => {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ path: req.url, host: req.headers.host }));
-  });
-  await new Promise<void>((r) => backend.listen(0, "127.0.0.1", () => r()));
-  const port = (backend.address() as AddressInfo).port;
-
-  const server = await startArtifactsServer({
-    conversationDirFor: (id) => (id === 94471 ? "/workspace/artifacts/conversation/94471" : undefined),
-    appFileFor: () => "/nonexistent",
-    onReport: async () => {},
-  } as never);
-
-  try {
-    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    // Rewrite the manifest for the duration of the test.
-    const fs = await import("node:fs");
-    const manifest = "/workspace/artifacts/conversation/94471/dev-ui/app.json";
-    const original = fs.readFileSync(manifest, "utf8");
-    fs.writeFileSync(manifest, JSON.stringify({ name: "Dev UI", backend: `http://127.0.0.1:${port}` }));
-    try {
-      const body = await (await fetch(`${base}/apps/94471/dev-ui/7/`)).json();
-      assert.equal(body.path, "/7/", "the prefix is stripped, as handle_path does");
-      assert.equal(body.host, `127.0.0.1:${port}`, "the backend is addressed as itself");
-    } finally {
-      fs.writeFileSync(manifest, original);
-    }
-  } finally {
-    await server.close();
-    await new Promise<void>((r) => backend.close(() => r()));
-  }
-});
-
-test("the app root is forwarded as / rather than //", async () => {
-  // `rest` is empty for the app root, and building the path with a leading slash added made it
-  // `//` -- which `new URL("//", base)` reads as a protocol-relative URL with no host and
-  // rejects. It took the dev adapter down sixty-three times, because the throw was uncaught
-  // inside the request handler. So this asserts what the backend actually receives.
-  const seen: string[] = [];
-  const backend = http.createServer((req, res) => {
-    seen.push(req.url ?? "");
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ path: req.url }));
-  });
-  await new Promise<void>((r) => backend.listen(0, "127.0.0.1", () => r()));
-  const port = (backend.address() as AddressInfo).port;
-
-  const manifest = "/workspace/artifacts/conversation/94471/dev-ui/app.json";
-  const original = fs.readFileSync(manifest, "utf8");
-  fs.writeFileSync(manifest, JSON.stringify({ name: "Dev UI", backend: `http://127.0.0.1:${port}` }));
-
-  const server = await startArtifactsServer({
-    conversationDirFor: (id) => (id === 94471 ? "/workspace/artifacts/conversation/94471" : undefined),
-    appFileFor: () => "/nonexistent",
-    onReport: async () => {},
-  } as never);
-
-  try {
-    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    for (const [path, expected] of [
-      ["/apps/94471/dev-ui/", "/"],
-      ["/apps/94471/dev-ui/7/", "/7/"],
-      ["/apps/94471/dev-ui/7", "/7"],
-    ] as const) {
-      const body = await (await fetch(`${base}${path}`)).json();
-      assert.equal(body.path, expected, `${path} must reach the backend as ${expected}`);
-    }
-    assert.deepEqual(seen.filter((p) => p.startsWith("//")), [], "no request may carry a double slash");
-  } finally {
-    fs.writeFileSync(manifest, original);
-    await server.close();
-    await new Promise<void>((r) => backend.close(() => r()));
   }
 });

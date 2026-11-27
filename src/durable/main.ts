@@ -357,6 +357,11 @@ async function main(): Promise<void> {
           BRIDGE_DB: "",
           GOOGLE_SERVICE_ACCOUNT_JSON: "",
           BRIDGE_WEB_PORT: String(devPort),
+          // The path the primary adapter proxies it at, so the same routes run there as here.
+          // Set here rather than in the environment because the two must agree: a prefix the
+          // adapter does not strip is a 404 at every page, and one it strips that the proxy does
+          // not send is a 404 the other way.
+          BRIDGE_MOUNT_PREFIX: process.env.BRIDGE_DEV_MOUNT ?? "/apps/dev",
           BRIDGE_WEB_DEFAULT_PROVIDER: defaultModel.provider,
           BRIDGE_WEB_DEFAULT_MODEL: defaultModel.modelId,
         },
