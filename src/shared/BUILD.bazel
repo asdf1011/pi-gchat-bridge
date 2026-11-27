@@ -1,0 +1,36 @@
+"""Module src/shared.
+
+One target per module: the `deps` below are the file's imports and nothing else. They are
+checked against the sources by `bazel/audit.py`, which reports an import with no dep and a dep
+with no import -- an edge missing here is a module that will not be rebuilt when it changes.
+"""
+
+load("//bazel:module.bzl", "ts_module")
+
+package(default_visibility = ["//visibility:public"])
+
+
+ts_module(
+    name = "model-key",
+    src = "model-key.ts",
+)
+
+ts_module(
+    name = "serve-routes",
+    src = "serve-routes.ts",
+    deps = [
+        "//src/durable:identity",
+    ],
+)
+
+ts_module(
+    name = "tool-line",
+    src = "tool-line.ts",
+)
+
+# Every `.ts` in this package, for the one whole-program `tsc` run at the root. The per-module
+# targets above are the graph; this is the set the compiler reads.
+filegroup(
+    name = "all_sources",
+    srcs = glob(["*.ts"]),
+)

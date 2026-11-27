@@ -22,6 +22,8 @@ What each test needs:
     -- which no static analysis would find.
 """
 
+load("//bazel:module.bzl", "module_sources")
+
 # Files a test reads without importing. `page.html` is opened by path in the web tests, and the
 # scripts it inlines are read by the same code. A test that grows a runtime dependency on a file
 # belongs here; there is no way to notice otherwise, which is why it is one short list.
@@ -44,11 +46,18 @@ def _test_impl(ctx):
     tsx = tree + "/node_modules/.bin/tsx"
 
     # Sources are staged at their workspace paths, because a test reaches `src/` through a
-    # relative import (`../src/x.js`) resolved against its own location.
+    # relative import (`../src/x.js`) resolved against its own location. A module target's
+    # input is the `.ts`; a filegroup's entries are the files themselves, which is why the
+    # list is flattened rather than assumed to be one per label.
+    # The sources a test reaches: each `deps` entry is a `ts_module`, and the `.ts` it is
+    # written as is a source of *that* target rather than of this rule. `files_to_run` gives
+    # the module's own inputs, which is the file itself.
+    sources = depset(transitive = [dep[module_sources].src for dep in ctx.attr.deps]).to_list()
     copies = []
-    for f in ctx.files.src + ctx.files.runtime_files:
+    for f in sources + ctx.files.runtime_files + ctx.files.extra_sources:
         copies.append(
-            "mkdir -p \"$WORK/$(dirname '%s')\"; cp \"$R/%s\" \"$WORK/%s\"" % (f.short_path, f.short_path, f.short_path),
+            "mkdir -p \"$WORK/$(dirname '%s')\"; cp \"$R/%s\" \"$WORK/%s\""
+            % (f.short_path, f.short_path, f.short_path),
         )
 
     body = "\n".join([
@@ -84,7 +93,7 @@ def _test_impl(ctx):
     # The npm tree goes into the runfiles as well as being an input: the script's symlink points
     # at it, and a test's sandbox is built from runfiles, not from the declared inputs.
     runfiles = ctx.runfiles(
-        files = ctx.files.src + ctx.files.runtime_files + ctx.files.dist + ctx.files.fixtures + [
+        files = sources + ctx.files.runtime_files + ctx.files.extra_sources + ctx.files.dist + ctx.files.fixtures + [
             ctx.file.test,
             ctx.file.package_json,
         ] + ctx.attr.node_modules[DefaultInfo].files.to_list(),
@@ -97,10 +106,14 @@ node_test = rule(
     test = True,
     attrs = {
         "test": attr.label(allow_single_file = [".ts"], mandatory = True),
-        "src": attr.label(
-            allow_files = [".ts", ".js", ".html"],
-            mandatory = True,
-            doc = "Every source file, as sources: imports are resolved by the loader at run time.",
+        "deps": attr.label_list(
+            providers = [module_sources],
+            doc = """The modules this test imports.
+
+            Each is a `ts_module`, and what the test needs from it is its source: `tsx` runs the
+            `.ts` directly. Naming only the modules the test imports is what makes a change
+            re-run this test and not the other seventy.
+            """,
         ),
         "dist": attr.label(
             allow_files = True,
@@ -109,6 +122,24 @@ node_test = rule(
             One test does this: `secret-get` runs the built CLI through `node`, so what it
             exercises is the emitted JavaScript, not the TypeScript it came from. The tarball
             is unpacked beside the sources, at `dist/`, which is the path the test resolves.
+            """,
+        ),
+        "npm": attr.string_list(
+            doc = """External packages the test imports directly.
+
+            Recorded for the audit: a test that imports a package which is not in the lockfile
+            would otherwise fail at run time as "cannot find module", some way from the cause.
+            The tree itself comes from `node_modules`, so nothing here changes what is staged.
+            """,
+        ),
+        "extra_sources": attr.label_list(
+            allow_files = True,
+            doc = """Files a test reads as text rather than importing.
+
+            `seam-guard` and `notify-route` read a source file to assert something *about* it --
+            that it does not import a library, that the adapter still forwards an option. That
+            is not a dependency: nothing is loaded, so naming it in `deps` would claim an edge
+            that does not exist. It is staged like `runtime_files`, per test.
             """,
         ),
         "fixtures": attr.label(

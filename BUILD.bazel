@@ -17,15 +17,25 @@ load("//bazel:tsc.bzl", "tsc_build")
 
 package(default_visibility = ["//visibility:public"])
 
-# The runtime code. `start-bridge.sh` runs `node dist/durable/main.js`, which this produces.
+# The TypeScript build still runs `tsc` once over everything: declaration checking is
+# whole-program, and cannot be done per module. What the per-module targets under `src/` add is
+# the *graph* -- which module imports which -- so a change invalidates exactly what names it.
+#
+# `tsc` reads the sources from their packages, which is why this gathers them by label rather
+# than by a glob of its own: a file may only be declared in one package.
 filegroup(
     name = "src",
-    srcs = glob(
-        # Only `src/`: `tsconfig.json` has `rootDir: src`, and the installed tree is an input
-        # in its own right. A bare `**/*.ts` matched 4,690 files -- the e2e specs, the tests,
-        # and every `.d.ts` in `node_modules` -- none of which `tsc` compiles.
-        ["src/**/*.ts"],
-    ),
+    srcs = [
+        "//src:all_sources",
+        "//src/chat:all_sources",
+        "//src/commands:all_sources",
+        "//src/durable:all_sources",
+        "//src/durable/extensions:all_sources",
+        "//src/scripts:all_sources",
+        "//src/session-host:all_sources",
+        "//src/shared:all_sources",
+        "//src/web:all_sources",
+    ],
 )
 
 # The installed packages as one opaque directory artifact rather than 17,678 declared files.
@@ -38,7 +48,7 @@ dir_artifact(
 
 tsc_build(
     name = "dist.tar",
-    src = ":src_all",
+    src = ":src",
     tsconfig = "tsconfig.json",
     package_json = "package.json",
     node_modules = ":node_modules",
@@ -50,675 +60,991 @@ filegroup(
     srcs = [":dist.tar"],
 )
 
-# --- tests -------------------------------------------------------------------
-#
-# One target per test file, so a change re-runs only the tests that can see it. This is what
-# `scripts/changed-tests.mjs` did by hand; Bazel gets it from the action key for free.
+# --- tests ---
 
-# Everything under `src/`, for the tests. `tsc` gets `:src` above, which is `.ts` only; the
-# tests also need the assets their code opens by name -- `src/web/client/*.js` and the icon --
-# and a file read by path leaves no import for a glob on `.ts` to follow.
+# Files a test reads by path rather than importing. The page and the icon the web routes serve,
+# `scripts/` which the deploy test executes, and the restart script `deploy.sh` requires beside
+# it. None of these leaves an import for a static pattern to follow, so they are listed.
 filegroup(
-    name = "src_all",
-    srcs = glob(["src/**"], exclude = ["**/*.d.ts"]),
+    name = "runtime_files",
+    srcs = [
+        # Label form, because `src/web` is its own package now and a bare path in this
+        # package's `srcs` would be read as a file of this package.
+        "//src/web:page.html",
+        "//src/web:icon.svg",
+        "//src/web:artifacts.js",
+        # `client-scripts.ts` loads these by name from disk, the same way it loads the page.
+        "//src/web:client_files",
+    ] + glob(["scripts/**"]) + [".restart-when-idle.sh"],
 )
+#
+# One target per test file, and each names only the modules it imports. That is the point of
+# the per-module targets above: an edge missing here is a test that will not re-run when the
+# code it exercises changes, so the `deps` are checked by `bazel/audit.py` against the test's
+# own imports, the same way the modules' are.
+
+load("//bazel:test.bzl", "node_test")
 
 filegroup(
     name = "fixtures",
     srcs = glob(["test/fixtures/**"]),
 )
 
-filegroup(
-    name = "runtime_files",
-    srcs = RUNTIME_FILES + glob(["scripts/**"]) + [
-        # `scripts/deploy.sh` resolves its project from its own location and requires this
-        # beside it, and the deploy test copies itself into `scripts/` and runs there. Staged
-        # at the root, which is where the script looks.
-        ".restart-when-idle.sh",
-    ],
-)
 node_test(
     name = "access",
     test = "test/access.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src:access",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "activity",
     test = "test/activity.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:activity",
+        "//src/session-host:api",
+        "//src/session-host:v1-routes",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "adapter-supervision",
     test = "test/adapter-supervision.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/session-host:api",
+        "//src/session-host:fork-adapter",
+        "//src/session-host:link",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "app-reports",
     test = "test/app-reports.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:app-reports",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "artifact-vcs",
     test = "test/artifact-vcs.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable/extensions:artifact-guidance",
+        "//src/durable:artifact-vcs",
+        "//src/durable:successor",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "artifacts-server",
     test = "test/artifacts-server.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:artifacts",
+        "//src/session-host:api",
+        "//src/web:artifacts-server",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "artifacts",
     test = "test/artifacts.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:artifacts",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "chat-markdown",
     test = "test/chat-markdown.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src:chat-markdown",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "command-surface",
     test = "test/command-surface.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/commands:command-surface",
+        "//src/session-host:api",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "comment-in-checkout",
     test = "test/comment-in-checkout.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:artifact-vcs",
+        "//src/durable:host",
+        "//src/session-host:inprocess",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "comment-replies",
     test = "test/comment-replies.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:comments",
+        "//src/durable:comments-doc",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "comment-selection",
     test = "test/comment-selection.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:artifacts",
+        "//src/durable:comments",
+        "//src/session-host:api",
+        "//src/web:artifacts-server",
+    ],
+    npm = ["jsdom"],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "comments",
     test = "test/comments.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:artifact-vcs",
+        "//src/durable:comments",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "deliver-integration",
     test = "test/deliver-integration.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable/extensions:coding-tools",
+        "//src/durable/extensions:deliver",
+        "//src/durable/extensions:secret-redactor",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "deliver",
     test = "test/deliver.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable/extensions:deliver",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "deploy-script",
     test = "test/deploy-script.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "entries",
     test = "test/entries.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:entries",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "failure-notice-entry",
     test = "test/failure-notice-entry.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:host",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "failure-notice",
     test = "test/failure-notice.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:failure-notice",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "host-history",
     test = "test/host-history.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:host",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "host-origins",
     test = "test/host-origins.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:host",
+        "//src/durable:origins-doc",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "identity",
     test = "test/identity.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:identity",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "ledger",
     test = "test/ledger.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:ledger",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "lock",
     test = "test/lock.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:lock",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "markdown",
     test = "test/markdown.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/web:markdown",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "model-failure",
     test = "test/model-failure.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:model-failure",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "model-failures-doc",
     test = "test/model-failures-doc.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:model-failures-doc",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "model-keying",
     test = "test/model-keying.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/chat:commands",
+        "//src/chat:queries",
+        "//src/chat:router",
+        "//src/durable:host",
+        "//src/session-host:inprocess",
+        "//src:constants",
+        "//src:types",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "naming-titler",
     test = "test/naming-titler.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:topic",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "naming",
     test = "test/naming.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:naming",
+        "//src/session-host:api",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "notify-durable",
     test = "test/notify-durable.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/chat:router",
+        "//src/durable:host",
+        "//src/durable:notify",
+        "//src/session-host:inprocess",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "notify-route",
     test = "test/notify-route.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    # Read as text: two files whose *text* the assertions are about -- the adapter that
+    # forwards an option, and the route that reads it. Nothing is imported, so they are not
+    # deps; they are staged so `readFile` finds them.
+    extra_sources = [
+        "//src:chat-host.ts",
+        "//src/durable:host-routes.ts",
+    ],
+    deps = [
+        "//src/chat:router",
+        "//src/durable:host",
+        "//src/durable:notify",
+        "//src/session-host:inprocess",
+        "//src/web:routes",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "observed-files",
     test = "test/observed-files.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:artifacts",
+        "//src/durable:observed-files",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "painter",
     test = "test/painter.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:entries",
+        "//src/durable:ledger",
+        "//src/durable:painter",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "projection",
     test = "test/projection.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/session-host:projection",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "pubsub-allowlist",
     test = "test/pubsub-allowlist.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src:access",
+        "//src:pubsub-receiver",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "queries",
     test = "test/queries.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/chat:queries",
+        "//src/durable:host",
+        "//src/session-host:api",
+        "//src/session-host:inprocess",
+        "//src:settings",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "redact",
     test = "test/redact.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable/extensions:redact",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "rendered-comments",
     test = "test/rendered-comments.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/web:artifacts-server",
+    ],
+    npm = ["jsdom"],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "review-agent",
     test = "test/review-agent.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable/extensions:comment-tools",
+        "//src/durable/extensions:review-agent",
+        "//src/durable:host",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "router",
     test = "test/router.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/chat:router",
+        "//src/session-host:api",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "scripts",
     test = "test/scripts.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "seam-guard",
     test = "test/seam-guard.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    # This one reads the *whole* source tree: it walks `src/` looking for an adapter that names
+    # a forbidden library, so every module is an input in the honest sense -- not because it
+    # imports them, but because it inspects them all. Staging the whole set is the truthful
+    # description, and the only target where that is true.
+    extra_sources = [
+        "//src:all_sources",
+        "//src/chat:all_sources",
+        "//src/commands:all_sources",
+        "//src/durable:all_sources",
+        "//src/durable/extensions:all_sources",
+        "//src/scripts:all_sources",
+        "//src/session-host:all_sources",
+        "//src/shared:all_sources",
+        "//src/web:all_sources",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "secret-auth",
     test = "test/secret-auth.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/chat:commands",
+        "//src/chat:router",
+        "//src/durable:host",
+        "//src/session-host:inprocess",
+        "//src:constants",
+        "//src:secret-store",
+        "//src:types",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "secret-command",
     test = "test/secret-command.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/chat:commands",
+        "//src/chat:router",
+        "//src/durable:host",
+        "//src/session-host:inprocess",
+        "//src:constants",
+        "//src:secret-store",
+        "//src:types",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "secret-get",
     test = "test/secret-get.test.ts",
-    # The only test that runs compiled output: it executes `dist/scripts/secret-get.js`.
-    dist = ":dist.tar",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src:secret-store",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    dist = ":dist.tar",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "secret-redactor",
     test = "test/secret-redactor.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable/extensions:redact",
+        "//src/durable/extensions:secret-redactor",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "secret-store",
     test = "test/secret-store.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src:secret-store",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "session-host-link",
     test = "test/session-host-link.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/commands:command-surface",
+        "//src/durable:host",
+        "//src/session-host:inprocess",
+        "//src/session-host:link",
+    ],
+    npm = ["typebox"],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "session-host",
     test = "test/session-host.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:artifacts",
+        "//src/durable:host",
+        "//src/session-host:inprocess",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "session-key",
     test = "test/session-key.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:painter",
+        "//src:session-key",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "settings",
     test = "test/settings.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/chat:cards",
+        "//src/session-host:api",
+        "//src:constants",
+        "//src:settings",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "skills",
     test = "test/skills.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable/extensions:skills",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "state",
     test = "test/state.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src:state",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "steer-watch",
     test = "test/steer-watch.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:steer-watch",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "stream",
     test = "test/stream.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src:stream",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "submit-idempotency",
     test = "test/submit-idempotency.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:host",
+        "//src/session-host:inprocess",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "successor",
     test = "test/successor.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:successor",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "supervisor",
     test = "test/supervisor.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/session-host:supervisor",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "tool-line",
     test = "test/tool-line.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/shared:tool-line",
+        "//src:stream",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "topic-durable",
     test = "test/topic-durable.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:topic",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "topic-summary",
     test = "test/topic-summary.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/chat:cards",
+        "//src/durable:topic-prompt",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "transcript",
     test = "test/transcript.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/scripts:transcript",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "turn-over-link",
     test = "test/turn-over-link.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:ledger",
+        "//src/durable:observe",
+        "//src/durable:painter",
+        "//src/session-host:api",
+        "//src/session-host:link",
+        "//src/session-host:v1-routes",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "v1-protocol",
     test = "test/v1-protocol.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/durable:activity",
+        "//src/scripts:bridge-cli",
+        "//src/session-host:api",
+        "//src/session-host:v1-routes",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "view-sink",
     test = "test/view-sink.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/session-host:api",
+        "//src/session-host:projection",
+        "//src/session-host:view-sink",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "web-manifest",
     test = "test/web-manifest.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/session-host:api",
+        "//src/web:manifest",
+        "//src/web:routes",
+        "//src/web:sink",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "web-page-dom",
     test = "test/web-page-dom.test.ts",
-    # 114 tests that each build a jsdom page: about seventy seconds, and the default timeout
-    # for a test target is not enough on a cold cache.
+    deps = [
+        "//src/web:sink",
+    ],
+    npm = ["jsdom"],
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     size = "medium",
     timeout = "long",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
-    fixtures = ":fixtures",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "web-page",
     test = "test/web-page.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/web:sink",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "web-routes",
     test = "test/web-routes.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/session-host:api",
+        "//src/session-host:projection",
+        "//src/web:routes",
+        "//src/web:sink",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
 node_test(
     name = "web",
     test = "test/web.test.ts",
-    src = ":src_all",
-    runtime_files = ":runtime_files",
+    deps = [
+        "//src/session-host:api",
+        "//src/session-host:projection",
+        "//src/web:sink",
+    ],
     fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
     node_modules = ":node_modules",
     package_json = "package.json",
 )

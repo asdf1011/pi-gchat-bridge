@@ -44,3 +44,6 @@ bridge-ledger.json.*.tmp
 # Bazel's convenience symlinks and output tree, created per workspace. The outputs
 # themselves (dist/, node_modules/) are declared artifacts: nothing built is committed.
 /bazel-*
+
+# Python bytecode from bazel/audit.py
+__pycache__/

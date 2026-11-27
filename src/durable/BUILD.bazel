@@ -1,0 +1,308 @@
+"""Module src/durable.
+
+One target per module: the `deps` below are the file's imports and nothing else. They are
+checked against the sources by `bazel/audit.py`, which reports an import with no dep and a dep
+with no import -- an edge missing here is a module that will not be rebuilt when it changes.
+"""
+
+load("//bazel:module.bzl", "ts_module")
+
+package(default_visibility = ["//visibility:public"])
+
+
+ts_module(
+    name = "activity",
+    src = "activity.ts",
+    deps = [
+        "//src/session-host:api",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "app-reports",
+    src = "app-reports.ts",
+    deps = [
+        "//src/durable:apps",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "apps",
+    src = "apps.ts",
+)
+
+ts_module(
+    name = "artifact-revisions",
+    src = "artifact-revisions.ts",
+)
+
+ts_module(
+    name = "artifact-vcs",
+    src = "artifact-vcs.ts",
+    deps = [
+        "//src/durable:successor",
+    ],
+)
+
+ts_module(
+    name = "artifacts",
+    src = "artifacts.ts",
+    deps = [
+        "//src/durable:observed-files",
+    ],
+)
+
+ts_module(
+    name = "bindings-doc",
+    src = "bindings-doc.ts",
+    deps = [
+        "//src/durable:artifact-revisions",
+        "//src/durable:observed-files",
+    ],
+)
+
+ts_module(
+    name = "comments-doc",
+    src = "comments-doc.ts",
+)
+
+ts_module(
+    name = "comments",
+    src = "comments.ts",
+    deps = [
+        "//src/durable:artifact-vcs",
+    ],
+)
+
+ts_module(
+    name = "entries",
+    src = "entries.ts",
+    deps = [
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "failure-notice",
+    src = "failure-notice.ts",
+    deps = [
+        "//src/durable:model-failure",
+    ],
+)
+
+ts_module(
+    name = "host-routes",
+    src = "host-routes.ts",
+    deps = [
+        "//src/durable:activity",
+        "//src/durable:host",
+        "//src/session-host:api",
+        "//src/session-host:v1-routes",
+        "//src/shared:model-key",
+        "//src/shared:serve-routes",
+        "//src:config",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "host",
+    src = "host.ts",
+    deps = [
+        "//src/durable/extensions:artifact-guidance",
+        "//src/durable/extensions:chat-format",
+        "//src/durable/extensions:coding-tools",
+        "//src/durable/extensions:comment-tools",
+        "//src/durable/extensions:image-region",
+        "//src/durable/extensions:redact",
+        "//src/durable/extensions:review-agent",
+        "//src/durable/extensions:secret-redactor",
+        "//src/durable/extensions:skills",
+        "//src/durable:artifact-revisions",
+        "//src/durable:artifact-vcs",
+        "//src/durable:artifacts",
+        "//src/durable:bindings-doc",
+        "//src/durable:comments-doc",
+        "//src/durable:lock",
+        "//src/durable:model-failure",
+        "//src/durable:model-failures-doc",
+        "//src/durable:observed-files",
+        "//src/durable:origins-doc",
+        "//src/durable:settings",
+        "//src/session-host:api",
+        "//src/shared:model-key",
+        "//src/web:crop",
+        "//src:logger",
+        "//src:secret-store",
+    ],
+)
+
+ts_module(
+    name = "identity",
+    src = "identity.ts",
+)
+
+ts_module(
+    name = "ledger",
+    src = "ledger.ts",
+    deps = [
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "lock",
+    src = "lock.ts",
+)
+
+ts_module(
+    name = "main",
+    src = "main.ts",
+    deps = [
+        "//src/chat:commands",
+        "//src/durable/extensions:redact",
+        "//src/durable/extensions:secret-redactor",
+        "//src/durable:activity",
+        "//src/durable:app-reports",
+        "//src/durable:artifact-vcs",
+        "//src/durable:artifacts",
+        "//src/durable:entries",
+        "//src/durable:failure-notice",
+        "//src/durable:host",
+        "//src/durable:host-routes",
+        "//src/durable:ledger",
+        "//src/durable:lock",
+        "//src/durable:topic",
+        "//src/session-host:api",
+        "//src/session-host:fork-adapter",
+        "//src/session-host:inprocess",
+        "//src/session-host:link",
+        "//src/session-host:poll-client",
+        "//src/session-host:projection",
+        "//src/session-host:supervisor",
+        "//src/session-host:view-sink",
+        "//src/shared:serve-routes",
+        "//src/web:artifacts-server",
+        "//src/web:routes",
+        "//src:config",
+        "//src:logger",
+        "//src:secret-store",
+        "//src:session-key",
+        "//src:stream",
+        "//src:types",
+    ],
+)
+
+ts_module(
+    name = "model-failure",
+    src = "model-failure.ts",
+)
+
+ts_module(
+    name = "model-failures-doc",
+    src = "model-failures-doc.ts",
+)
+
+ts_module(
+    name = "naming",
+    src = "naming.ts",
+    deps = [
+        "//src/durable:topic",
+        "//src/durable:topic-prompt",
+        "//src/session-host:api",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "notify",
+    src = "notify.ts",
+    deps = [
+        "//src/chat:router",
+        "//src/durable:bindings-doc",
+        "//src/session-host:api",
+        "//src:chat-client",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "observe",
+    src = "observe.ts",
+    deps = [
+        "//src/session-host:poll-client",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "observed-files",
+    src = "observed-files.ts",
+)
+
+ts_module(
+    name = "origins-doc",
+    src = "origins-doc.ts",
+)
+
+ts_module(
+    name = "painter",
+    src = "painter.ts",
+    deps = [
+        "//src/durable:entries",
+        "//src/durable:ledger",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "settings",
+    src = "settings.ts",
+)
+
+ts_module(
+    name = "smoke",
+    src = "smoke.ts",
+    deps = [
+        "//src/durable:host",
+        "//src/session-host:inprocess",
+    ],
+)
+
+ts_module(
+    name = "steer-watch",
+    src = "steer-watch.ts",
+)
+
+ts_module(
+    name = "successor",
+    src = "successor.ts",
+)
+
+ts_module(
+    name = "topic-prompt",
+    src = "topic-prompt.ts",
+)
+
+ts_module(
+    name = "topic",
+    src = "topic.ts",
+    deps = [
+        "//src/chat:cards",
+        "//src/durable:topic-prompt",
+        "//src/session-host:api",
+        "//src/session-host:projection",
+        "//src:chat-client",
+        "//src:logger",
+        "//src:state",
+    ],
+)
+
+# Every `.ts` in this package, for the one whole-program `tsc` run at the root. The per-module
+# targets above are the graph; this is the set the compiler reads.
+filegroup(
+    name = "all_sources",
+    srcs = glob(["*.ts"]),
+)

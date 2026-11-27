@@ -1,0 +1,85 @@
+"""Module src/durable/extensions.
+
+One target per module: the `deps` below are the file's imports and nothing else. They are
+checked against the sources by `bazel/audit.py`, which reports an import with no dep and a dep
+with no import -- an edge missing here is a module that will not be rebuilt when it changes.
+"""
+
+load("//bazel:module.bzl", "ts_module")
+
+package(default_visibility = ["//visibility:public"])
+
+
+ts_module(
+    name = "artifact-guidance",
+    src = "artifact-guidance.ts",
+)
+
+ts_module(
+    name = "chat-format",
+    src = "chat-format.ts",
+)
+
+ts_module(
+    name = "coding-tools",
+    src = "coding-tools.ts",
+    deps = [
+        "//src/durable/extensions:deliver",
+    ],
+)
+
+ts_module(
+    name = "comment-tools",
+    src = "comment-tools.ts",
+    npm = ["typebox"],
+)
+
+ts_module(
+    name = "deliver",
+    src = "deliver.ts",
+    deps = [
+        "//src/durable/extensions:redact",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "image-region",
+    src = "image-region.ts",
+    npm = ["typebox"],
+)
+
+ts_module(
+    name = "redact",
+    src = "redact.ts",
+)
+
+ts_module(
+    name = "review-agent",
+    src = "review-agent.ts",
+    deps = [
+        "//src/durable/extensions:comment-tools",
+    ],
+    npm = ["typebox"],
+)
+
+ts_module(
+    name = "secret-redactor",
+    src = "secret-redactor.ts",
+    deps = [
+        "//src/durable/extensions:redact",
+        "//src:logger",
+    ],
+)
+
+ts_module(
+    name = "skills",
+    src = "skills.ts",
+)
+
+# Every `.ts` in this package, for the one whole-program `tsc` run at the root. The per-module
+# targets above are the graph; this is the set the compiler reads.
+filegroup(
+    name = "all_sources",
+    srcs = glob(["*.ts"]),
+)

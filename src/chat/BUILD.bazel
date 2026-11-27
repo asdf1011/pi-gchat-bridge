@@ -1,0 +1,117 @@
+"""Module src/chat.
+
+One target per module: the `deps` below are the file's imports and nothing else. They are
+checked against the sources by `bazel/audit.py`, which reports an import with no dep and a dep
+with no import -- an edge missing here is a module that will not be rebuilt when it changes.
+"""
+
+load("//bazel:module.bzl", "ts_module")
+
+package(default_visibility = ["//visibility:public"])
+
+
+ts_module(
+    name = "card-input",
+    src = "card-input.ts",
+    deps = [
+        "//src:types",
+    ],
+)
+
+ts_module(
+    name = "cards",
+    src = "cards.ts",
+    deps = [
+        "//src/session-host:api",
+        "//src:constants",
+        "//src:quota",
+        "//src:settings",
+    ],
+)
+
+ts_module(
+    name = "commands",
+    src = "commands.ts",
+    deps = [
+        "//src/chat:card-input",
+        "//src/chat:cards",
+        "//src/chat:queries",
+        "//src/chat:router",
+        "//src/session-host:api",
+        "//src:access",
+        "//src:chat-client",
+        "//src:constants",
+        "//src:logger",
+        "//src:receiver",
+        "//src:secret-store",
+        "//src:settings",
+        "//src:state",
+        "//src:types",
+    ],
+)
+
+ts_module(
+    name = "handler",
+    src = "handler.ts",
+    deps = [
+        "//src/chat:commands",
+        "//src/chat:router",
+        "//src/durable:model-failure",
+        "//src/durable:topic",
+        "//src/session-host:api",
+        "//src:chat-client",
+        "//src:config",
+        "//src:logger",
+        "//src:receiver",
+        "//src:secret-store",
+        "//src:session-key",
+        "//src:state",
+        "//src:types",
+    ],
+)
+
+ts_module(
+    name = "painter",
+    src = "painter.ts",
+    deps = [
+        "//src/durable:entries",
+        "//src/durable:ledger",
+        "//src/durable:observe",
+        "//src/durable:painter",
+        "//src/session-host:api",
+        "//src/session-host:poll-client",
+        "//src/session-host:projection",
+        "//src/session-host:view-sink",
+        "//src:chat-client",
+        "//src:config",
+        "//src:logger",
+        "//src:session-key",
+        "//src:stream",
+    ],
+)
+
+ts_module(
+    name = "queries",
+    src = "queries.ts",
+    deps = [
+        "//src/session-host:api",
+        "//src:constants",
+        "//src:settings",
+    ],
+)
+
+ts_module(
+    name = "router",
+    src = "router.ts",
+    deps = [
+        "//src/session-host:api",
+        "//src:types",
+    ],
+)
+
+# Every `.ts` in this package, for the one whole-program `tsc` run at the root. The per-module
+# targets above are the graph; this is the set the compiler reads.
+filegroup(
+    name = "all_sources",
+    srcs = glob(["*.ts"]),
+)
