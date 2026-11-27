@@ -40,11 +40,24 @@ bazel test //:web-routes --test_output=errors   # one file, with its log on fail
 bazel build //:dist.tar                         # the compiled tree
 ```
 
-- **Bazel is the answer once a test exists.** `npx tsx --test` is the right tool while *writing*
-  one — it iterates faster and shows output without a sandbox — but reaching for it to "just run
-  the suite" skips the per-module dependency graph, which is the thing that says what a change
-  actually affects. A change to `src/session-host/link.ts` and a change to a doc comment should
-  not cost the same run.
+- **Bazel, whenever it is available.** The standing rule is that the tests run under Bazel; there
+  is no case where `npx` is the better default. Measured on this machine:
+
+  | | bazel | npx |
+  |---|---|---|
+  | one file, warm server | 13s | 8s |
+  | one file, cold server | 71s | 4s |
+  | everything unchanged | 4s | 8s |
+  | full suite | 6m50s | over 15m |
+
+  Bazel's worst case is five seconds behind `npx` (13s against 8s); its best case is minutes
+  ahead (4s against 8s unchanged, 6m50s against over 15m for the suite). The one column `npx`
+  wins is a single file against a *cold* server — 71s against 4s — and paying 67 seconds once is
+  better than never having the graph. So keep the server warm rather than switching tools: one
+  `bazel test` of anything starts it.
+- **The first run after a `git merge` or a build change is slower** — it recompiles before any
+  test runs, which is what a 50-second single-file run usually is. Later runs of the same shape
+  are ~13s.
 - **`--test_output=errors` replaces what `npx` gave you.** It prints the failing test's output;
   there is no need to leave Bazel to see a log.
 - **The sandbox is part of the test.** These tests touch temp directories, ports and SQLite. A
