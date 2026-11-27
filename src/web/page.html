@@ -2638,16 +2638,12 @@ async function setTalking(on) {
     speechLoading = true;
     paintTalkReady();
   }
-  // Straight away, not "the next time an answer arrives": pressing the button is a request to hear
-  // something now, so the last answer is read. If a turn is mid-flight the streamed path will speak
-  // it as sentences complete, and speaking the stored copy as well would say it twice.
-  //
-  // Only once the app can hear it. Posting `speak` before `ready` is the same race as posting
-  // `listen` before it -- the message goes to a window with no listener and is gone -- and this
-  // is exactly where it happened: the first press after a cold load sent `speak` into the dark,
-  // the app never reported `started`, and nothing was read. When the app is not ready yet,
-  // `afterSpeechFrame` reads the answer instead (see `ready`).
-  if (liveText === '' && speechReady) speakLatestAnswer();
+  // Deliberately nothing is said here about what is already on screen. Switching the mode on is
+  // a request to hear what comes *next*, not to have the conversation read back: pressing it in
+  // the middle of a thread played the last answer aloud, which is startling and rarely wanted.
+  // A turn in flight is spoken from the point it was switched on -- see `afterSpeechFrame`, which
+  // hands over `liveText` -- and the previous answer stays read. The per-message Read button is
+  // how you ask for one already there.
   // Unless we are mid-turn, in which case the stream is already ahead of us: the block being
   // written is handed over in `afterSpeechFrame` because the frame was not listening until now,
   // and the status of whatever the turn is running waits behind it — see `speakStatus`.
@@ -2732,41 +2728,12 @@ function afterSpeechFrame() {
     speakStreamingBlock(liveText);
     return;
   }
-  // Nothing in flight: this is the moment `setTalking` could not read the last answer, because
-  // the frame was not ready when it asked. A status line is worth saying, but an answer already
-  // on screen is what the reader pressed the button for.
-  if (speakStatus(statusLine)) return;
-  speakLatestAnswer();
+  // Nothing in flight. A status line still says something useful about now -- "Running: jj log"
+  // is about the turn in progress, not about history -- so that is spoken. An answer already on
+  // screen is not: it was finished before the mode was switched on.
+  speakStatus(statusLine);
 }
 
-/**
- * Read the last answer in the log.
- *
- * The bubble's own text, so the words highlighted are the ones on screen — and the same treatment
- * the per-message Read button gives it, minus the button.
- */
-function speakLatestAnswer() {
-  // The same guard as every other post to the app: before `ready` the window has no listener and
-  // a message posted to it is gone. `afterSpeechFrame` is the caller that matters here.
-  if (!speechReady) return;
-  const rows = log.querySelectorAll('.msg.pi .bubble');
-  const target = rows.length > 0 ? rows[rows.length - 1] : null;
-  if (target === null) return;
-  const text = (target.innerText || '').trim();
-  if (text === '') return;
-  // `speechBlock` numbers the per-message reads, and a turn being followed has its own counter
-  // (`talkBlockId`). Starting one here if the other is running means the following sentence of the
-  // turn is numbered lower than the block already playing, and the app resets its word count for
-  // what it takes to be a new block — so the highlight walks the wrong words. Turn the coin over.
-  talkBlockId = Math.max(talkBlockId, speechBlock) + 1;
-  speechBlock = talkBlockId;
-  speechTarget = target;
-  speechEntry = String(target.closest('.msg')?.dataset.entry ?? '');
-  speechFrame?.contentWindow?.postMessage(
-    { type: 'speak', text, block: talkBlockId, interrupt: true },
-    '*',
-  );
-}
 
 /**
  * The speech app, in its frame, loaded once and shared.
