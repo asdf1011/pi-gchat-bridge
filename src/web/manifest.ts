@@ -11,6 +11,13 @@
  * the HTTP cache instead (see `web-host.ts`), which has no update protocol to get
  * wrong.
  *
+ * The icons are the one part that has to be raster as well as vector: Chrome takes an
+ * installed app's launcher icon from the manifest and will not rasterise an SVG for it, so
+ * an SVG-only manifest is offered as a plain shortcut ("This app cannot be installed") on
+ * Android however correct everything else is. `icon-192.png` and `icon-512.png` are rendered
+ * from `icon.svg`, `icon-maskable-*.png` from `icon-maskable.svg`, and all are served beside
+ * it; the SVG stays, for the browsers that prefer it.
+ *
  * The manifest is generated per request instead of being a file, for the same
  * reason every URL in the page is relative: the page may be mounted at `/web/`,
  * at `/pi/web/` behind a proxy that keeps its prefix, or at `/` when the proxy
@@ -26,6 +33,16 @@ export interface ManifestInput {
   root: string;
   /** The icon, same-origin and mount-relative. */
   icon: string;
+  /**
+   * The rasterised icons, same-origin and mount-relative, keyed by the size they are.
+   *
+   * Passed in rather than derived, because the size is the file's identity here: a manifest
+   * claims a size and the browser trusts it, so a wrong number is an install that renders a
+   * blurry icon.
+   */
+  pngIcons?: { src: string; size: number; maskable?: boolean }[];
+  /** Whether the app was installed from the origin root, which decides its name. */
+  bare?: boolean;
 }
 
 /**
@@ -64,10 +81,13 @@ export function mountRootOf(pathname: string): string | undefined {
  */
 export function webManifest(input: ManifestInput): string {
   const root = input.root.endsWith("/") ? input.root : `${input.root}/`;
+  // `/pi/web/` on a shared host is not this app, and an icon called "pi bridge" there
+  // says the origin serves the bridge when it serves other things too.
+  const name = input.bare === false ? "pi" : "pi bridge";
   return JSON.stringify(
     {
       id: root,
-      name: "pi bridge",
+      name,
       // Under a home-screen icon this is all that fits; it should be the product,
       // not the deployment's hostname.
       short_name: "pi",
@@ -78,6 +98,12 @@ export function webManifest(input: ManifestInput): string {
       // open conversation links in a browser tab instead.
       scope: root,
       display: "standalone",
+      // `standalone` first and only, because it is the mode that *has* no frame. Chrome
+      // reads `display_override` ahead of `display`, so naming a fallback here is safe:
+      // a container that cannot go frameless falls back to it rather than refusing the
+      // install. A frame that survives this is drawn by the launcher or a wrapper around
+      // the webview, outside the web contents, where no manifest can reach it.
+      display_override: ["standalone", "minimal-ui"],
       orientation: "any",
       // Matches `<meta name="theme-color">` and the icon's crust, so the status bar,
       // the splash and the icon agree instead of showing three different reds.
@@ -85,10 +111,23 @@ export function webManifest(input: ManifestInput): string {
       background_color: "#a51f34",
       lang: "en",
       icons: [
-        // SVG first: one file, sharp at every size, and the same bytes as the
-        // favicon so there is nothing to keep in step. The sizes are declared
-        // because Chrome will not offer to install without one, and `any` on an
-        // SVG means "ask the browser to scale it".
+        // The PNGs are what makes this installable on Android. Chrome takes the launcher icon
+        // from the manifest and will not rasterise an SVG for it, so a manifest listing only the
+        // SVG gets "This app cannot be installed" while every other condition — start_url, scope,
+        // display, a served manifest — is already satisfied.
+        //
+        // Two per size, and not one with `any maskable`: `maskable` promises the picture survives a
+        // crop to a circle, which is only true of the variant drawn small on the crust colour.
+        // Claiming it for the ordinary icon is the crust sliced off on a round launcher.
+        ...(input.pngIcons ?? []).map((png) => ({
+          src: png.src,
+          sizes: `${png.size}x${png.size}`,
+          type: "image/png",
+          purpose: png.maskable === true ? "maskable" : "any",
+        })),
+        // SVG last: one file, sharp at every size, and the same bytes as the favicon so there is
+        // nothing to keep in step. The sizes are declared because a manifest without one is not
+        // installable, and `any` on an SVG means "ask the browser to scale it".
         { src: input.icon, sizes: "any", type: "image/svg+xml", purpose: "any" },
       ],
     },

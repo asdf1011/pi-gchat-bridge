@@ -315,6 +315,24 @@ function readAsset(name: string): string {
 }
 
 /**
+ * The same lookup, as bytes.
+ *
+ * Anything that is not UTF-8 has to come back through here: `readAsset` would turn a PNG into
+ * replacement characters and the browser would receive an icon that quietly fails to decode.
+ */
+function readBinary(name: string): Buffer {
+  const failures: string[] = [];
+  for (const candidate of assetCandidates(name)) {
+    try {
+      return fs.readFileSync(candidate);
+    } catch (error) {
+      failures.push(`${candidate.pathname}: ${(error as Error).message}`);
+    }
+  }
+  throw new Error(`web asset ${name} not found — tried ${failures.join(", ")}`);
+}
+
+/**
  * The page, with its included parts inlined.
  *
  * The page is one document — one script, one cache version, no second request — but
@@ -367,6 +385,29 @@ export function webPage(): string {
  * normally, and fresh per read under `BRIDGE_WEB_DEV=1`.
  */
 export const WEB_ICON = readAsset("icon.svg");
+
+/**
+ * The icon's rasterised twins, for the one consumer that will not take an SVG.
+ *
+ * Chrome is that consumer: an installed app on Android gets its launcher icon from the manifest,
+ * and a manifest naming only an SVG leaves it with nothing to draw — which is what "This app
+ * cannot be installed" was, with every other installability condition already met. Rendering them
+ * here rather than at request time keeps the icon what it was: one file, drawn once.
+ *
+ * Rendered from `icon.svg` (and `icon-maskable.svg`) with
+ * `ffmpeg -i icon.svg -vf scale=192:192 -update 1 icon-192.png`, and the same at 512. Re-run after
+ * editing either SVG; the tests check they exist and parse as PNG, and that each is the size the
+ * manifest claims, not that they are pixel-identical to a fresh render.
+ */
+export const WEB_ICON_PNG: Readonly<Record<string, Buffer>> = Object.freeze({
+  "/icon-192.png": readBinary("icon-192.png"),
+  "/icon-512.png": readBinary("icon-512.png"),
+  // The maskable pair is drawn smaller inside the same square, with the crust colour filling
+  // what a launcher crops away — `purpose: "maskable"` is a promise about that safe zone, and
+  // handing it the ordinary icon gets the crust cut off on a round launcher.
+  "/icon-maskable-192.png": readBinary("icon-maskable-192.png"),
+  "/icon-maskable-512.png": readBinary("icon-maskable-512.png"),
+});
 
 export function webPageVersion(): string {
   return createHash("sha256").update(webPage()).digest("hex").slice(0, 12);

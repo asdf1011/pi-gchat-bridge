@@ -68,6 +68,7 @@ interface Manifest {
   start_url: string;
   scope: string;
   display: string;
+  display_override?: string[];
   theme_color: string;
   icons: { src: string; sizes: string; type: string; purpose?: string }[];
 }
@@ -94,11 +95,17 @@ test("the manifest is served wherever the page is mounted, with that mount's roo
       assert.equal(manifest.scope, root, path);
       // Same root as the id, so a later change to start_url is not a second app.
       assert.equal(manifest.id, root, path);
-      // The icon is on the same mount, which is why it is built from the root
+      // Every icon is on the same mount, which is why they are built from the root
       // rather than written down.
       assert.deepEqual(
-        manifest.icons.map((icon) => icon.src),
-        [`${root}favicon.svg`],
+        manifest.icons.map((icon) => icon.src).sort(),
+        [
+          `${root}favicon.svg`,
+          `${root}icon-192.png`,
+          `${root}icon-512.png`,
+          `${root}icon-maskable-192.png`,
+          `${root}icon-maskable-512.png`,
+        ].sort(),
         path,
       );
     }
@@ -132,20 +139,51 @@ test("the manifest is a complete install, not a hint", async () => {
     assert.match(response.headers.get("etag") ?? "", /^"[0-9a-f]{12}"$/);
 
     const manifest = (await response.json()) as Manifest;
+    // `standalone` is the frameless window. It is also named in `display_override`,
+    // which Chrome reads first: a fallback there is what keeps a container that cannot
+    // go frameless (an in-app browser, a side panel) installing at all instead of
+    // opening a tab.
+    assert.deepEqual(manifest.display_override, ["standalone", "minimal-ui"]);
     // What browsers require before offering to install: a name, a display mode
     // other than the default, a start URL in scope, and an icon that will parse.
     assert.ok(manifest.name.length > 0);
     assert.ok(manifest.short_name.length > 0);
     assert.equal(manifest.display, "standalone");
-    assert.equal(manifest.icons.length, 1);
-    assert.equal(manifest.icons[0]!.type, "image/svg+xml");
-    assert.doesNotMatch(manifest.icons[0]!.src, /^https?:|^\/\//);
+    // A raster icon *and* the SVG. Chrome will not rasterise an SVG for a launcher icon, so a
+    // manifest without one is not installable on Android however correct the rest is — which is
+    // exactly the failure "This app cannot be installed" beside this manifest.
+    const pngs = manifest.icons.filter((icon) => icon.type === "image/png");
+    // Two of each size: the ordinary tile and the maskable one. A single icon marked
+    // `any maskable` is the usual shortcut and it is wrong — the maskable promise is about a
+    // safe zone the ordinary drawing does not keep.
+    assert.deepEqual(
+      pngs.map((icon) => `${icon.sizes} ${icon.purpose}`).sort(),
+      ["192x192 any", "192x192 maskable", "512x512 any", "512x512 maskable"],
+    );
+    assert.equal(manifest.icons.filter((icon) => icon.type === "image/svg+xml").length, 1);
+    for (const icon of manifest.icons) {
+      assert.doesNotMatch(icon.src, /^https?:|^\/\//, icon.src);
+    }
 
-    // The icon it names is the one this server actually serves, byte for byte, so
-    // the app cannot point at a picture that 404s or has drifted.
-    const icon = await fetch(`${served.base}${manifest.icons[0]!.src.replace(/^\/$/, "/")}`);
-    assert.equal(icon.status, 200, manifest.icons[0]!.src);
+    // Every icon is served, with the type it claims: an icon that 404s is an app that
+    // installs with a blank tile, and a PNG served as text/html is one that does not
+    // decode at all.
+    const svg = manifest.icons.find((icon) => icon.type === "image/svg+xml")!;
+    const icon = await fetch(`${served.base}${svg.src}`);
+    assert.equal(icon.status, 200, svg.src);
     assert.equal(await icon.text(), WEB_ICON);
+    for (const png of pngs) {
+      const response = await fetch(`${served.base}${png.src}`);
+      assert.equal(response.status, 200, png.src);
+      assert.equal(response.headers.get("content-type"), "image/png");
+      const [width, height] = png.sizes.split("x").map(Number);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      // A real PNG, of the size the manifest claims: Chrome trusts the number, so a wrong one
+      // is an install with a blurry or squashed tile.
+      assert.equal(bytes.subarray(1, 4).toString("latin1"), "PNG", png.src);
+      assert.equal(bytes.readUInt32BE(16), width, `${png.src} width`);
+      assert.equal(bytes.readUInt32BE(20), height, `${png.src} height`);
+    }
   } finally {
     await served.close();
   }
@@ -160,6 +198,20 @@ test("the manifest's colours are the page's colours", async () => {
     // that does not look like the icon that was tapped.
     assert.match(WEB_PAGE, new RegExp(`<meta name="theme-color" content="${manifest.theme_color}">`));
     assert.match(WEB_ICON.toLowerCase(), new RegExp(manifest.theme_color.toLowerCase()));
+  } finally {
+    await served.close();
+  }
+});
+
+test("the page keeps its content out from under a frameless window's system bars", async () => {
+  const served = await serve();
+  try {
+    const page = await (await fetch(`${served.base}/web/`)).text();
+    // `viewport-fit=cover` is what lets the page paint under the status bar in an
+    // installed app. The padding that uses the resulting insets has to be there too:
+    // cover without it puts the header under the clock.
+    assert.match(page, /<meta name="viewport" content="[^"]*viewport-fit=cover/);
+    assert.match(page, /env\(safe-area-inset-top/);
   } finally {
     await served.close();
   }
