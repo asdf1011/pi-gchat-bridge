@@ -40,6 +40,26 @@ tunnel: pi-bridge
 # model replies.
 
 ingress:
+  # The dev instance, before the catch-all for this hostname: ingress rules match in order, so a
+  # rule added after the main one would never be reached.
+  #
+  # `/apps/dev/` is a second web adapter on the *same* conversation server -- the same turns,
+  # the same database, restarted independently. Its path is what keeps it apart from
+  # `/apps/<conversation>/<app>/`, which is artifact apps; no `/apps/` route in the bridge
+  # matches a non-numeric segment, so the two cannot collide.
+  #
+  # No SSE tuning needed beyond the same two settings: it streams exactly as the primary does.
+  - hostname: pi.hl.id.au
+    path: ^/apps/dev(/.*)?$
+    service: http://127.0.0.1:8085
+    originRequest:
+      disableChunkedEncoding: true
+      keepAliveTimeout: 90s
+      keepAliveConnections: 8
+      connectTimeout: 30s
+      tlsTimeout: 10s
+      httpHostHeader: pi.hl.id.au
+
   # With BRIDGE_WEB_ENGINE=link the web front end is its own process on
   # BRIDGE_WEB_PORT, and that is what this hostname must reach: restarting it is
   # then a per-process affair and cannot interrupt a running turn. The session
