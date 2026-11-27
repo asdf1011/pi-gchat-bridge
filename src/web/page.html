@@ -609,6 +609,30 @@
   #conv-header #talk.speaking .talk-waves path { animation: talk-wave 1.1s ease-in-out infinite; }
   #conv-header #talk.speaking .talk-waves path + path { animation-delay: .22s; }
   #conv-header #talk.paused .talk-waves { opacity: .2; }
+
+  /* Loading: the microphone half is a module the app fetches and runs, so there is a real window
+     where pressing the button would switch a mode on that cannot hear yet. The spinner says
+     "wait" in a shape that is unmistakably not the microphone -- a different icon as well as a
+     different colour, so it reads at a glance rather than on inspection.
+     `aria-busy` carries the same fact to a screen reader, which cannot see either. */
+  #conv-header #talk .talk-loading { display: none; transform-origin: 12px 12px; }
+  #conv-header #talk.loading .talk-mic,
+  #conv-header #talk.loading .talk-waves { display: none; }
+  #conv-header #talk.loading .talk-loading { display: inline; opacity: .75; }
+  #conv-header #talk.loading {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--accent);
+    cursor: progress; }
+  #conv-header #talk.loading .talk-loading { animation: talk-spin 1s linear infinite; }
+  #conv-header #talk.loading .talk-loading circle {
+    stroke-dasharray: 34 13; /* a gap, so the rotation has a front */
+  }
+  @keyframes talk-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    /* A spinner is decoration; the colour and the icon already say it is loading. */
+    #conv-header #talk.loading .talk-loading { animation: none; }
+  }
   /* The header button carries the microphone too, in its own size: the floating indicator can be
      scrolled under or hidden behind a drawer, and the header is always there. */
   #conv-header #talk.waiting { box-shadow: 0 0 0 2px color-mix(in srgb, #17a673 45%, transparent); }
@@ -1031,6 +1055,12 @@
         <g class="talk-waves">
           <path d="M18.4 6.2a7.6 7.6 0 0 1 0 9.6"/>
           <path d="M21 3.6a11 11 0 0 1 0 14.8"/>
+        </g>
+        <!-- Loading: a spinner, because the microphone half is a module the app has to fetch and
+             run before it can hear anything. Shown only while that is happening, so an icon that
+             is spinning means "wait" rather than "on". -->
+        <g class="talk-loading">
+          <circle cx="12" cy="12" r="7.5"/>
         </g>
       </svg>
     </button>
@@ -2523,6 +2553,12 @@ environmentProbe?.unref?.();
 function paintTalkReady() {
   const waiting = speechLoading && !speechReady;
   talk.disabled = waiting;
+  // Three things say the same fact, because they are read in three different ways: the icon
+  // (a spinner where the microphone was), the colour, and `aria-busy` for a screen reader --
+  // which can see neither of the first two.
+  talk.classList.toggle('loading', waiting);
+  if (waiting) talk.setAttribute('aria-busy', 'true');
+  else talk.removeAttribute('aria-busy');
   if (waiting) {
     talk.title = 'Loading speech…';
     talk.setAttribute('aria-label', 'Loading speech');

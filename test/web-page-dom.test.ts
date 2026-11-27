@@ -3651,3 +3651,29 @@ test("the indicator says which half of the mode is working", async () => {
     h?.close();
   }
 });
+
+test("the talk button shows a loading state until the app can hear", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
+    const button = h.dom.window.document.getElementById("talk") as HTMLButtonElement;
+
+    button.dispatchEvent(new h.dom.window.MouseEvent("click", { bubbles: true }));
+    await h.settle();
+
+    // Loading is said three ways: a class for the icon and colour, `aria-busy` for a screen
+    // reader (which cannot see either), and the disabled state from the press being refused.
+    assert.ok(button.classList.contains("loading"), "the loading class is set");
+    assert.equal(button.getAttribute("aria-busy"), "true", "and announced");
+    assert.equal(button.disabled, true);
+    assert.match(button.title, /loading/i);
+
+    await sayReady(h);
+
+    assert.ok(!button.classList.contains("loading"), "the loading class is cleared");
+    assert.equal(button.getAttribute("aria-busy"), null, "and the announcement is withdrawn");
+    assert.equal(button.disabled, false);
+  } finally {
+    h?.close();
+  }
+});
