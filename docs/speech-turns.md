@@ -1,8 +1,8 @@
 # Speech turns: audio, transcripts and their provenance
 
-Status: **design.** Nothing here is built. The pieces marked *decided* were settled in
-conversation; the ones marked *open* are not, and the document says what is missing rather than
-implying an answer.
+Status: **design.** Nothing here is built. Pieces marked *decided* were settled in conversation;
+the ones marked *open* are not, and the document says what is missing rather than implying an
+answer.
 
 ## Why
 
@@ -15,11 +15,39 @@ behind that transcript is thrown away, which costs three things:
 - **No way to check the echo cancellation.** Talking mode transcribes while the app is speaking —
   the hard case, and the one the canceller exists for. Whether it worked is currently measured
   only by its own report; the microphone and far-end signals that would prove it are not kept.
-- **No way to use a better recogniser later.** A server-side model, or an LLM asked whether a
-  transcript reads like the thing the context suggests it should be, both need the audio as
-  input rather than a description of it.
+- **No way to use a better recogniser later.** A server-side model, or a language model asked
+  whether a transcript reads like the thing the context suggests it should be, both need the
+  audio as input rather than a description of it.
 
 So: keep the audio, address it, and let a later process disagree with the transcript.
+
+## The whole flow
+
+```
+client  →  { text: <fast guess>, clipId, segment }        returns immediately
+server     acknowledge                              state: received
+           ├─ "is this a reasonable transcription, given the context?"
+           │     yes  → confirm
+           │     no   → larger model                     → may answer "no text"
+           └─ either step fails → confirm the fast guess
+agent      sees nothing until confirmed
+```
+
+The client waits for the acknowledgement and nothing else. Everything after it — the slow
+recogniser, the language-model check, the larger model if that check says no — happens after the
+request has already returned.
+
+**Two different waits, and only one of them is intentional:**
+
+| step | waits for it | why |
+|---|---|---|
+| client → server | the sender | — |
+| acknowledgement | — | it is the whole response |
+| verification (up to two model calls) | the agent | it must not see provisional text |
+| the turn | — | — |
+
+Collapsing those two into one was the earlier mistake in this design: "not blocked on speech to
+text" is about the *request*, and the agent waiting is deliberate.
 
 ## What is captured
 
@@ -56,8 +84,9 @@ later:      the upload lands; the clip resolves
 Assigning the id server-side would make `heard` wait for an upload that has not happened, which
 is exactly the latency the design is trying to avoid.
 
-The consequence is that **an id may be valid before its bytes exist**, and may stay that way
-forever if the upload fails. That is allowed: see *States*.
+An id may therefore be valid before its bytes exist, and may stay that way forever if the upload
+fails. Verification needs the audio; if it is not there, the verification fails and the fallback
+below applies.
 
 ## Decided: one clip, possibly several messages
 
@@ -75,36 +104,72 @@ optional, because naming the whole clip is the common case.
 
 ## Decided: four states
 
-A message referencing a clip moves through these. `pending` exists because the send path must not
-wait on recognition: **acknowledging a message and being sure of its words are different facts**,
-and welding them together makes a slow recogniser look like a lost message.
+A message moves through these. `received` exists because acknowledging a message and being sure
+of its words are different facts, and welding them together makes a slow recogniser look like a
+lost message.
 
-| state | set by | shown italic | meaning |
-|---|---|---|---|
-| `pending` | the client, at send | yes | in flight |
-| `received` | the server, on receipt | yes | stored; the text is not final |
-| `confirmed` | the server, when recognition completes | no | this is the text |
-| `retired` | the server, on collapse | — | gone; folded into a neighbouring message |
+| state | set by | italic | in the model's context | meaning |
+|---|---|---|---|---|
+| `pending` | the client, at send | yes | no | in flight |
+| `received` | the server, on receipt | yes | **no** | stored; the text is not trusted yet |
+| `confirmed` | the server, when verification ends | no | yes | this is the text |
+| `retired` | the server, when there is no usable text | — | no | nothing reaches the agent |
+
+**`received` is invisible to the agent.** An entry with `kind` and `data` but no `model` array
+contributes nothing to the provider request (`EntryRecord.model`, "absent for display or
+bookkeeping entries"). So a provisional message is visible to the reader and absent from the
+conversation's context — which is the whole point, and needs no new machinery.
 
 **Invariant: text may only change before `confirmed`.** A correction *is* the transition into
-`confirmed`, not something that arrives after it. That is what makes it safe for a correction to
-be silent — the reader was told in italics that the text was provisional, and then told it was
-not. A correction on an already-confirmed message would break that bargain and should be
-prevented rather than styled.
+`confirmed`, not something after it. That is what makes a correction safe to make silently: the
+reader was told in italics that the text was provisional, then told it was not.
 
-`received` **survives a reload**. A message that comes back italic is truthful; a message whose
-clip never arrived stays `received` indefinitely, which is a useful signal — the same "clip never
-resolved" that a failed upload produces, and better than a message that silently looks final.
+**`received` survives a reload.** A message that comes back italic is truthful, and one whose
+verification never finished stays `received` rather than pretending to be settled.
 
-*Open:* what a reader sees for `retired`. The transcript probably drops it, since a collapsed
-message's text is now in its neighbour — but that means a reader who saw two messages later sees
-one, with no trace. The clip and the reference can persist server-side regardless, so the record
-survives even if the view does not.
+**`received` is the longest-lived state.** Verification is up to two chained model calls, so a
+message can sit italic for tens of seconds. That makes the styling load-bearing rather than a
+flicker: italic for ten seconds is a different affordance from italic for a moment.
+
+## Decided: what verification can conclude
+
+Four outcomes, and the last one is the important one:
+
+| verdict | result | text the agent sees |
+|---|---|---|
+| the fast transcript is reasonable | `confirmed` | the fast transcript |
+| it is not, and the larger model produced text | `confirmed` | that text |
+| it is not, and the larger model produced nothing | `retired` | **nothing** |
+| either call failed | `confirmed` | the fast transcript |
+
+"No text" is an **answer**, not a failure: it means the audio was not speech the larger model
+could make sense of. Treating it as a failure would collapse it into the fallback and send the
+guess we already distrusted.
+
+The fallback exists so that a broken verification never costs a message. A slightly wrong
+transcript is better than a turn that never happens — and the clip is still there to fix it
+later.
+
+*Open:* how long to wait before deciding verification has failed. It is the one number the flow
+needs and it depends on the models chosen.
+
+## Decided: a retired message unblocks the queue
+
+Messages sent after an unconfirmed one wait behind it — the confirmation is a barrier, which is
+the ordinary `whenBusy` behaviour rather than anything new.
+
+When a message retires, the queue proceeds. Retired means **the agent does not know about it**;
+it stays in the queue as a piece of history, so the record of what was said and discarded
+survives even though the conversation's context never contained it.
+
+A consequence worth naming: the agent's context can jump from one message to a later one with no
+trace of the gap. That is deliberate — the alternative is the agent reasoning about speech that
+was established not to be words.
 
 ## Where the audio goes
 
-The shape follows the reports path: `listen.js` encodes FLAC (already vendored, already used for
-reports), posts it upward, and the page relays it to the server, which stores it.
+The shape follows the reports path: `listen.js` encodes FLAC (already vendored, and already used
+for reports), posts it upward, and it is stored per conversation.
 
 *Open:* the store. A per-conversation directory makes clips addressable and durable; putting them
 in the artifact repository would version them too, which may or may not be wanted for audio.
@@ -114,51 +179,63 @@ and already has the `/apps/<id>/<app>/clip` route, which is bounded and written 
 the page has the conversation id. The app cannot know the conversation id, so either the page
 tells it or the page does the upload.
 
-## What this is for
+## Ownership: the webui, not the conversation server
 
-Two uses, one of which is the reason the states exist:
+The webui owns clips, segments, and the state machine. The reasons:
 
-1. **Checking, offline.** The mic and reference signals are the evidence for whether the detector
-   and the canceller did their jobs. This needs nothing but the clip.
-2. **Checking, online.** Given the recent context, ask a model whether a transcript is what the
-   conversation suggests should have been said; if not, run a slower recogniser and correct the
-   message. This needs the clip *and* the states: the correction lands as the transition into
-   `confirmed`, and only on a message that is still provisional.
+- **Audio is a surface fact.** The conversation knows a message was submitted; it does not know
+  it was *spoken*, over which microphone, with what canceller state. Storing clips there would
+  give the conversation a concept only one surface can produce.
+- **The webui already owns the surface-specific pieces** — `BRIDGE_TALK_DIR`, the speech app's
+  files, the page's session. Clips belong to the same category.
+- **It keeps the seam explainable.** `SessionHostApi` is "things any adapter calls about a
+  conversation". An operation only the web adapter would call does not belong in it.
 
-*Open:* whether the bridge can revise a message at all — see below.
+What crosses from the webui to the conversation is only a *write*: an entry carrying `{clipId,
+segment, state}` in `data`, and — on confirmation — the text in `model` so the agent sees it.
 
 ## What already exists, and what does not
 
 Checked while writing this, so the document does not assume machinery that is not there.
 
 - **Idempotent submits — built.** `SubmitRequest.requestId`: the same id returns the same
-  submission and writes one entry (`test/submit-idempotency.test.ts`). So a double-press is
-  already one message, and the clip work needs no second mechanism. One caveat in the same code:
-  the dedupe is upstream and "cannot see across processes" in the in-memory harness — worth
-  knowing before relying on it across two web adapters.
-- **A way to revise a submitted message — does not exist.** The seam has `submit` and no update;
-  `SubmitRequest` carries `requestId`, `content`, `whenBusy` and `origin`, and nothing that
-  addresses an existing entry. The live answer is *not* a counter-example: `liveText` and
-  `turnText` in the projected view are a turn's text as it is being generated, projected on every
-  frame, not an earlier message being rewritten.
+  submission and writes one entry (`test/submit-idempotency.test.ts`). A double-press is already
+  one message, and the clip work needs no second mechanism. One caveat in the same code: the
+  dedupe is upstream and "cannot see across processes" in the in-memory harness — worth knowing
+  before relying on it across two web adapters.
+- **A message invisible to the model — built in, no work needed.** `EntryRecord.model` is absent
+  for display and bookkeeping entries, and those contribute nothing to the context view.
+- **Writing an entry without starting a turn — built.** `SubmissionDraft` has a `write` form
+  taking only an `EntryDraft`; the harness documents that "a write of only `kind` and `data` (no
+  `model`, `head`, or `edits`) is appended at once, even mid-run, as it changes nothing the model
+  sees".
+- **Superseding or omitting an earlier entry — exists in the model, unused by the bridge.**
+  `ContextEdit` is `{target: EntryId, action: "omit" | "replace", messages?}`, carried on a later
+  entry's `edits`. So "the provisional message is replaced by the confirmed one" is expressible
+  append-only, with no rewrite and no history lost.
 
-  So `confirmed` depends on something not yet built. Either the seam grows an operation to
-  replace or annotate an existing entry, or the correction is expressed as a new entry that
-  supersedes its predecessor — which is a different data model and would change what `retired`
-  means. **This is the largest open question in the design.**
+  In practice a confirmation is one `write` that carries both halves: `model: [<the confirmed
+  text>]` so the agent sees it, and `edits: [{target: <the provisional entry>, action: "omit"}]`
+  so the provisional entry stops contributing. Retirement is the same write with no `model` and
+  the same `omit`.
 
-## Open questions, in the order they block progress
+  This corrects an earlier version of this note, which said revising a message was not possible.
+  It is: not by editing an entry, but by appending one that supersedes it.
 
-1. **Revising a message.** Nothing in the seam can change a submitted entry. Without it,
-   `confirmed` cannot mean what this document says. Decide before building the states.
-2. **Pre-roll and post-roll lengths.** Needs a measurement, not a guess.
+## Open questions
+
+1. **The verification timeout**, and what it is measured against.
+2. **Pre-roll and post-roll lengths.** Needed before capture can be sized.
 3. **Where clips are stored**, and whether they should be versioned with the artifacts.
 4. **Who uploads** — the page relaying, or the app posting to its own route.
-5. **What `retired` looks like** to a reader, and whether the transcript keeps any mark of it.
+5. **What a reader sees for `retired`.** The transcript probably drops it; the queue and the
+   record keep it.
+6. **Whether the fast transcript is ever shown to the agent at all.** Today's flow only reaches
+   the agent on confirmation, so a `received` message is a promise the agent may never see kept.
 
 ## Deliberately not in scope
 
-- Deciding *which* slow recogniser, or whether the check is a recogniser or a language model.
-  Both are callers of this design, not part of it.
-- The conversation being able to *see* the audio. If the model ever takes audio input, the clip
-  is the thing to hand it — but that is a change to the turn's input type, not to this storage.
+- Deciding *which* slow recogniser, or which language model does the check. Both are callers of
+  this design, not part of it.
+- The conversation taking audio as input. If the model ever does, the clip is the thing to hand
+  it — but that is a change to the turn's input type, not to this storage.
