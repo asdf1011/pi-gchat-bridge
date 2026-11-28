@@ -270,6 +270,9 @@ export async function webSubmit(
   // The speech turn this was said into, when it was spoken. A web message typed rather than said
   // has none, which is most of them.
   clipId?: string,
+  // The page's own idempotency key. Resending an unsettled message reuses it, so a send that was
+  // accepted but whose answer was lost is deduped rather than delivered twice.
+  requestId?: string,
 ): Promise<{ ok: true; submissionId: number; html: string } | { ok: false; error: string }> {
   // Content parts, as Chat sends them: the model sees an image, the transcript
   // stores one, and the pane can render it from the entry.
@@ -287,6 +290,7 @@ export async function webSubmit(
     whenBusy,
     origin,
     ...(clipId === undefined || clipId === "" ? {} : { clipId }),
+    ...(requestId === undefined || requestId === "" ? {} : { requestId }),
   });
   if ("error" in result) return { ok: false, error: result.error };
 

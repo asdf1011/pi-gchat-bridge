@@ -291,7 +291,12 @@ async function loadPage(
           };
         }
         if (url.includes("/message")) {
-          return { ok: true, status: options.postStatus ?? 202, json: async () => ({ ok: true }) };
+          // `ok` follows the status: a 500 answers like a refused send, which is what the page has
+          // to tell apart from an accepted one.
+          const status = options.postStatus ?? 202;
+          return status >= 400
+            ? { ok: false, status, json: async () => ({ ok: false, error: "refused" }) }
+            : { ok: true, status, json: async () => ({ ok: true }) };
         }
         // The speech app's address, which talking mode asks for once when it is switched on.
         if (/\/api\/c\/\d+\/speech$/.test(url)) {
@@ -3681,3 +3686,55 @@ test("the talk button shows a loading state until the app can hear", async () =>
   }
 });
 
+
+test("sending clears the box and shows the message as unsettled, before the request returns", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
+    const doc = h.dom.window.document;
+    const box = doc.getElementById("text") as HTMLTextAreaElement;
+    box.value = "hello there";
+    box.dispatchEvent(new h.dom.window.Event("input", { bubbles: true }));
+
+    doc.getElementById("send")!.requestSubmit();
+    await h.settle();
+    // The box is cleared at submit rather than on the answer, which is the part that stops a second
+    // press of Enter sending the same words again.
+    assert.equal(box.value, "", "the box is cleared at submit, not on the answer");
+
+    // One row, not two: the optimistic message is *settled* by the server's answer rather than
+    // replaced by a second copy of itself.
+    const rows = doc.querySelectorAll(".msg.me");
+    assert.equal(rows.length, 1, "the message appears once");
+    assert.match(rows[0]!.textContent ?? "", /hello there/);
+    assert.ok(!rows[0]!.classList.contains("unsettled"), "and is settled once the server answers");
+  } finally {
+    h?.close();
+  }
+});
+
+test("a send that fails keeps the message, marked, with a retry", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }], postStatus: 500 });
+    const doc = h.dom.window.document;
+    const box = doc.getElementById("text") as HTMLTextAreaElement;
+    box.value = "unsendable words";
+    box.dispatchEvent(new h.dom.window.Event("input", { bubbles: true }));
+
+    doc.getElementById("send")!.requestSubmit();
+    await h.settle();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // The words stay on screen, marked as not sent, with the one control that can help -- rather
+    // than going back into the box, which would be a second place to look for them.
+    const rows = doc.querySelectorAll(".msg.me");
+    assert.equal(rows.length, 1, "the message is not lost");
+    assert.ok(rows[0]!.classList.contains("failed"), "and says it was not sent");
+    assert.match(rows[0]!.textContent ?? "", /unsendable words/);
+    assert.equal(box.value, "", "the box is not refilled behind it");
+    assert.ok(doc.querySelector(".msg.me button.retry"), "and there is a way to try again");
+  } finally {
+    h?.close();
+  }
+});

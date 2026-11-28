@@ -1195,14 +1195,21 @@ export async function handleWebRequest(
     }
     let text = "";
     let clipId = "";
+    let requestId = "";
     let images: PastedImage[] = [];
     try {
-      const parsed = JSON.parse(body) as { text?: unknown; images?: unknown; clipId?: unknown };
+      const parsed = JSON.parse(body) as {
+        text?: unknown; images?: unknown; clipId?: unknown; requestId?: unknown;
+      };
       text = typeof parsed.text === "string" ? parsed.text : "";
       // A name, and only a name: it becomes a path segment when the clip is looked up, so anything
       // with a slash or a dot-dot in it is not a clip id.
       clipId = typeof parsed.clipId === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(parsed.clipId)
         ? parsed.clipId
+        : "";
+      // The same shape, and the same reason: it is an idempotency key, and the host dedupes on it.
+      requestId = typeof parsed.requestId === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(parsed.requestId)
+        ? parsed.requestId
         : "";
       images = Array.isArray(parsed.images)
         ? parsed.images.flatMap((entry) => {
@@ -1233,7 +1240,16 @@ export async function handleWebRequest(
       res.end(JSON.stringify({ ok: false, error: "invalid JSON body" }));
       return true;
     }
-    const result = await webSubmit(handleOptions, Number(send[1]), text, "steer", images, undefined, clipId);
+    const result = await webSubmit(
+      handleOptions,
+      Number(send[1]),
+      text,
+      "steer",
+      images,
+      undefined,
+      clipId,
+      requestId,
+    );
     if (result.ok) {
       // Nothing is posted here any more. Chat learns about this turn the way it learns
       // about every turn: the painter reads the entry past its cursor and posts the
