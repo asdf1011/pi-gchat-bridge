@@ -97,28 +97,38 @@ Three consequences, each of which the earlier draft got wrong by sketching this 
 So the relationship is the other way round from the first draft: **clips are primary, messages
 attach to them.**
 
-## Decided: the id is minted when speech starts, and carried by both
+## Decided: the clip id is the app's; the conversation is the page's
 
 The id has to exist before either stream can reference it, so it is minted as early as the audio
-is known to be interesting — **at speech detection**, not at submit.
+is known to be interesting: **at speech detection**, in the app — the side that knows detection
+happened, and the only side that can name the audio.
 
-That means the id is minted in the app, which is the side that knows detection happened, and the
-app is also the side that cannot know the conversation. The handshake, and the order it happens
-in:
+**The conversation id is a separate fact, added later.** These are two different identifiers with
+two different owners:
+
+| | minted by | when | scope |
+|---|---|---|---|
+| `clipId` | the speech app | speech detected | unique within the app's lifetime |
+| `conversationId` | the page | when the clip is uploaded | which conversation it belongs to |
+
+They are not the same fact at the same time, which is the point. When the clip starts, there may
+be no draft message, and the page may not even be the one that ends up with it — the reader can
+navigate away mid-turn. So the app mints an id that is *only* an audio identity, and the page
+attaches the conversation when it relays the bytes. Nothing in the app needs to know, or should
+know, which conversation it is serving.
 
 ```
-page  → app   { type: "session", conversationId }      when the mode turns on
-app   → page  { type: "clip-start", clipId, at }       when speech is first detected
+app   → page  { type: "clip-start", clipId, at }        when speech is first detected
 app   → page  { type: "heard", text, clipId, segment }  when a transcript is ready
 app   → page  { type: "clip", clipId, from, to,
-                mic, ref, encoding }                    when the clip closes and is encoded
-page  → server                                         relay the bytes, unchanged
+                mic, ref, encoding }                     when the clip closes and is encoded
+page  → server  { clipId, conversationId, …bytes }       the page adds what it knows
 ```
 
 The page is a relay, not a participant: it holds the conversation id, the app holds the audio, and
-neither can do the other's half. That is why the bytes go through the page rather than the app
-posting them — the app would have to be told the conversation id anyway, and then there would be
-two paths to the same store.
+neither can do the other's half. That is also why the bytes go through the page rather than the
+app posting them — the app would have to be told the conversation id anyway, and then there would
+be two paths to the same store.
 
 Assigning the id server-side would make `heard` wait for an upload that has not happened, which is
 the latency the design exists to avoid. Minting it at detection rather than at submit means the
@@ -127,6 +137,27 @@ id is older than the message, which is what makes "a clip with no message" expre
 An id may therefore be valid before its bytes exist, and may stay that way forever if the upload
 fails. Verification needs the audio; if it is not there, verification fails and the fallback
 below applies.
+
+### Why a draft should carry the id too
+
+The id exists at detection and the message does not; but a **draft** can exist between them. The
+composer already holds what the reader is about to send, and the page can hang the current
+`clipId` on it.
+
+Worth doing when clips arrive (stage 2), not before — there is no id to attach until then. The
+reason is that it is the only way the audio gets associated with a message the reader
+**abandoned**: a draft that is never sent leaves a clip with no message, which the two-streams
+model allows, but a draft carrying the id lets a later reader see *what was said and not sent*
+rather than a clip with no explanation.
+
+It also covers the several-messages case: whichever message is sent first keeps the id, and the
+ones after it reference the same clip with their own segments.
+
+**A consequence worth naming: the app's ids are unique to a session, not to a conversation.** If
+the same clip is uploaded twice — a retry, or two pages open — the server sees one `clipId` and
+two conversation associations, and has to decide whether the second is the same clip or a
+collision. A session prefix in the id, or the app's own instance name, settles it cheaply; leaving
+it out does not.
 
 ## Decided: one clip, possibly several messages
 
@@ -343,6 +374,8 @@ Delivers:
 - The page relaying the encoded clip to the server, which stores it per conversation.
 - A message's `data` gaining `{clipId, segment}` — attached when the message is written, from an id
   that already exists.
+- The **draft** carrying the clip id, so audio the reader heard but did not send is still
+  explainable later.
 
 Two things this stage must get right, because they are the ones that are hard to add later:
 a clip outlives any message made from it (including none), and the id exists before either stream
@@ -398,8 +431,9 @@ context rather than adding to what surrounds it.
    record keep it.
 4. **Whether the fast transcript is ever shown to the agent at all.** Today's flow only reaches
    the agent on confirmation, so a `received` message is a promise the agent may never see kept.
-5. **How the page tells the app the conversation id**, and when. The `session` message above is
-   the shape; whether it is sent once per mode-on or once per clip is not settled.
+5. **Whether a clip id needs a session prefix.** The app mints ids that are unique only for its
+   own lifetime; two pages, or a restarted app, can mint the same one. Cheap to add now, awkward
+   to add once ids are on messages.
 6. **What a segment offset is measured against.** Milliseconds into the clip's *decoded* audio is
    the obvious answer, and it is stable as long as the clip is never re-encoded or trimmed. If
    clips are ever normalised, the offsets silently mean something else — so either the encoding is
