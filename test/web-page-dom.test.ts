@@ -742,7 +742,14 @@ test("submitting posts the text to the open conversation", async () => {
     // Trimmed on the way out, and `images` is always present (empty here), because
     // the route treats a missing list as "no attachments" and a present one as
     // something to validate.
-    assert.deepEqual(JSON.parse(post.body!), { text: "hello", images: [] });
+    // `requestId` rides along so a retry of this exact message is deduped rather than delivered
+    // twice; the body is otherwise what it always was.
+    assert.deepEqual(
+      { ...JSON.parse(post.body!), requestId: undefined },
+      { text: "hello", images: [], requestId: undefined },
+      "the message is posted with its text and images",
+    );
+    assert.ok(JSON.parse(post.body!).requestId, "with an idempotency key, so a retry cannot double it");
   } finally {
     h?.close();
   }
@@ -3170,9 +3177,13 @@ test("a redirected request shows the sign-in banner, and keeps the draft", async
 
     assert.equal((doc.getElementById("sign-in") as HTMLElement).hidden, false, "the banner is up");
     assert.match(doc.getElementById("sign-in")!.textContent ?? "", /session has expired/i);
-    // The draft is the thing that must survive: clearing the box before the POST is how a message
-    // typed into an expired session used to vanish without a trace.
-    assert.equal(box.value, "please remember me", "and the message is still in the box");
+    // The message must survive, and it now survives *as a row with a retry* rather than as text in
+    // the box: the box is cleared at send, so the row is the only place it is. The retry reuses the
+    // same request id, so signing in and pressing it cannot deliver the message twice.
+    const rows = doc.querySelectorAll(".msg.me");
+    assert.equal(rows.length, 1, "the message is not lost");
+    assert.ok(rows[0]!.classList.contains("failed"), "marked as not sent");
+    assert.ok(doc.querySelector(".msg.me button.retry"), "with a way to try again");
     // Back to this page, not to the index: Cloudflare's redirect carries a `redirect_url`.
     assert.match((doc.getElementById("sign-in-link") as HTMLAnchorElement).href, /\/7\/$/);
   } finally {
@@ -3195,7 +3206,10 @@ test("a failed request that is not a redirect does not claim the session expired
     doc.getElementById("send")!.dispatchEvent(new h.dom.window.Event("submit", { cancelable: true }));
     await h.settle();
     assert.equal((doc.getElementById("sign-in") as HTMLElement).hidden, true, "no banner for a dropped connection");
-    assert.equal(box.value, "still here");
+    // Kept, but as a row with a retry rather than as text in the box: the box is cleared at send.
+    const rows = doc.querySelectorAll(".msg.me");
+    assert.equal(rows.length, 1, "the message is still here");
+    assert.ok(rows[0]!.classList.contains("failed"));
   } finally {
     h?.close();
   }
