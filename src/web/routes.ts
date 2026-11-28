@@ -39,6 +39,7 @@ import {
   MAX_WEB_IMAGE_BYTES,
   MAX_WEB_IMAGES,
   WEB_ICON,
+  WEB_SERVICE_WORKER,
   WEB_ICON_PNG,
   WEB_RENDER_OPTIONS,
   WEBUI_SEARCH_ORIGIN,
@@ -272,6 +273,19 @@ export interface WebRouteOptions {
 /** Clips accepted in the last hour. Module scope: one page, one budget. */
 const clipStamps: number[] = [];
 
+/**
+ * The scope a service worker served at `path` may claim: its own directory.
+ *
+ * `/sw.js` allows `/`; `/94471/sw.js` allows `/`; `/apps/dev/sw.js` allows `/apps/dev/`. The
+ * conversation id is stripped for the same reason `mountRootOf` strips it — a worker scoped to one
+ * conversation is not a worker for the app.
+ */
+export function swScope(path: string): string {
+  const dir = path.slice(0, path.lastIndexOf("/") + 1);
+  const withoutConversation = dir.replace(/\d+\/$/, "");
+  return withoutConversation === "" ? "/" : withoutConversation;
+}
+
 export function webPath(pathname: string, mountPrefix = ""): string {
   // A *whole* segment, not a prefix of one: `/apps/64000/webtalk/speech.html` contains "/web" at
   // the start of "webtalk", and stripping from there turned an app's file path into
@@ -343,6 +357,31 @@ export async function handleWebRequest(
       // served as text/html it would be a place to reflect a query string into.
     });
     res.end(req.method === "HEAD" ? undefined : WEB_ICON);
+    return true;
+  }
+
+  // The service worker. Chrome will not offer to install the app without one, and a worker's
+  // scope is its own directory -- so it has to be served from the mount root, not from beside
+  // an asset. Matched by suffix for the same reason as the icon: the page may be mounted at
+  // `/web/`, at `/pi/web/`, or at `/`, and the worker must land under whichever root the
+  // document resolved it against.
+  if ((req.method === "GET" || req.method === "HEAD") && path.endsWith("/sw.js")) {
+    res.writeHead(200, {
+      // `text/javascript` rather than `application/javascript`: the latter is obsolete, and a
+      // worker served with an unrecognised type is refused outright.
+      "Content-Type": "text/javascript; charset=utf-8",
+      // Never cached: a stale worker outlives a deploy in a way nothing else here does, and the
+      // whole reason it caches nothing is that this front end must not go stale.
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      // A worker's scope defaults to its own directory, which is already the mount root because the
+      // page asks for `sw.js` relatively. This states it explicitly for the case a proxy rewrote
+      // the path: derive it from `sw.js`'s own location rather than from `mountRootOf`, which does
+      // not recognise a worker path (it answers `undefined`, and a `?? "/"` there would silently
+      // widen the scope of a mounted instance to the whole origin).
+      "Service-Worker-Allowed": swScope(path),
+    });
+    res.end(req.method === "HEAD" ? undefined : WEB_SERVICE_WORKER);
     return true;
   }
 

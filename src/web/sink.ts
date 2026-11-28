@@ -447,6 +447,15 @@ export function webPage(): string {
 export const WEB_ICON = readAsset("icon.svg");
 
 /**
+ * The service worker, as source.
+ *
+ * Read here for the same reason as the page: this deployment serves `dist/` for JavaScript and
+ * `src/web/` for assets, so a file read at load is the one copy. It exists only so Chrome will
+ * offer to install the app -- see the header of `sw.js` for why it caches nothing.
+ */
+export const WEB_SERVICE_WORKER = readAsset("sw.js");
+
+/**
  * The icon's rasterised twins, for the one consumer that will not take an SVG.
  *
  * Chrome is that consumer: an installed app on Android gets its launcher icon from the manifest,

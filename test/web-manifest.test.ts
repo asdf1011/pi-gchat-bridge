@@ -23,7 +23,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 
-import { handleWebRequest } from "../src/web/routes.js";
+import { handleWebRequest, swScope } from "../src/web/routes.js";
 import { WEB_ICON, WEB_PAGE } from "../src/web/sink.js";
 import { mountRootOf } from "../src/web/manifest.js";
 import type { SessionHost } from "../src/session-host/api.js";
@@ -264,18 +264,24 @@ test("an installed app still gets the page's CSP and its no-store", async () => 
   }
 });
 
-test("there is no service worker to go stale", async () => {
-  // Stated as a test because the opposite is the obvious next feature, and it is
-  // the wrong one: an installed pane has no offline story worth caching (no
-  // history, no submit, no model), and a worker would add an update protocol on
-  // top of the `pageVersion` reload the page already does.
+test("the service worker caches nothing, so there is no stale shell to serve", async () => {
+  // This test used to assert there was *no* worker at all, on the grounds that an installed pane
+  // has no offline story worth caching and a worker would add an update protocol on top of the
+  // `pageVersion` reload the page already does. Both halves of that are still true, and Chrome
+  // does not care: it will not offer to install an app without a worker that has a `fetch`
+  // handler, so every other install condition being met still left "This app cannot be installed".
+  //
+  // The compromise is a worker that satisfies the check and caches nothing. What that rules out
+  // is the failure the original test was guarding: a cached shell outliving a deploy.
   const served = await serve();
   try {
-    for (const path of ["/sw.js", "/web/sw.js", "/service-worker.js"]) {
-      const response = await fetch(`${served.base}${path}`);
-      assert.equal(response.status, 404, path);
-    }
-    assert.doesNotMatch(WEB_PAGE, /serviceWorker\s*\.\s*register/);
+    const body = await (await fetch(`${served.base}/sw.js`)).text();
+    // No cache API, and no `respondWith`: a request the worker does not answer goes to the
+    // network exactly as it would without a worker at all.
+    assert.doesNotMatch(body, /caches\.(open|match|add)/, "the worker must not cache anything");
+    assert.doesNotMatch(body, /respondWith/, "and must not intercept a request");
+    // It still has to listen, because that listener is the install criterion.
+    assert.match(body, /addEventListener\("fetch"/);
   } finally {
     await served.close();
   }
@@ -356,4 +362,39 @@ test("a conversation's manifest is the app's manifest, not the conversation's", 
   } finally {
     await served.close();
   }
+});
+
+test("the service worker is served from the mount root, uncached", async () => {
+  const served = await serve();
+  try {
+    // Chrome on Android will not offer to install the app without a worker that has a `fetch`
+    // handler; without one the page said "This app cannot be installed" everywhere it mattered.
+    // Served for a conversation page too, because that is where the install prompt is actually
+    // pressed -- and a worker's scope is its own directory, so it has to come from the root.
+    for (const path of ["/sw.js", "/94471/sw.js"]) {
+      const response = await fetch(`${served.base}${path}`);
+      assert.equal(response.status, 200, `${path} is served`);
+      // `application/javascript` is obsolete, and a worker with an unrecognised type is refused.
+      assert.match(response.headers.get("content-type") ?? "", /^text\/javascript/);
+      // A stale worker outlives a deploy in a way nothing else here does.
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      const body = await response.text();
+      assert.match(body, /addEventListener\("fetch"/, "it has the handler Chrome looks for");
+    }
+
+    // The page registers it, relatively, for the same reason every other URL here is relative.
+    const page = await (await fetch(`${served.base}/94471/`)).text();
+    assert.match(page, /serviceWorker\.register\(rel\('sw\.js'\)\)/);
+  } finally {
+    await served.close();
+  }
+});
+
+test("a mounted instance's worker is scoped to its mount, not to the origin", async () => {
+  // `/apps/dev/sw.js` must claim `/apps/dev/`: scoped to `/` it would control the primary page
+  // from the dev instance, which is the opposite of what a separate instance is for.
+  assert.equal(swScope("/sw.js"), "/");
+  assert.equal(swScope("/94471/sw.js"), "/", "a conversation is not a scope");
+  assert.equal(swScope("/pi/web/sw.js"), "/pi/web/");
+  assert.equal(swScope("/apps/dev/sw.js"), "/apps/dev/");
 });

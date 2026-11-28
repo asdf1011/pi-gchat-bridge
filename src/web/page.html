@@ -2629,6 +2629,26 @@ const environmentProbe = setInterval(() => { void probeEnvironment(); }, 60_000)
 environmentProbe?.unref?.();
 
 /**
+ * Register the service worker, which exists only so Chrome will install the app.
+ *
+ * Chrome on Android will not offer "Install" without a worker that has a `fetch` handler; iOS and
+ * desktop do not care. The worker caches nothing -- see `sw.js` -- so this changes no behaviour
+ * beyond making the app installable.
+ *
+ * Registered with a relative URL for the same reason as every other URL here: the page may be
+ * served at `/web/`, behind a prefix, or at the root, and a leading slash would point at the
+ * proxy's root instead of ours. Failure is silent and harmless: an uninstallable app is what we
+ * had before, and a console warning on every load would be noise for a page that still works.
+ */
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register(rel('sw.js')).catch((error) => {
+      console.warn('service worker: could not register', error);
+    });
+  });
+}
+
+/**
  * Paint the talk button from what the app has said about itself.
  *
  * The button is the only control for a mode whose microphone half needs a module to finish loading
