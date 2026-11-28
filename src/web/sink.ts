@@ -107,6 +107,18 @@ export async function attachWebClient(
    * anything yet".
    */
   let lastTool: string | null = null;
+  /**
+   * The state of every entry that has one, as last told to the client.
+   *
+   * Its own guard because a state write changes nothing the two above compare: an entry that goes
+   * from `received` to `confirmed` has the same text, the same turn, and no tool. Without this the
+   * frame was suppressed as "no change" and an open page was never told -- the message stayed
+   * italic for ever, while a reload showed it settled.
+   *
+   * Keyed by entry and state, so the whole map is compared as one string: a conversation with no
+   * states compares `""` to `""` and sends nothing, which is the idle case.
+   */
+  let lastStates = "";
 
   // The seam sends the current state as the first frame, so there is nothing to
   // paint separately: the delta guards below make a repeat harmless anyway.
@@ -137,6 +149,18 @@ export async function attachWebClient(
       // The change *key* is the call id, not the rendered line: a repeated command
       // renders identically, and suppressing that frame left the previous call's
       // status on screen after it had finished (see `lastTool` above).
+      // Entry states, as one comparable string. `entries` is the projected transcript, so this
+      // sees every entry the page can render, not only the ones with a state.
+      const states = (projected.states ?? [])
+        .map((entry) => `${entry.entryId ?? ""}:${entry.state}`)
+        .sort()
+        .join(",");
+      if (states !== lastStates) {
+        lastStates = states;
+        client.send("states", {
+          entries: projected.states ?? [],
+        });
+      }
       const tool = projected.tools.filter((t) => t.status !== "done").at(-1);
       const key = tool?.callId ?? null;
       if (key !== lastTool) {
@@ -264,11 +288,35 @@ export async function webSubmit(
     origin,
     ...(clipId === undefined || clipId === "" ? {} : { clipId }),
   });
-  return "error" in result
-    ? { ok: false, error: result.error }
-    : // Rendered here so the pane can show your message the moment it is sent,
-      // in the same markup the transcript will use when it comes back.
-      { ok: true, submissionId: result.submissionId, html: renderMarkdown(text, WEB_RENDER_OPTIONS) };
+  if ("error" in result) return { ok: false, error: result.error };
+
+  // A spoken message is confirmed by writing a second entry that supersedes the first: entries are
+  // append-only, so "this is settled now" is a later entry omitting the earlier one's model
+  // contribution, not an edit to it. The provisional entry stays in the record.
+  //
+  // Written after the submission so the message exists before it is confirmed -- an order that
+  // matters when verification arrives, because then the confirmation is what carries the text the
+  // agent actually sees.
+  if (clipId !== undefined && clipId !== "") {
+    try {
+      await options.seam.write(conversationId, {
+        kind: "app.speech-turn.confirmed",
+        // The entry this is about, named in the data as well as in the edit. `edits` speaks to the
+        // *model's* context, and a state is something a reader has to see -- so the link has to be
+        // readable from the entries, not only from what the context does with them.
+        data: { clipId, state: "confirmed", entryId: result.submissionId },
+        edits: [{ target: result.submissionId, action: "omit" }],
+      });
+    } catch (error) {
+      // The message is already submitted and visible; a failed confirmation leaves it italic,
+      // which is the truthful state rather than a reason to lose the message.
+      logger.warn(`[web] could not confirm speech turn ${clipId}: ${(error as Error).message}`);
+    }
+  }
+
+  // Rendered here so the pane can show your message the moment it is sent,
+  // in the same markup the transcript will use when it comes back.
+  return { ok: true, submissionId: result.submissionId, html: renderMarkdown(text, WEB_RENDER_OPTIONS) };
 }
 
 /**

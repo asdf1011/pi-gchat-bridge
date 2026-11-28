@@ -955,6 +955,10 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
                   data: {
                     clipId: request.clipId,
                     ...(request.segment === undefined ? {} : { segment: request.segment }),
+                    // Written unsettled: the words are the app's fast transcript, and nothing has
+                    // checked them yet. Stage 1 confirms immediately (see `confirmSpeechTurn`);
+                    // when verification arrives it is the same transition, only later.
+                    state: "received",
                   },
                 },
               }),

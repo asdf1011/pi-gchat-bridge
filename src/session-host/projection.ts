@@ -23,6 +23,8 @@ export interface EntryLike {
   kind?: string;
   model?: readonly MessageLike[];
   data?: unknown;
+  /** The state that applies to this entry, resolved from the state entries that name it. */
+  state?: string;
 }
 
 export interface MessageLike {
@@ -70,9 +72,45 @@ export interface ProjectedView {
   busy: boolean;
   /** Text of the newest assistant entry in the active transcript. */
   lastAssistantText: string;
+  /**
+   * Every entry that has a state, and what it is.
+   *
+   * Not the entries themselves: a snapshot must stay bounded regardless of history, and the
+   * transcript is the thing that is not allowed to travel here. This is the part a surface cannot
+   * derive any other way -- a spoken message's state lives in an entry that contributes no model
+   * messages, so it is invisible to `liveText` and to the transcript alike.
+   *
+   * Bounded by what is *unsettled* rather than by history: a confirmed message drops out, so the
+   * list shrinks as the conversation settles.
+   */
+  states: readonly { entryId?: number; state: string }[];
 }
 
-/** Concatenated text blocks of one model message. */
+/**
+ * The states that apply to messages, newest wins.
+ *
+ * A state is not a property of the entry that carries it -- it is a property of the *message* it
+ * is about. So a state entry names its subject in `data.entryId`, and this resolves them: the
+ * later entry wins, which is what makes a confirmation supersede the `received` before it while
+ * both stay in the record.
+ *
+ * `confirmed` is dropped rather than reported: a settled message is not something a surface has
+ * to paint differently, and keeping it would make this list grow with the conversation. What is
+ * left is what is still unsettled, which is small and gets smaller.
+ */
+function statesOf(entries: readonly EntryLike[]): readonly { entryId?: number; state: string }[] {
+  const latest = new Map<string, { entryId?: number; state: string }>();
+  for (const entry of entries) {
+    const data = entry.data as { state?: unknown; entryId?: unknown } | undefined;
+    if (typeof data?.state !== "string" || data.entryId === undefined) continue;
+    latest.set(String(data.entryId), {
+      entryId: typeof data.entryId === "number" ? data.entryId : undefined,
+      state: data.state,
+    });
+  }
+  return [...latest.values()].filter((entry) => entry.state !== "confirmed" && entry.state !== "retired");
+}
+
 export function messageText(message: MessageLike | undefined): string {
   return (message?.content ?? [])
     .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
@@ -168,6 +206,10 @@ export function projectView(view: ViewLike | undefined): ProjectedView {
     }),
     busy: live.run !== undefined,
     lastAssistantText,
+    // What is still unsettled, resolved from the state entries that name their subject. Bounded by
+    // what is outstanding rather than by history, which is what lets it travel in a snapshot at
+    // all -- the transcript still must not.
+    states: statesOf(entries),
   };
 }
 

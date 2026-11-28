@@ -108,6 +108,9 @@ test("projectView survives a view with no docs or entries at all", () => {
     tools: [],
     busy: false,
     lastAssistantText: "",
+    // What is still unsettled. Empty here, because there are no entries; bounded by what is
+    // outstanding rather than by history, so it may travel where the transcript may not.
+    states: [],
   });
 });
 

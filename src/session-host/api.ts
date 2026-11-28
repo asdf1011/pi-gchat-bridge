@@ -425,6 +425,18 @@ export interface AdapterEntry {
   data: unknown;
   /** Messages the model should see for it, if any. */
   model?: readonly unknown[];
+  /**
+   * Earlier entries this one supersedes, in the model's context.
+   *
+   * Entries are append-only, so "this message is now confirmed" is not an edit to the message --
+   * it is a later entry that omits the earlier one's contribution. That is also what makes the
+   * change reversible in the record: the provisional entry is still there, and still says what it
+   * said.
+   *
+   * `omit` rather than `replace` for the confirmation case: the confirmed entry carries the text
+   * itself, so there is nothing left for the provisional one to contribute.
+   */
+  edits?: readonly { target: number; action: "omit" | "replace"; messages?: readonly unknown[] }[];
 }
 
 /** A view attachment. `detach()` is idempotent. */

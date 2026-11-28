@@ -1000,6 +1000,9 @@ export class BridgeHost {
           kind: entry.kind,
           data: entry.data as never,
           ...(entry.model === undefined ? {} : { model: entry.model as never }),
+          // Append-only, so a supersede is a *later* entry that omits an earlier one rather than
+          // an edit to it.
+          ...(entry.edits === undefined ? {} : { edits: entry.edits as never }),
         },
       } as never,
       this.context,

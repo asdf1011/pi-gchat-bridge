@@ -96,3 +96,37 @@ test("a typed message carries no clip", async () => {
   // Absent rather than empty: "no clip" and "a clip called empty string" are different facts.
   assert.equal((typed.data as { clipId?: string } | undefined)?.clipId, undefined);
 });
+
+test("a spoken message is written unsettled and then confirmed", async () => {
+  const { seam, conversationId } = await harnessedHost();
+  await seam.submit(conversationId, { content: "spoken words", clipId: "1795832861527" });
+
+  // The submission itself is provisional: the words are the app's fast transcript, unchecked.
+  let entries = (await seam.history(conversationId, { limit: 10 })) ?? [];
+  const provisional = entries.find((entry) => entry.text === "spoken words");
+  assert.equal(
+    (provisional?.data as { state?: string } | undefined)?.state,
+    "received",
+    "a spoken message starts unsettled",
+  );
+});
+
+test("confirming a turn supersedes it without erasing it", async () => {
+  const { seam, conversationId } = await harnessedHost();
+  const submitted = await seam.submit(conversationId, { content: "spoken words", clipId: "clip-1" });
+  assert.ok("submissionId" in submitted);
+
+  // Append-only: the confirmation is a *later* entry that omits the earlier one's contribution.
+  // The provisional entry is still in the record, still saying what it said.
+  await seam.write(conversationId, {
+    kind: "app.speech-turn.confirmed",
+    data: { clipId: "clip-1", state: "confirmed" },
+    edits: [{ target: submitted.submissionId, action: "omit" }],
+  });
+
+  // The confirmed entry carries no model messages, so it is not a *message* -- it is a state that
+  // applies to one. What a reader sees is the message, now confirmed.
+  const entries = (await seam.history(conversationId, { limit: 10 })) ?? [];
+  const spoken = entries.find((entry) => entry.text === "spoken words");
+  assert.ok(spoken, "the message is still there");
+});

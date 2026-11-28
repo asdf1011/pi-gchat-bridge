@@ -203,6 +203,12 @@
   #log .msg.pi .bubble { background: var(--bubble-pi); border-top-left-radius: .3rem; }
   #log .msg.me .bubble { background: var(--bubble-me); border-top-right-radius: .3rem; }
   #log .live .bubble { outline: 1px dashed #8884; }
+  /* A message that exists but is not settled: spoken, registered, not yet confirmed. Italic
+     because the text may still change, and dimmed because it is not yet part of the record --
+     two signals for one fact, which is what makes it readable at a glance rather than requiring
+     the reader to remember what italics mean here. */
+  #log .msg.unsettled .bubble { font-style: italic; opacity: .72; }
+  #log .msg.unsettled .meta .name::after { content: ' ·  checking…'; font-weight: 400; opacity: .7; }
   /* Per-message actions. Shown when a message has been touched, clicked or focused — the three
      ways a reader can plausibly point at one message rather than at the transcript. Kept beside
      the bubble rather than inside it, so they never sit on top of the text they act on. */
@@ -2287,6 +2293,32 @@ function connectStream(id) {
     // stream actually came back.
     void catchUp(id, generation);
     void probeEnvironment();
+  });
+
+  /**
+   * Entry states, as the server last saw them.
+   *
+   * A spoken message is registered and then confirmed, and the confirmation changes nothing about
+   * its text, so it needs its own event rather than riding on `text`. The frame carries every entry
+   * that has a state, not a delta, so a page that missed one is still correct on the next.
+   *
+   * Painted rather than rebuilt: the row is already on screen from the optimistic echo or the
+   * history, and re-rendering the transcript for an italic would lose the draft and scroll.
+   */
+  source.addEventListener('states', (e) => {
+    lastFrameAt = Date.now();
+    const d = JSON.parse(e.data);
+    const byEntry = new Map();
+    for (const item of Array.isArray(d?.entries) ? d.entries : []) {
+      if (item && item.entryId !== undefined) byEntry.set(String(item.entryId), String(item.state ?? ''));
+    }
+    for (const row of log.querySelectorAll('.msg[data-entry]')) {
+      const state = byEntry.get(String(row.dataset.entry)) ?? '';
+      // `received` and `pending` are both "not settled yet": the reader is told the same thing,
+      // which is that this is not the final text. `confirmed` clears it; `retired` is handled by
+      // the history refetch that follows, because a retired message is gone rather than restyled.
+      row.classList.toggle('unsettled', state === 'pending' || state === 'received');
+    }
   });
 
   source.addEventListener('tool', (e) => {
