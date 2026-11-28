@@ -657,7 +657,10 @@ function applyListState() {
   artifactsTitle.removeAttribute('title');
   artifactsBack.hidden = true;
   artifactsNewTab.hidden = true;
-  artifactsDownload.hidden = true;
+  // ⤓ stays for a *highlighted* row: the list is where you browse, and saving a file
+  // should not require opening it first. With nothing highlighted there is no subject,
+  // so it goes the same way as ↗.
+  syncDownloadToHighlight();
   // The frames stay loaded and out of the strip; only the *current* one is shown, so
   // returning to the list is a matter of hiding the strip rather than unmounting a
   // document that going back would have to reload.
@@ -792,7 +795,9 @@ async function loadArtifacts(preserve) {
     li.dataset.image = row.image ? '1' : '';
     li.dataset.pdf = row.pdf ? '1' : '';
     li.dataset.audio = row.audio ? '1' : '';
-    li.innerHTML = '<span class="col"><span class="name"></span><span class="dir"></span></span><span class="counts"></span>';
+    li.innerHTML = '<span class="col"><span class="name"></span><span class="dir"></span></span>'
+      + '<span class="counts"></span>'
+      + '<button class="row-download" type="button" title="Download this file" aria-label="Download this file">⤓</button>';
     // The name first and the directory underneath: a list of full paths is mostly
     // directory, and the drawer only needs enough to tell two files apart.
     li.querySelector('.name').textContent = baseName(row.key);
@@ -811,6 +816,23 @@ async function loadArtifacts(preserve) {
     else if (row.markdown) counts.unshift('markdown');
     li.querySelector('.counts').textContent = counts.join(', ');
     li.title = row.key;
+    // Saving a file should not require opening it, and the row already knows which file
+    // it is: the title bar's ⤓ also follows the highlighted row, but on a phone there is
+    // no hover, so the row carries its own control.
+    const rowDownload = li.querySelector('.row-download');
+    rowDownload.onclick = (event) => {
+      // Not an open: the row's own click is the document's, and saving is not asking to read it.
+      event.stopPropagation();
+      saveArtifact(row.key);
+    };
+    li.classList.remove('on');
+    // Hovering previews a row as ⤓'s subject, so a file can be saved without being
+    // opened: the pointer is already saying which one is meant.
+    li.onpointerenter = () => {
+      if (artifactsPanel.classList.contains('showing-doc')) return;
+      artifactsDownload.dataset.key = row.key;
+      artifactsDownload.hidden = false;
+    };
     li.onclick = () =>
       showArtifact(
         row.key,
@@ -831,6 +853,9 @@ async function loadArtifacts(preserve) {
   // Open on the list: choosing is the first act, and the document takes the screen
   // once chosen.
   showArtifactList();
+  // `showArtifactList()` only reads the highlight when it does the work itself — a
+  // back gesture returns early — so the freshly built rows are re-synced here too.
+  syncDownloadToHighlight();
 }
 
 async function setArtifactsOpen(open) {
@@ -1241,9 +1266,33 @@ artifactsNewTab.onclick = () => {
     );
   }
 };
-artifactsDownload.onclick = () => {
-  const key = artifactsDownload.dataset.key;
-  if (!key) return;
+/** The key the list has highlighted, or '' when the list has no selection. */
+function highlightedKey() {
+  const row = [...artifactsList.children].find((li) => li.classList.contains('on'));
+  return row ? row.dataset.key : '';
+}
+
+/**
+ * Point ⤓ at whatever the list has highlighted.
+ *
+ * Only while the list is the screen on show: an open document has already taught the
+ * button its key, and re-reading the row highlight would be a second source of truth
+ * for the same fact.
+ */
+function syncDownloadToHighlight() {
+  if (artifactsPanel.classList.contains('showing-doc')) return;
+  const key = highlightedKey();
+  if (key) artifactsDownload.dataset.key = key;
+  else delete artifactsDownload.dataset.key;
+  artifactsDownload.hidden = key === '';
+}
+
+/**
+ * Save `key`'s own bytes.
+ *
+ * The one place a download happens, shared by the title bar's ⤓ and the one on each row.
+ */
+function saveArtifact(key) {
   // A hidden anchor rather than `location.href`: an anchor carries `download`, so the
   // save is named after the artifact instead of after the URL's last segment — and the
   // page itself is not navigated away from, which `location.href` would do.
@@ -1256,6 +1305,12 @@ artifactsDownload.onclick = () => {
   document.body.append(link);
   link.click();
   link.remove();
+}
+
+artifactsDownload.onclick = () => {
+  // The open document, or — on the list — the row that is highlighted under the pointer.
+  const key = artifactsDownload.dataset.key || highlightedKey();
+  if (key) saveArtifact(key);
 };
 
 document.addEventListener('keydown', (event) => {

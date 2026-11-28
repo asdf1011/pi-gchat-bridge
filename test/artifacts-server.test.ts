@@ -1285,24 +1285,33 @@ test("?download marks audio as an attachment, and still honours a range", async 
   }
 });
 
-test("the download button appears and hides with the others, and saves the raw file", async () => {
+test("the download button saves the raw file, from the document and from the list", async () => {
   // A header button with no wiring is invisible in review and obvious on screen, so this
-  // asserts the four things that make it work: it exists, it follows the same show/hide
-  // as ↗, it knows which key is open, and it points at the *raw* bytes as an attachment
-  // rather than at the document the frame is showing.
+  // asserts what makes it work: it exists, it appears alongside ↗ when a document opens,
+  // it knows which key is meant, and it points at the *raw* bytes as an attachment rather
+  // than at the document the frame is showing.
+  //
+  // It also covers the list: the drawer is where you browse, and saving a file should not
+  // require opening it first — so ⤓ takes the highlighted row as its subject too, and
+  // every row carries its own copy of the control.
   const page = fs.readFileSync(path.join(projectRoot, "src/web/page.html"), "utf8");
   assert.match(page, /<button id="artifacts-download"[^>]*hidden>/, page);
-  assert.match(page, /id="artifacts-download"[^>]*aria-label="Download this file"/);
+  assert.match(page, /id="artifacts-download"[^>]*aria-label="Download the highlighted file"/);
 
   const client = fs.readFileSync(path.join(projectRoot, "src/web/artifacts.js"), "utf8");
-  // Shown and hidden exactly where ↗ is, so the two can never disagree about whether
-  // there is a document open.
+  // Shown with ↗ when a document opens, so the two agree that there is something to act on.
   assert.match(client, /artifactsNewTab\.hidden = false;\s*\n\s*artifactsDownload\.hidden = false;/);
-  assert.match(client, /artifactsNewTab\.hidden = true;\s*\n\s*artifactsDownload\.hidden = true;/);
-  // The key is recorded on open and on a step, which are the two ways a document changes.
-  assert.equal((client.match(/artifactsDownload\.dataset\.key = /g) ?? []).length, 2);
-  // `?raw&download`: the file's own bytes, as an attachment.
+  // The key is recorded on open, on a step, and from the list's highlight or a hovered
+  // row — four assignments, and leaving one out is how the button silently saves the
+  // previous file.
+  assert.equal((client.match(/artifactsDownload\.dataset\.key = /g) ?? []).length, 4);
+  // On the list it follows the highlight, and hides when nothing is highlighted.
+  assert.match(client, /function syncDownloadToHighlight\(\)/);
+  assert.match(client, /artifactsDownload\.hidden = key === '';/);
+  // One save path, shared by the title bar and the rows, and it is the raw bytes.
+  assert.match(client, /function saveArtifact\(key\)/);
   assert.match(client, /'\?raw&download'/);
+  assert.match(client, /class="row-download"/);
 });
 
 // --- Apps --------------------------------------------------------------------
