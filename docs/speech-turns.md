@@ -108,7 +108,7 @@ two different owners:
 
 | | minted by | when | scope |
 |---|---|---|---|
-| `clipId` | the speech app | speech detected | unique within the app's lifetime |
+| `clipId` | the speech app | speech detected | an opaque blob; unique in practice, not by construction |
 | `conversationId` | the page | when the clip is uploaded | which conversation it belongs to |
 
 They are not the same fact at the same time, which is the point. When the clip starts, there may
@@ -118,7 +118,8 @@ attaches the conversation when it relays the bytes. Nothing in the app needs to 
 know, which conversation it is serving.
 
 ```
-app   → page  { type: "clip-start", clipId, at }        when speech is first detected
+app   → page  { type: "clip-start", clipId, at }        clipId = the client's clock, as an
+                                                        opaque string
 app   → page  { type: "heard", text, clipId, segment }  when a transcript is ready
 app   → page  { type: "clip", clipId, from, to,
                 mic, ref, encoding }                     when the clip closes and is encoded
@@ -153,11 +154,24 @@ rather than a clip with no explanation.
 It also covers the several-messages case: whichever message is sent first keeps the id, and the
 ones after it reference the same clip with their own segments.
 
-**A consequence worth naming: the app's ids are unique to a session, not to a conversation.** If
-the same clip is uploaded twice — a retry, or two pages open — the server sees one `clipId` and
-two conversation associations, and has to decide whether the second is the same clip or a
-collision. A session prefix in the id, or the app's own instance name, settles it cheaply; leaving
-it out does not.
+### The id is a timestamp, and it is a blob
+
+`clipId` is the client's clock at detection, in milliseconds, as an opaque string. Nothing reads it
+— no ordering, no parsing, no prefix meaning anything. It is a name.
+
+The choice is deliberate in what it *refuses* to be. A session-prefixed id would have to define
+what a session is, and there is no good answer: two tabs of the same page are the same client by
+some readings and different by others, and a restarted app is a new session that the page cannot
+see. A timestamp needs no such concept. Two clips detected in the same millisecond, on one
+machine, do not exist in practice; two *machines* would collide, and do not, because the app is
+one browser tab's frame.
+
+What it does **not** give is a guarantee. Two open pages are two apps, each with its own clock, and
+nothing stops them minting the same millisecond. So the server treats a `clipId` as a name to
+match on, not a key to trust: an upload whose id already exists **and** whose conversation differs
+is a different clip that happens to share a name, and is stored rather than merged. The failure
+mode of that rule is a duplicate; the failure mode of the alternative is two clips silently
+becoming one.
 
 ## Decided: one clip, possibly several messages
 
@@ -431,9 +445,10 @@ context rather than adding to what surrounds it.
    record keep it.
 4. **Whether the fast transcript is ever shown to the agent at all.** Today's flow only reaches
    the agent on confirmation, so a `received` message is a promise the agent may never see kept.
-5. **Whether a clip id needs a session prefix.** The app mints ids that are unique only for its
-   own lifetime; two pages, or a restarted app, can mint the same one. Cheap to add now, awkward
-   to add once ids are on messages.
+5. **What a name collision should do.** Two open pages can mint the same millisecond. The doc's
+   rule is "different conversation means different clip, store both" — which turns a collision into
+   a duplicate rather than a merge. The alternative (merge) is worse, but the rule has not been
+   exercised.
 6. **What a segment offset is measured against.** Milliseconds into the clip's *decoded* audio is
    the obvious answer, and it is stable as long as the clip is never re-encoded or trimmed. If
    clips are ever normalised, the offsets silently mean something else — so either the encoding is
