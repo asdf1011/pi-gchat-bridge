@@ -55,9 +55,15 @@ export interface ManifestInput {
  * "no manifest" rather than guessing a root and installing the app somewhere wrong.
  */
 export function mountRootOf(pathname: string): string | undefined {
+  // The manifest's own path first, then the conversation id, in that order. The other order was
+  // the bug: `/94471/manifest.webmanifest` does not *end* in a conversation id, so the digit
+  // strip never fired and the manifest declared `scope: "/94471/"` -- an app for one conversation,
+  // with an `id` that differs per conversation, so every conversation installed as a separate app.
   if (pathname.endsWith("/manifest.webmanifest")) {
-    const root = pathname.slice(0, -"manifest.webmanifest".length);
-    return root === "" ? "/" : root;
+    const withoutManifest = pathname.slice(0, -"manifest.webmanifest".length);
+    const conversation = /^(.*?)\d+\/?$/.exec(withoutManifest);
+    if (conversation) return conversation[1];
+    return withoutManifest === "" ? "/" : withoutManifest;
   }
   const conversation = /^(.*?)\d+\/?$/.exec(pathname);
   if (conversation) return conversation[1];

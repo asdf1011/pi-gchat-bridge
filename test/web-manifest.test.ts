@@ -338,3 +338,22 @@ test("an artifact base that is not a URL is ignored rather than breaking img-src
     await served.close();
   }
 });
+
+test("a conversation's manifest is the app's manifest, not the conversation's", async () => {
+  const served = await serve();
+  try {
+    // Installed from a conversation page, the manifest used to declare `scope: "/94471/"` and an
+    // `id` naming that conversation -- so Chrome offered an app for one conversation, and every
+    // conversation installed as a *separate* app with the same name. `mountRootOf` stripped the
+    // conversation id from a page path but not from a manifest path, because
+    // `/94471/manifest.webmanifest` does not end in a digit.
+    const fromConversation = await (await fetch(`${served.base}/94471/manifest.webmanifest`)).json();
+    const fromIndex = await (await fetch(`${served.base}/manifest.webmanifest`)).json();
+    assert.equal(fromConversation.scope, "/", "the app is the deployment, not one conversation");
+    assert.equal(fromConversation.id, "/", "and it has one identity, however it was installed");
+    assert.equal(fromConversation.start_url, "/", "opening it lands on the conversation list");
+    assert.deepEqual(fromConversation, fromIndex, "the same manifest wherever it is asked for");
+  } finally {
+    await served.close();
+  }
+});
