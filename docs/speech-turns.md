@@ -167,11 +167,22 @@ machine, do not exist in practice; two *machines* would collide, and do not, bec
 one browser tab's frame.
 
 What it does **not** give is a guarantee. Two open pages are two apps, each with its own clock, and
-nothing stops them minting the same millisecond. So the server treats a `clipId` as a name to
-match on, not a key to trust: an upload whose id already exists **and** whose conversation differs
-is a different clip that happens to share a name, and is stored rather than merged. The failure
-mode of that rule is a duplicate; the failure mode of the alternative is two clips silently
-becoming one.
+nothing stops them minting the same millisecond.
+
+**The upload carries the conversation id, and that is what makes the collision harmless.** A clip
+is stored *under a conversation*, so the same name in two conversations is two clips by
+construction — no decision needed. The ids only meet if the same name is uploaded to the same
+conversation, which needs two tabs in one conversation minting the same millisecond.
+
+Storage makes this concrete: a clip lives under its conversation's directory, in a directory named
+by its id, so a name in two conversations is two clips by construction. A collision needs two tabs **in one conversation** in
+the same millisecond.
+
+That is rare enough to ignore rather than defend against. If it happens, the second upload is a
+duplicate in a place a person can see and delete; the alternative — treating a repeated id as the
+same clip — risks two different recordings silently becoming one, which cannot be undone by
+looking. **The stance is recorded rather than hidden: a rare visible duplicate, rather than audio
+lost quietly.**
 
 ## Decided: one clip, possibly several messages
 
@@ -263,17 +274,29 @@ the conversation's artifact directory.
 
 **Decided: clips live in the conversation's artifact directory, and are committed.**
 
-`artifacts/conversation/<id>/<app>/clips/<base>.mic.flac`, `…ref.flac` and one `…json` describing
-both. The `POST /apps/<conversation>/<app>/clip` route writes this shape today, in WAV — a clip,
-a sidecar with `conversationId`, `messageId`, transcript, model, onset and duration, and an
-`index.json` so a page can list what exists — so this is an extension of it, not a new route. The
-extension is the second channel: mic and reference are two files with one sidecar, because a clip
-that cannot answer "was the canceller working" is half the point missing.
+```
+artifacts/conversation/<conversationId>/<app>/clips/<clipId>/mic.flac
+                                                   /ref.flac
+                                                   /clip.json
+```
 
-The format does change, and that is worth saying plainly: the route writes WAV today, and a
-20-second clip of two channels is ~1.3 MB uncompressed against ~200 KB as FLAC. Since these are
-committed, the size is paid on every clone forever, so FLAC is the right call — `listen.js` already
-encodes it for reports, and the sidecar can name the encoding so a reader is not left guessing.
+A directory per clip rather than flat files, because a clip is two recordings and one description.
+`<clipId>.mic.flac` beside `<clipId>.ref.flac` would be a naming convention that every reader has
+to parse; a directory is a fact the filesystem enforces.
+
+The `POST /apps/<conversation>/<app>/clip` route already writes a clip and a sidecar with
+`conversationId`, `messageId`, transcript, model, onset and duration. So this is an extension of
+that route, not a new one. The extensions are the second channel and the per-clip directory.
+
+One thing gets *simpler*: the route keeps an `index.json` because flat files give a page nothing
+to list. A directory per clip is its own index — listing is `readdir`, and a clip is either there
+or not, with no second file that can disagree.
+
+The format does change, and that is worth saying plainly. The route writes WAV today, and two
+channels of 16 kHz s16 for a 20-second window is about 1.3 MB uncompressed against roughly 200 KB
+as FLAC. These are committed, so that size is paid on every clone for ever — which makes FLAC the
+right call rather than a preference. `listen.js` already encodes it for reports, and `clip.json`
+records the encoding so a reader is not left guessing what it is holding.
 
 Committed rather than ignored, deliberately: a clip is evidence, and evidence that can be
 discarded to save space is not evidence. The trade is real and accepted — audio is large, and a
@@ -445,10 +468,6 @@ context rather than adding to what surrounds it.
    record keep it.
 4. **Whether the fast transcript is ever shown to the agent at all.** Today's flow only reaches
    the agent on confirmation, so a `received` message is a promise the agent may never see kept.
-5. **What a name collision should do.** Two open pages can mint the same millisecond. The doc's
-   rule is "different conversation means different clip, store both" — which turns a collision into
-   a duplicate rather than a merge. The alternative (merge) is worse, but the rule has not been
-   exercised.
 6. **What a segment offset is measured against.** Milliseconds into the clip's *decoded* audio is
    the obvious answer, and it is stable as long as the clip is never re-encoded or trimmed. If
    clips are ever normalised, the offsets silently mean something else — so either the encoding is
