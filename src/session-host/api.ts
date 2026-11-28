@@ -313,6 +313,22 @@ export interface SubmitRequest {
   /** Defaults to `"steer"`: join the running turn rather than queue behind it. */
   whenBusy?: WhenBusy;
   /**
+   * The speech turn this message was transcribed from, when it was spoken.
+   *
+   * A *name*, not a promise about the audio: the clip may not have been uploaded yet, and may
+   * never be — the two streams run on different clocks, and a message that waited for its audio
+   * would be a message delayed by an upload. Recorded on the entry so anything reading the
+   * conversation later can find the recording, or learn that there is not one.
+   */
+  clipId?: string;
+  /**
+   * The part of that clip this message came from, in samples.
+   *
+   * One clip may back several messages when the frontend splits a turn, so a message without a
+   * segment is claiming the whole window — which is the common case, and wrong when it was split.
+   */
+  segment?: { start: number; end: number };
+  /**
    * The surface this came from: `gchat`, `webui`, `cron`.
    *
    * Recorded against the user entry, and inherited by the turn's answer, so a
@@ -347,6 +363,15 @@ export interface TranscriptMessage {
   entryId?: number;
   /** Images attached to this message, in order. Bytes are not inlined. */
   images?: TranscriptImage[];
+  /**
+   * The entry's own `data`, passed through opaquely.
+   *
+   * The seam does not interpret it -- an adapter puts a name here and another reads the same
+   * name back. It exists because some of what belongs to a message is not text: which speech turn
+   * it came from is the current case, and a reader that cannot see it can only find the recording
+   * by guessing at timestamps.
+   */
+  data?: unknown;
   /**
    * Surface that produced the entry, when it was stamped at submit time.
    *

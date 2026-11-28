@@ -243,6 +243,9 @@ export async function webSubmit(
   whenBusy: WhenBusy = "steer",
   images: readonly PastedImage[] = [],
   origin: string = WEBUI_ORIGIN,
+  // The speech turn this was said into, when it was spoken. A web message typed rather than said
+  // has none, which is most of them.
+  clipId?: string,
 ): Promise<{ ok: true; submissionId: number; html: string } | { ok: false; error: string }> {
   // Content parts, as Chat sends them: the model sees an image, the transcript
   // stores one, and the pane can render it from the entry.
@@ -255,7 +258,12 @@ export async function webSubmit(
         ];
   // Stamped so a surface painting this conversation can tell a web message from one
   // its own transport already holds.
-  const result = await options.seam.submit(conversationId, { content, whenBusy, origin });
+  const result = await options.seam.submit(conversationId, {
+    content,
+    whenBusy,
+    origin,
+    ...(clipId === undefined || clipId === "" ? {} : { clipId }),
+  });
   return "error" in result
     ? { ok: false, error: result.error }
     : // Rendered here so the pane can show your message the moment it is sent,

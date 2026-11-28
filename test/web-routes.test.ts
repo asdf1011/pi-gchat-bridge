@@ -1254,3 +1254,37 @@ test("a clip id cannot become a path", async () => {
     fs.rmSync(appDir, { recursive: true, force: true });
   }
 });
+
+test("clips are listed newest first, and an empty list is a list", async () => {
+  const appDir = fs.mkdtempSync(path.join(os.tmpdir(), "talk-app-"));
+  fs.writeFileSync(path.join(appDir, "app.json"), "{}");
+  const served = await serve({} as SessionHost, undefined, {
+    appDirFor: (id, app) => (id === 7 && app === "webtalk" ? appDir : undefined),
+  });
+  try {
+    // Nothing recorded yet: an app that has never heard anything is normal, not an error.
+    const empty = await (await fetch(`${served.base}/apps/7/webtalk/speech-clip`)).json();
+    assert.deepEqual(empty, { clips: [] });
+
+    for (const clipId of ["1795832861527", "1795832864781"]) {
+      await fetch(`${served.base}/apps/7/webtalk/speech-clip`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          clipId, from: 0, to: 1000, seconds: 0.0625,
+          mic: Buffer.from("m").toString("base64"), ref: Buffer.from("r").toString("base64"),
+          encoding: "flac-base64", delayMs: 286, delayLocked: true,
+        }),
+      });
+    }
+
+    const { clips } = await (await fetch(`${served.base}/apps/7/webtalk/speech-clip`)).json();
+    assert.deepEqual(clips.map((c: { clipId: string }) => c.clipId), ["1795832864781", "1795832861527"]);
+    // The description travels with the listing, so a reader can pick a clip without opening files.
+    assert.equal(clips[0].from, 0);
+    assert.equal(clips[0].seconds, 0.0625);
+  } finally {
+    await served.close();
+    fs.rmSync(appDir, { recursive: true, force: true });
+  }
+});

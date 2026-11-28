@@ -3576,6 +3576,9 @@ document.getElementById('send').onsubmit = async (e) => {
       body: JSON.stringify({
         text,
         images: sending.map((image) => ({ data: image.data, mimeType: image.mimeType })),
+        // The speech turn this was said into, when it was spoken. The audio itself may still be
+        // on its way: the two streams run on their own clocks, and the message does not wait.
+        ...(pendingClipId === '' ? {} : { clipId: pendingClipId }),
       }),
     });
   } catch {
@@ -3586,6 +3589,10 @@ document.getElementById('send').onsubmit = async (e) => {
     attachNotice_('Could not send — the connection failed. Your message is still here.');
     return;
   }
+  // The message has been accepted, so the clip it named belongs to it. Cleared here rather than
+  // with the response, so a retry cannot attach the same clip to a second message -- which would
+  // make one recording the provenance of two things that were said once.
+  pendingClipId = '';
   // Show it immediately, the way Chat echoes your message: waiting for the
   // transcript refetch at the end of the turn made it look lost.
   try {

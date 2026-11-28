@@ -609,6 +609,37 @@ export async function handleWebRequest(
    * merging -- would silently become one recording (see `docs/speech-turns.md`).
    */
   const talkClip = /^\/apps\/(\d+)\/([^/]+)\/speech-clip$/.exec(path);
+
+  // The clips kept for this app, newest first. A plain listing rather than a page: the audio is
+  // evidence, and an index is enough to find it. `clip.json` is read for each so the listing can
+  // say what a clip is without opening its audio.
+  if (req.method === "GET" && talkClip) {
+    const dir = options.appDirFor?.(Number(talkClip[1]), talkClip[2] ?? "");
+    if (dir === undefined) { res.writeHead(404).end("not an app"); return true; }
+    const clipsDir = nodePath.join(dir, "clips");
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(clipsDir).filter((name) => /^[A-Za-z0-9._-]+$/.test(name));
+    } catch {
+      // No clips yet is a listing, not an error: an app that has never heard anything is normal.
+    }
+    const clips = names
+      .map((id) => {
+        let meta: Record<string, unknown> = {};
+        try {
+          meta = JSON.parse(fs.readFileSync(nodePath.join(clipsDir, id, "clip.json"), "utf8")) as Record<string, unknown>;
+        } catch {
+          // A directory without a readable description is still a clip; it just has less to say.
+        }
+        return { clipId: id, ...meta };
+      })
+      // Newest first: the interesting clip is almost always the one just recorded.
+      .sort((a, b) => String(b.clipId).localeCompare(String(a.clipId)));
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ clips }));
+    return true;
+  }
+
   if (req.method === "POST" && talkClip) {
     const [, conv, app] = talkClip;
     const dir = options.appDirFor?.(Number(conv), app ?? "");
@@ -1163,10 +1194,16 @@ export async function handleWebRequest(
       return true;
     }
     let text = "";
+    let clipId = "";
     let images: PastedImage[] = [];
     try {
-      const parsed = JSON.parse(body) as { text?: unknown; images?: unknown };
+      const parsed = JSON.parse(body) as { text?: unknown; images?: unknown; clipId?: unknown };
       text = typeof parsed.text === "string" ? parsed.text : "";
+      // A name, and only a name: it becomes a path segment when the clip is looked up, so anything
+      // with a slash or a dot-dot in it is not a clip id.
+      clipId = typeof parsed.clipId === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(parsed.clipId)
+        ? parsed.clipId
+        : "";
       images = Array.isArray(parsed.images)
         ? parsed.images.flatMap((entry) => {
             const image = entry as { data?: unknown; mimeType?: unknown };
@@ -1196,7 +1233,7 @@ export async function handleWebRequest(
       res.end(JSON.stringify({ ok: false, error: "invalid JSON body" }));
       return true;
     }
-    const result = await webSubmit(handleOptions, Number(send[1]), text, "steer", images);
+    const result = await webSubmit(handleOptions, Number(send[1]), text, "steer", images, undefined, clipId);
     if (result.ok) {
       // Nothing is posted here any more. Chat learns about this turn the way it learns
       // about every turn: the painter reads the entry past its cursor and posts the

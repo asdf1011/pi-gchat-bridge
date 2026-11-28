@@ -72,3 +72,27 @@ test("a deduped retry keeps the origin it recorded the first time", async () => 
   const entries = await seam.history(conversationId, { limit: 10 });
   assert.deepEqual(entries?.map((entry) => entry.origin), ["cli"]);
 });
+
+test("a spoken message records the clip it came from, on the entry", async () => {
+  const { seam, conversationId } = await harnessedHost();
+  await seam.submit(conversationId, { content: "spoken words", clipId: "1795832861527" });
+
+  const entries = (await seam.history(conversationId, { limit: 10 })) ?? [];
+  const spoken = entries.find((entry) => entry.text === "spoken words");
+  assert.ok(spoken, "the message is in the transcript");
+
+  // The clip id is *on the entry*, not in the model's context: the agent has no use for an audio
+  // name, and a reader has every use for being able to find the recording.
+  const data = spoken.data as { clipId?: string } | undefined;
+  assert.equal(data?.clipId, "1795832861527", `entry data should carry the clip, got ${JSON.stringify(data)}`);
+});
+
+test("a typed message carries no clip", async () => {
+  const { seam, conversationId } = await harnessedHost();
+  await seam.submit(conversationId, { content: "typed words" });
+  const entries = (await seam.history(conversationId, { limit: 10 })) ?? [];
+  const typed = entries.find((entry) => entry.text === "typed words");
+  assert.ok(typed);
+  // Absent rather than empty: "no clip" and "a clip called empty string" are different facts.
+  assert.equal((typed.data as { clipId?: string } | undefined)?.clipId, undefined);
+});

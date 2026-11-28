@@ -1630,6 +1630,9 @@ function messagesOfEntry(
       text: text.slice(0, TRANSCRIPT_MESSAGE_CHARS),
       ...(typeof at === "number" && Number.isFinite(at) ? { at } : {}),
       entryId: entry.id as unknown as number,
+      // Passed through untouched: what an entry's data means is its adapter's business, and the
+      // transcript's job is only to not lose it.
+      ...(entry.data === undefined ? {} : { data: entry.data }),
       ...(stamped === undefined ? {} : { origin: stamped }),
       ...(images.length === 0 ? {} : { images }),
     });

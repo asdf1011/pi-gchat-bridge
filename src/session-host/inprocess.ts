@@ -943,6 +943,21 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           content: toUserInput(request.content),
           whenBusy,
           ...(request.requestId === undefined ? {} : { requestId: request.requestId }),
+          // The clip this was said into, on the entry rather than in the model's context: the
+          // agent has no use for an audio id, and a reader has every use for being able to find
+          // the recording. Its own kind, because `pi.` is the framework's namespace and an input
+          // entry may not use it -- which is how this was found, by the harness refusing it.
+          ...(request.clipId === undefined
+            ? {}
+            : {
+                entry: {
+                  kind: "app.speech-turn",
+                  data: {
+                    clipId: request.clipId,
+                    ...(request.segment === undefined ? {} : { segment: request.segment }),
+                  },
+                },
+              }),
         },
         host.context,
       );
