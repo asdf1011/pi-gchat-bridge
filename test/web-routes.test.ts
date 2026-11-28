@@ -103,6 +103,7 @@ async function serve(
     talkFileFor?: (relative: string) => string | undefined;
     speechAppFor?: (id: number) => string | undefined;
     mountPrefix?: string;
+    appDirFor?: (conversationId: number, app: string) => string | undefined;
   } = {},
 ): Promise<Served> {
   const server = http.createServer((req, res) => {
@@ -1173,5 +1174,83 @@ test("a mounted instance accepts writes, which is why it is not on the artifact 
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
     await new Promise<void>((r) => upstream.close(() => r()));
+  }
+});
+
+// --- clips from the speech app ------------------------------------------------
+
+test("a clip is stored as two channels and one description", async () => {
+  const appDir = fs.mkdtempSync(path.join(os.tmpdir(), "talk-app-"));
+  fs.writeFileSync(path.join(appDir, "app.json"), "{}");
+  const served = await serve({} as SessionHost, undefined, {
+    appDirFor: (id, app) => (id === 7 && app === "webtalk" ? appDir : undefined),
+  });
+  try {
+    const clipId = "1795832861527";
+    const response = await fetch(`${served.base}/apps/7/webtalk/speech-clip`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        clipId,
+        from: 6400,
+        to: 46400,
+        seconds: 2.5,
+        mic: Buffer.from("mic-bytes").toString("base64"),
+        ref: Buffer.from("ref-bytes").toString("base64"),
+        encoding: "flac-base64",
+        delayMs: 286,
+        delayLocked: true,
+      }),
+    });
+    assert.equal(response.status, 200);
+
+    // One directory per clip, so the pair cannot be separated and the id is the name.
+    const dir = path.join(appDir, "clips", clipId);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ["clip.json", "mic.flac", "ref.flac"]);
+    assert.equal(fs.readFileSync(path.join(dir, "mic.flac"), "utf8"), "mic-bytes");
+    assert.equal(fs.readFileSync(path.join(dir, "ref.flac"), "utf8"), "ref-bytes");
+
+    // What the offsets mean, recorded rather than inferred.
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, "clip.json"), "utf8"));
+    assert.equal(meta.conversationId, 7);
+    assert.equal(meta.from, 6400);
+    assert.equal(meta.to, 46400);
+    assert.equal(meta.rate, 16000, "the rate the offsets are counted at");
+    // The client's delay is a second opinion, not the answer: recorded, named as such.
+    assert.equal(meta.delayMs, 286);
+    assert.equal(meta.delayLocked, true);
+  } finally {
+    await served.close();
+    fs.rmSync(appDir, { recursive: true, force: true });
+  }
+});
+
+test("a clip id cannot become a path", async () => {
+  const appDir = fs.mkdtempSync(path.join(os.tmpdir(), "talk-app-"));
+  fs.writeFileSync(path.join(appDir, "app.json"), "{}");
+  const served = await serve({} as SessionHost, undefined, {
+    appDirFor: (id, app) => (id === 7 && app === "webtalk" ? appDir : undefined),
+  });
+  try {
+    const post = (body: unknown) =>
+      fetch(`${served.base}/apps/7/webtalk/speech-clip`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      });
+    const base = { clipId: "ok", mic: "bWlj", ref: "cmVm" } as Record<string, unknown>;
+
+    // The id names a directory, so anything that is not a plain name is refused before it is used.
+    for (const bad of ["../../etc", "a/b", "", "x".repeat(65), "with space"]) {
+      const response = await post({ ...base, clipId: bad });
+      assert.equal(response.status, 400, `${JSON.stringify(bad)} must be refused`);
+    }
+    // Both channels, or nothing: a mic without its reference cannot answer the question the clip
+    // exists for, so a half clip is not stored.
+    assert.equal((await post({ clipId: "ok", mic: "bWlj" })).status, 400);
+    assert.equal((await post("not json")).status, 400);
+  } finally {
+    await served.close();
+    fs.rmSync(appDir, { recursive: true, force: true });
   }
 });

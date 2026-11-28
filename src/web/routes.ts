@@ -596,6 +596,91 @@ export async function handleWebRequest(
   //
   // Bounded: a size cap, a count per hour, and a filename chosen here. Reports exist to be read;
   // these exist to be kept, so nothing is triggered by one.
+  /**
+   * A clip from the speech app: two channels and a description, in one request.
+   *
+   * Separate from `/clip` below because a clip is a *pair* of recordings with the same offsets, and
+   * two requests would be two chances to half-succeed -- a mic without its reference is a
+   * recording that cannot answer the question it exists for. One JSON envelope, both channels, one
+   * `clipId` naming the pair.
+   *
+   * The id comes from the client and is treated as an opaque name: two clips with the same name in
+   * one conversation are two clips, because storage is a directory per id and the alternative --
+   * merging -- would silently become one recording (see `docs/speech-turns.md`).
+   */
+  const talkClip = /^\/apps\/(\d+)\/([^/]+)\/speech-clip$/.exec(path);
+  if (req.method === "POST" && talkClip) {
+    const [, conv, app] = talkClip;
+    const dir = options.appDirFor?.(Number(conv), app ?? "");
+    if (dir === undefined) { res.writeHead(404).end("not an app"); return true; }
+    const now = Date.now();
+    while (clipStamps.length > 0 && now - clipStamps[0] > 60 * 60 * 1000) clipStamps.shift();
+    if (clipStamps.length >= 40) { res.writeHead(429).end("at most 40 clips an hour"); return true; }
+
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooLarge = false;
+    for await (const chunk of req) {
+      const buffer = chunk as Buffer;
+      size += buffer.length;
+      // Two channels of a few seconds: generous, and still bounded.
+      if (size > 8 * 1024 * 1024) { tooLarge = true; req.destroy(); break; }
+      chunks.push(buffer);
+    }
+    if (tooLarge) { res.writeHead(413).end("clip larger than 8 MiB"); return true; }
+
+    let body: {
+      clipId?: unknown; from?: unknown; to?: unknown; seconds?: unknown;
+      mic?: unknown; ref?: unknown; encoding?: unknown; delayMs?: unknown; delayLocked?: unknown;
+    };
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+      res.writeHead(400).end("clip must be JSON");
+      return true;
+    }
+    // The id is a *name*, and it becomes a directory: refuse anything that could leave it.
+    const clipId = typeof body.clipId === "string" ? body.clipId : "";
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(clipId)) { res.writeHead(400).end("bad clipId"); return true; }
+    if (typeof body.mic !== "string" || typeof body.ref !== "string") {
+      res.writeHead(400).end("both channels are required");
+      return true;
+    }
+
+    const base = nodePath.join(dir, "clips", clipId);
+    try {
+      fs.mkdirSync(base, { recursive: true });
+      fs.writeFileSync(nodePath.join(base, "mic.flac"), Buffer.from(body.mic, "base64"));
+      fs.writeFileSync(nodePath.join(base, "ref.flac"), Buffer.from(body.ref, "base64"));
+      fs.writeFileSync(nodePath.join(base, "clip.json"), JSON.stringify({
+        clipId,
+        conversationId: Number(conv),
+        app,
+        receivedAt: new Date(now).toISOString(),
+        // What the offsets are measured against, so a reader is never guessing: sample positions
+        // in the decoded audio, at the app's rate.
+        from: body.from ?? null,
+        to: body.to ?? null,
+        seconds: body.seconds ?? null,
+        rate: 16000,
+        encoding: body.encoding ?? "",
+        // The client's own view of the canceller delay: a second opinion, not an answer. The delay
+        // is device-dependent and changes on restart, so anything analysing the audio has to
+        // estimate it again -- and can check its estimate against this.
+        delayMs: body.delayMs ?? null,
+        delayLocked: body.delayLocked ?? null,
+        bytes: { mic: Buffer.from(body.mic, "base64").byteLength, ref: Buffer.from(body.ref, "base64").byteLength },
+      }, null, 2));
+    } catch (error) {
+      res.writeHead(500).end(`could not store the clip: ${(error as Error).message}`);
+      return true;
+    }
+    clipStamps.push(now);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, file: `clips/${clipId}/` }));
+    return true;
+  }
+
   const appClip = /^\/apps\/(\d+)\/([^/]+)\/clip$/.exec(path);
   if (req.method === "POST" && appClip) {
     const [, conv, app] = appClip;

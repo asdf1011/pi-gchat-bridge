@@ -789,6 +789,16 @@
   #artifact-list .dir { display: block; font-size: .78em; opacity: .55; overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap; }
   #artifact-list .counts { flex: none; font-size: .78em; opacity: .55; }
+  /* Saving a file from the list. Quiet until the row is pointed at, so a column of ⤓
+     does not compete with the names — but always in the layout, so nothing shifts as
+     the pointer moves down the list. Focusable, and shown on focus, so the keyboard
+     reaches it too. */
+  #artifact-list .row-download { flex: none; align-self: center; padding: .15rem .45rem;
+    border-radius: .4rem; border: 1px solid transparent; background: none;
+    color: inherit; font: inherit; cursor: pointer; opacity: 0; }
+  #artifact-list li:hover .row-download,
+  #artifact-list .row-download:focus-visible { opacity: .7; }
+  #artifact-list .row-download:hover { opacity: 1; background: #8883; }
   /* The document pane. `--doc-shift` is where it sits when it is *off* the drawer,
      so one rule covers every entrance: the first document slides in from the right,
      and a swipe to the next one re-enters from whichever side the gesture came from.
@@ -1188,7 +1198,7 @@
     <button id="artifacts-back" type="button" title="Back to the list" aria-label="Back to the list" hidden>←</button>
     <strong id="artifacts-title">Artifacts</strong>
     <button id="artifacts-newtab" type="button" title="Open in a new tab" hidden>↗</button>
-    <button id="artifacts-download" type="button" title="Download this file" aria-label="Download this file" hidden>⤓</button>
+    <button id="artifacts-download" type="button" title="Download the highlighted file" aria-label="Download the highlighted file" hidden>⤓</button>
     <button id="artifacts-close" type="button" title="Close">✕</button>
   </header>
   <div id="artifacts-body">
@@ -2395,6 +2405,15 @@ let talkPaused = false;
  * it is in: a microphone that is open and silent looks exactly like one that is not working.
  */
 let micState = 'off';
+/**
+ * The clip the current turn's audio will be filed under.
+ *
+ * Minted by the app at speech detection and announced before the transcript exists, because the
+ * two streams run on different clocks: the message is sent as soon as the words are known, and the
+ * audio is not ready until the window closes. A message naming an id whose bytes have not arrived
+ * is the normal case, not an error.
+ */
+let pendingClipId = '';
 let speechFrame;
 /**
  * Whether the app has said its microphone half is listening for `listen`.
@@ -2660,6 +2679,52 @@ async function setTalking(on) {
  * rather than replacing it, because losing half-typed words to a passing remark is worse than an
  * awkward concatenation.
  */
+/**
+ * Hand one clip's audio to the server.
+ *
+ * The page is a relay here, not a participant: the app holds the audio and cannot know which
+ * conversation it belongs to, and the page knows the conversation and never sees the audio until
+ * now. This is the only place the two facts meet.
+ *
+ * The bytes go up as they arrived -- already FLAC, already base64 -- rather than being decoded and
+ * re-encoded here, because every step in between is a chance to lossy the evidence.
+ *
+ * Failure is reported and not retried. A clip is evidence for a turn that has already happened;
+ * losing one costs an analysis, and a retry loop against a server that is refusing costs the
+ * session. The message it belonged to is unaffected either way, which is the point of the two
+ * streams being separate.
+ */
+async function relayClip(data) {
+  if (!current) return;
+  // Where the app lives, from the frame that sent this: `/apps/<conversation>/<app>/speech.html`.
+  // The conversation in the path is the *app's*, which is not the conversation being spoken into.
+  const src = speechFrame?.getAttribute('src') ?? '';
+  const app = /\/apps\/\d+\/([^/]+)\//.exec(src)?.[1] ?? '';
+  if (app === '') return;
+  try {
+    const response = await apiFetch(rel(`apps/${current}/${encodeURIComponent(app)}/speech-clip`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clipId: data.clipId,
+        from: data.from,
+        to: data.to,
+        seconds: data.seconds,
+        mic: data.mic,
+        ref: data.ref,
+        encoding: data.encoding,
+        delayMs: data.delayMs,
+        delayLocked: data.delayLocked,
+      }),
+    });
+    if (!response.ok) {
+      console.warn(`clip ${data.clipId}: the server refused it (${response.status})`);
+    }
+  } catch (error) {
+    console.warn(`clip ${data.clipId}: ${String(error)}`);
+  }
+}
+
 function submitHeard(text) {
   const said = String(text || '').trim();
   if (said === '' || !current) return;
@@ -2851,7 +2916,22 @@ async function ensureSpeechFrame() {
         // The transcript has been handed over, so the microphone is back to waiting. Set before
         // submitting: submitting resets the composer and may start a turn this page then speaks.
         if (micState === 'hearing') setMicState('waiting');
+        // The clip this turn came from, so the message can name its audio. May be an id whose
+        // bytes have not arrived yet -- the two streams run on their own clocks, and a message
+        // that waited for its audio would be a message delayed by an upload.
+        pendingClipId = String(data.clipId ?? '') || pendingClipId;
         submitHeard(data.text);
+        return;
+      }
+      if (data.type === 'clip') {
+        // The audio for a turn that has already happened. Relayed, not interpreted: this page
+        // knows the conversation and the app knows the audio, and the server needs both.
+        void relayClip(data);
+        return;
+      }
+      if (data.type === 'clip-start') {
+        // Minted by the app at speech detection, before either stream can refer to it.
+        pendingClipId = String(data.clipId ?? '');
         return;
       }
       // Two names for one thing. `error` is the speaking half failing; `listen-error` is the
