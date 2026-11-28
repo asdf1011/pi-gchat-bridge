@@ -324,9 +324,11 @@ The webui owns clips, segments, and the state machine. The reasons:
 What crosses from the webui to the conversation is only a *write*: an entry carrying `{clipId,
 segment, state}` in `data`, and — on confirmation — the text in `model` so the agent sees it.
 
-## What already exists, and what does not
+## What the conversation server already provides
 
-Checked while writing this, so the document does not assume machinery that is not there.
+Checked while writing this, so the document does not assume machinery that is not there. This is
+about the *conversation server*; what the *speech app* already provides is under stage 2, since
+that is where it matters.
 
 - **Idempotent submits — built.** `SubmitRequest.requestId`: the same id returns the same
   submission and writes one entry (`test/submit-idempotency.test.ts`). A double-press is already
@@ -420,6 +422,44 @@ needs it.
 
 Not yet: nothing reads the clips. This is the stage that answers "did the canceller work" and
 "was that transcribed right", by hand.
+
+### What the app already has, measured rather than assumed
+
+Checked against `listen.js` before designing any of this stage, because most of it turned out to be
+there already. Worth recording so the next reader does not rebuild it:
+
+- **Both channels are already captured for every block.** `feedCleaned` pushes
+  `sessionAudio.mic` (the raw input, `mic.slice()`) and `sessionAudio.ref` (`readReference(pageMs)`,
+  the TTS as *scheduled*, not pre-shifted) before anything is held back. The holding-back
+  manufactures silence only for what the detector receives.
+- **The reason it is captured that way is already written down**: a recording should not contain
+  decisions, so `ref` is read at `pageMs` and any delay is a step applied later, reproducibly, by
+  whoever is analysing.
+- **FLAC encoding of a mic/ref pair already exists** (`base64Flac`), as does a 30-second cap
+  (`SESSION_AUDIO_MAX`) and the flattening of block lists into one `Float32Array`.
+
+So stage 2 adds **slicing a window by `[from, to]`, minting the id, and posting to the page** — not
+a capture pipeline.
+
+### The two buffers share an origin, with one exception
+
+`sessionAudio` sample *n* is the same stream position the detector reports, because both are fed
+every block in order from zero. That is what makes slicing by the detector's `[from, to]` exact.
+
+The exception is the head of `feedCleaned`: when there is no echo canceller or no reference bus it
+posts to the detector and **returns before the capture**, so `sessionAudio` stays empty while the
+detector sees everything. A clip taken there would be empty or misaligned — and that path has no
+reference signal at all, so there is nothing worth recording anyway. The writer therefore posts a
+clip only when `sessionAudio.samples > 0`, which turns the degraded path into an absence rather
+than a silent misalignment.
+
+### The offset between the channels is the thing being measured
+
+The reference is indexed by *scheduling* time and the microphone by *capture* time, so an echo of
+`ref[n]` arrives in `mic[n + delay]`. That delay is device-dependent, changes on restart, and is
+what the canceller exists to find. So a server-side canceller has to **estimate it from the clip**;
+the client's own `aecDelayMs` is a second opinion, not an answer, and belongs in `clip.json` for
+whoever analyses the audio to check their estimate against.
 
 ### Stage 3 — server-side verification, single model
 
