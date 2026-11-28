@@ -223,7 +223,10 @@ test("the page names the manifest relatively, after the base", async () => {
     const page = await (await fetch(`${served.base}/web/`)).text();
     // Relative for the same reason the icon is: a leading slash would point at the
     // proxy's root and install an app for a document that is not this one.
-    assert.match(page, /<link rel="manifest" href="manifest\.webmanifest">/);
+    //
+    // Credentialed, because the deployment is behind Cloudflare Access and an uncredentialed
+    // fetch is answered with a 302 to the login page -- which Chrome reads as "no manifest".
+    assert.match(page, /<link rel="manifest" href="manifest\.webmanifest" crossorigin="use-credentials">/);
     assert.doesNotMatch(page, /rel="manifest" href="\//);
     // After <base>, because a base href only rebinds the links that follow it.
     assert.ok(page.indexOf('<base href="">') < page.indexOf('rel="manifest"'));
@@ -384,7 +387,9 @@ test("the service worker is served from the mount root, uncached", async () => {
 
     // The page registers it, relatively, for the same reason every other URL here is relative.
     const page = await (await fetch(`${served.base}/94471/`)).text();
-    assert.match(page, /serviceWorker\.register\(rel\('sw\.js'\)\)/);
+    // Matched loosely because the call is chained onto logging: what matters is the URL it
+    // resolves through `rel`, not how the promise is continued.
+    assert.match(page, /serviceWorker\s*\n?\s*\.register\(rel\('sw\.js'\)\)/);
   } finally {
     await served.close();
   }

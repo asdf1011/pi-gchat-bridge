@@ -44,9 +44,17 @@
   /web/, at /pi/web/ behind a prefix-keeping proxy, and at / when the proxy
   strips it, and the manifest has to say the same thing in each case.
 
-  There is no service worker, deliberately: see `src/adapter/web/manifest.ts`.
+  `crossorigin="use-credentials"`: the deployment is behind Cloudflare Access, and a manifest
+  fetched without credentials is answered with a 302 to the Access login. Chrome reads that as
+  "no usable manifest" and refuses to install, with a generic placeholder icon and no explanation
+  worth reading. With credentials the `CF_Authorization` cookie travels, which is the same session
+  the document already has.
+
+  The service worker cannot be given the same treatment — `serviceWorker.register()` is a no-cors
+  fetch by specification and carries no cookies — so if `sw.js` is challenged too, no attribute
+  here can help it. See `sw.js`.
 -->
-<link rel="manifest" href="manifest.webmanifest">
+<link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
 <!--
   iOS ignores the manifest for the things that matter on a home screen (Safari has
   no install prompt, and its manifest support does not cover standalone display), so
@@ -680,6 +688,20 @@
   #talk-indicator .play-glyph { display: none; fill: currentColor; stroke: none; }
   #talk-indicator.paused .dots { display: none; }
   #talk-indicator.paused .play-glyph { display: inline; }
+  /* Loading: the speech app is fetched, its models are fetched, and the microphone is opened, and
+     none of that is instant on a cold cache. Until the app says it can hear, the indicator shows a
+     spinner rather than the bubbles — because the bubbles say "the microphone is here", which is
+     exactly the claim that is not yet true. Amber rather than the accent blue, so "wait" and
+     "working" are two colours and not one colour and a judgement about the animation. */
+  #talk-indicator .talk-loading { display: none; transform-origin: 12px 12px; }
+  #talk-indicator.loading .talk-bubbles,
+  #talk-indicator.loading .dots,
+  #talk-indicator.loading .play-glyph { display: none; }
+  #talk-indicator.loading .talk-loading { display: inline; }
+  #talk-indicator.loading { --mic: #d99400; cursor: progress; }
+  #talk-indicator.loading .talk-loading { animation: indicator-spin 1s linear infinite; }
+  #talk-indicator.loading .talk-loading circle { stroke-dasharray: 34 13; }
+  @keyframes indicator-spin { to { transform: rotate(360deg); } }
   /* A ring that breathes while the microphone is open and waiting for a voice. Slow — about two and
      a half seconds — because a fast pulse is an alarm, and this is a heartbeat: "I am here, talk
      when you like." Paused, it stops entirely and the whole thing dims, because a paused mode that
@@ -717,6 +739,8 @@
     #talk-indicator.waiting, #talk-indicator.hearing { animation: none; }
     #talk-indicator.waiting { box-shadow: 0 .12rem .5rem #0002, 0 0 0 .3rem color-mix(in srgb, var(--mic) 30%, transparent); }
     #talk-indicator.hearing { box-shadow: 0 .12rem .5rem #0002, 0 0 0 .45rem color-mix(in srgb, var(--mic) 38%, transparent); }
+    /* The spinner is decoration; the amber colour and the ring already say it is loading. */
+    #talk-indicator.loading .talk-loading { animation: none; }
   }
 
   /* The voice menu, sized like the buttons it sits between. `hidden` until the speech app has
@@ -1147,15 +1171,23 @@
 <button id="talk-indicator" type="button" hidden title="Pause reading answers"
         aria-label="Pause reading answers">
   <svg viewBox="0 0 24 24" focusable="false">
-    <path class="bubble-back" d="M3.5 4.5h10a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H8l-3 2.5V13.5H3.5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2z"
-          transform="translate(1.2 0)"/>
-    <path class="bubble-front" d="M10 9.5h10a2 2 0 0 1 2 2v4.5a2 2 0 0 1-2 2h-1.5v2.8l-3.2-2.8H10a2 2 0 0 1-2-2V11.5a2 2 0 0 1 2-2z"/>
+    <g class="talk-bubbles">
+      <path class="bubble-back" d="M3.5 4.5h10a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H8l-3 2.5V13.5H3.5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2z"
+            transform="translate(1.2 0)"/>
+      <path class="bubble-front" d="M10 9.5h10a2 2 0 0 1 2 2v4.5a2 2 0 0 1-2 2h-1.5v2.8l-3.2-2.8H10a2 2 0 0 1-2-2V11.5a2 2 0 0 1 2-2z"/>
+    </g>
     <g class="dots">
       <circle cx="13" cy="13.6" r=".95"/><circle cx="16.4" cy="13.6" r=".95"/><circle cx="19.8" cy="13.6" r=".95"/>
     </g>
     <!-- Paused shows a play mark in place of the dots: the button's action is what it should say,
          and "press to resume" is easier to see than a still icon. -->
     <path class="play-glyph" d="M13.6 11.6l6.2 3.4-6.2 3.4z"/>
+    <!-- Loading: a ring in the same place as the bubbles, for the window between pressing the
+         button and the app being able to hear anything. A different icon as well as a different
+         colour, so it reads at a glance rather than on inspection. -->
+    <g class="talk-loading">
+      <circle cx="12" cy="12" r="7.5"/>
+    </g>
   </svg>
 </button>
 <div id="picker-scrim" hidden></div>
@@ -2569,6 +2601,7 @@ function refreshIndicatorLabel() {
   if (indicator === null) return;
   const action = talkPaused ? 'Resume' : 'Pause';
   const doing =
+    speechStarting() ? 'loading speech' :
     micState === 'hearing' ? 'hearing you' :
     micState === 'waiting' ? 'listening' :
     talkPaused ? 'paused' : 'reading aloud';
@@ -2582,8 +2615,13 @@ function showIndicator(on) {
   indicator.hidden = !on;
   indicator.classList.toggle('paused', on && talkPaused);
   indicator.classList.toggle('failed', talk.classList.contains('failed'));
-  indicator.classList.toggle('waiting', on && micState === 'waiting');
-  indicator.classList.toggle('hearing', on && micState === 'hearing');
+  // Loading first, and it wins: a mode that is on but cannot hear yet is not waiting for a voice,
+  // so an indicator that breathes as though it were would be saying something untrue.
+  indicator.classList.toggle('loading', on && speechStarting());
+  indicator.classList.toggle('waiting', on && !speechStarting() && micState === 'waiting');
+  indicator.classList.toggle('hearing', on && !speechStarting() && micState === 'hearing');
+  if (on && speechStarting()) indicator.setAttribute('aria-busy', 'true');
+  else indicator.removeAttribute('aria-busy');
   refreshIndicatorLabel();
 }
 
@@ -2642,9 +2680,18 @@ environmentProbe?.unref?.();
  */
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register(rel('sw.js')).catch((error) => {
-      console.warn('service worker: could not register', error);
-    });
+    navigator.serviceWorker
+      .register(rel('sw.js'))
+      .then((registration) => {
+        // Said out loud because it is the thing that cannot be fixed from here: a worker script is
+        // fetched without credentials, so behind an Access challenge it 302s and registration fails
+        // however the manifest is fetched. Logged rather than silent so the install failure has a
+        // second suspect named in the console.
+        console.info('service worker: registered, scope', registration.scope);
+      })
+      .catch((error) => {
+        console.warn('service worker: could not register', error);
+      });
   });
 }
 
@@ -2659,8 +2706,20 @@ if ('serviceWorker' in navigator) {
  * `failed` is not the same as "still loading": a frame that never announces itself is broken, and
  * saying so is more useful than a button that stays disabled.
  */
+/**
+ * Whether the speech app is loaded but not yet able to hear.
+ *
+ * One expression, read by the header button, the floating indicator and the labels, so the three
+ * cannot disagree about the one window in which the mode is on but deaf. `speechLoading` is set
+ * when the frame starts loading and cleared when the app says `ready` — or when it never does and
+ * the deadline gives up.
+ */
+function speechStarting() {
+  return speechLoading && !speechReady;
+}
+
 function paintTalkReady() {
-  const waiting = speechLoading && !speechReady;
+  const waiting = speechStarting();
   talk.disabled = waiting;
   // Three things say the same fact, because they are read in three different ways: the icon
   // (a spinner where the microphone was), the colour, and `aria-busy` for a screen reader --
@@ -2692,6 +2751,9 @@ function speechNeverStarted() {
   talk.classList.add('failed');
   talk.title = 'Speech app did not start';
   indicator?.classList.add('failed');
+  // The failure replaces the spinner on the indicator rather than sitting under it: a spinner that
+  // never stops is the loading state that lies, and `failed` is painted on the same element.
+  if (talkOn) showIndicator(true);
   console.warn('speech: the app never sent `ready`');
 }
 
@@ -2743,10 +2805,15 @@ async function setTalking(on) {
   if (speechReady) {
     afterSpeechFrame();
   } else {
-    // Still starting. `ready` calls `afterSpeechFrame` when it arrives; the button says so.
+    // Still starting. `ready` calls `afterSpeechFrame` when it arrives; both controls say so.
     speechLoading = true;
     paintTalkReady();
   }
+  // Repainted here rather than only in the `showIndicator` above, because on a first load the
+  // loading flag is set *inside* `ensureSpeechFrame` — so the paint before this line ran with no
+  // idea a load had begun, and the indicator showed the microphone and breathed as though it could
+  // hear. The window it would have lied about is exactly the one this is for.
+  showIndicator(true);
   // Deliberately nothing is said here about what is already on screen. Switching the mode on is
   // a request to hear what comes *next*, not to have the conversation read back: pressing it in
   // the middle of a thread played the last answer aloud, which is startling and rarely wanted.
@@ -2965,6 +3032,11 @@ async function ensureSpeechFrame() {
         speechReadyTimer = undefined;
         talk.classList.remove('failed');
         paintTalkReady();
+        // The spinner comes off the indicator here, because this is the moment it can hear. A
+        // repaint rather than a removal: `showIndicator` is the only thing that decides which
+        // state the indicator is in, and clearing one class here would leave the other two to be
+        // set by whoever happened to run next.
+        if (talkOn) showIndicator(true);
         if (talkOn) afterSpeechFrame();
         return;
       }
