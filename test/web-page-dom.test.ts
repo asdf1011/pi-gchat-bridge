@@ -2776,6 +2776,35 @@ test("coming back to the tab after a long silence reconnects even if the stream 
 // transcript, which no frame mentions. Worse, when the stream was replaced the first frame was
 // already consumed by the stream the page had thrown away, so even a running turn drew nothing.
 
+test("opening a conversation does not read its history twice, once for the page and once for the stream", async () => {
+  // The stream's `open` handler catches up on the transcript, because a stream that comes back after
+  // the phone slept has missed turns. But the *first* stream of a page is opened a moment after that
+  // page's own history read, for a conversation that was just painted — so catching up there fetches
+  // the same 50 rows again and repaints the whole log for nothing. This is the case that skip is for.
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({
+      pathname: "/7/",
+      conversations: [{ conversationId: 7, chatKey: "k", model: "m" }],
+      history: transcriptOf(3),
+    });
+    assert.equal(h.historyRequests.length, 1, "the page read history once");
+
+    // The stream the page itself opened reports that it is ready.
+    h.sources[0]!.listeners.get("open")?.forEach((fn) => fn({ data: "" }));
+    await h.settle();
+
+    assert.equal(h.historyRequests.length, 1, "and the stream opening did not read it again");
+    // The live snapshot is still asked for: a turn can start between the read and the stream opening.
+    assert.ok(
+      h.requests.some((r) => r.url.includes("/events/state")),
+      "but the live state was still fetched",
+    );
+  } finally {
+    h?.close();
+  }
+});
+
 test("a reconnected stream re-reads the transcript, so an answer that arrived while away appears", async () => {
   let h: Harness | undefined;
   try {
@@ -3519,6 +3548,59 @@ test("nothing is asked of the app until it says it is ready", async () => {
     await sayReady(h);
     assert.equal(listening(h), true, "once ready, the microphone is asked for");
     assert.equal(button().disabled, false, "and the control is usable again");
+  } finally {
+    h?.close();
+  }
+});
+
+test("the indicator spins while the app is starting, and stops when it can hear", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
+    const button = () => h!.dom.window.document.getElementById("talk") as HTMLButtonElement;
+
+    // Not `turnTalkOn`: that also sends `ready`. The window this is about is the one before it,
+    // where the mode is on, the models are still arriving, and the microphone is not open yet.
+    button().dispatchEvent(new h.dom.window.MouseEvent("click", { bubbles: true }));
+    await h.settle();
+
+    assert.ok(indicatorEl(h).classList.contains("loading"), "the pop-up says it is loading");
+    assert.equal(indicatorEl(h).hidden, false, "and it is on screen while it says so");
+    // A ring that breathes is the "waiting for a voice" animation, and there is nothing to talk
+    // into yet — showing it here would be the indicator claiming a microphone it does not have.
+    assert.equal(
+      indicatorEl(h).classList.contains("waiting"),
+      false,
+      "loading is not the same state as waiting for a voice",
+    );
+    assert.equal(indicatorEl(h).getAttribute("aria-busy"), "true", "and a screen reader is told");
+    assert.match(indicatorEl(h).getAttribute("aria-label") ?? "", /loading/i);
+
+    await sayReady(h);
+
+    assert.equal(indicatorEl(h).classList.contains("loading"), false, "ready ends the spinner");
+    assert.equal(indicatorEl(h).getAttribute("aria-busy"), null);
+    assert.equal(indicatorEl(h).hidden, false, "the mode is still on, so it stays on screen");
+  } finally {
+    h?.close();
+  }
+});
+
+test("an app that never announces itself does not spin the indicator forever", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
+    const button = () => h!.dom.window.document.getElementById("talk") as HTMLButtonElement;
+
+    button().dispatchEvent(new h.dom.window.MouseEvent("click", { bubbles: true }));
+    await h.settle();
+    assert.ok(indicatorEl(h).classList.contains("loading"));
+
+    (h.dom.window as unknown as { speechNeverStarted(): void }).speechNeverStarted();
+    await h.settle();
+    // The ring is replaced by the failure colour: a spinner with no end is a lie about progress.
+    assert.equal(indicatorEl(h).classList.contains("loading"), false);
+    assert.ok(indicatorEl(h).classList.contains("failed"), "it is shown as failed instead");
   } finally {
     h?.close();
   }

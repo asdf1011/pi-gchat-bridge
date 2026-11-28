@@ -17,7 +17,9 @@
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "test:all": "tsx --test test/*.test.ts",
-    "deploy": "bash scripts/deploy.sh"
+    "deploy": "bash scripts/deploy.sh",
+    "deploy:tree": "bash scripts/deploy-tree.sh",
+    "move-state-out": "bash scripts/move-state-out.sh"
   },
   "dependencies": {
     "@earendil-works/chord": "^1.4.0",

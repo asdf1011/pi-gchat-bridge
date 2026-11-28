@@ -38,6 +38,17 @@ set -u
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
 
+# Where the *siblings* live: `cron/` (which also supplies the llama.cpp router) and the
+# `pi-agent` config snapshot. This used to be spelled `${PROJECT_DIR}/..`, which was correct
+# only while the bridge was a directory directly under /workspace. Once the runtime moves to
+# /workspace/deploy/pi-gchat-bridge, `..` is /workspace/deploy — where cron is not — and every
+# one of these lookups would log a WARNING and carry on without it: no scheduled jobs, no local
+# models. A warning in a log is not how that should be found.
+#
+# Default keeps the old behaviour for a checkout in /workspace; BRIDGE_ROOT points it elsewhere.
+SIBLINGS="${BRIDGE_ROOT:-$PROJECT_DIR/..}"
+[ -d "$SIBLINGS/cron" ] || SIBLINGS="/workspace"
+
 ENGINE="${BRIDGE_ENGINE:-durable}"
 case "$ENGINE" in
   durable) ENTRYPOINT="dist/durable/main.js" ;;
@@ -149,7 +160,7 @@ trap cleanup_supervisor EXIT
 # Restore pi's global config (~/.pi/agent: provider creds, extensions, skills)
 # from the persistent snapshot if the container was recreated (ephemeral layer
 # is wiped on recreate, only survives plain restarts).
-SNAPSHOT_DIR="${PROJECT_DIR}/../pi-agent"
+SNAPSHOT_DIR="${SIBLINGS}/pi-agent"
 if [ -d "$SNAPSHOT_DIR" ] && [ ! -f "$HOME/.pi/agent/models.json" ]; then
   log "restoring pi config from $SNAPSHOT_DIR"
   mkdir -p "$HOME/.pi/agent"
@@ -159,10 +170,10 @@ fi
 # --- Startup services: cron (daily scheduled checks) ---
 # Delegate to the self-contained cron service (installs cron, restores gmcli
 # credentials + crontab from its persistent snapshots, starts the daemon).
-if [ -x "$PROJECT_DIR/../cron/start-cron.sh" ]; then
-  "$PROJECT_DIR/../cron/start-cron.sh"
+if [ -x "$SIBLINGS/cron/start-cron.sh" ]; then
+  "$SIBLINGS/cron/start-cron.sh"
 else
-  log "WARNING: $PROJECT_DIR/../cron/start-cron.sh not found - cron not started"
+  log "WARNING: $SIBLINGS/cron/start-cron.sh not found - cron not started"
 fi
 
 # --- Startup services: llama.cpp router (local models on :8090) ---
@@ -171,7 +182,7 @@ fi
 # llama-local would then fail every request with "Connection error".
 # `ensure` is idempotent (health check first), so this is a no-op on a plain
 # bridge restart and never leaves two routers running.
-LFM_SERVER="$PROJECT_DIR/../cron/lfm-server.sh"
+LFM_SERVER="$SIBLINGS/cron/lfm-server.sh"
 if [ -x "$LFM_SERVER" ]; then
   if "$LFM_SERVER" ensure; then
     log "llama.cpp router up on :8090"

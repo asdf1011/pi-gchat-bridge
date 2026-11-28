@@ -13,6 +13,9 @@ pi-agent/
 evals/runs/
 sessions.pre-1.4.0/
 .env.durable
+# The copy `scripts/move-state-out.sh` keeps before it rewrites `.env.durable`. The same
+# environment by another name, so the same rule: never commit it.
+.env.durable.before-move
 
 # Pi Durable store and its runtime companions. The database is the live bridge
 # state: never commit it, and never commit SQLite's WAL/SHM or the pid lock.

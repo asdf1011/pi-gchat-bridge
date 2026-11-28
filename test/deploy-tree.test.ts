@@ -1,0 +1,129 @@
+/**
+ * `scripts/deploy-tree.sh`: the contract is "a deploy directory is a revision, and it is not
+ * the source tree".
+ *
+ * The two things worth pinning are the ones that were wrong in the old arrangement: that the
+ * extracted tree carries no `.git`, no `dist/` and no runtime state of its own, and that a
+ * revision that does not resolve fails *before* anything is moved into place. Both are assertions
+ * about a real `git archive`, run against this repository, rather than a copy of the script's
+ * statements — the failure they prevent (a deploy directory that is quietly the old tree, or a
+ * deploy that half-replaced a running one) has no symptom.
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const SCRIPT = path.resolve(import.meta.dirname, "../scripts/deploy-tree.sh");
+const REPO = path.resolve(import.meta.dirname, "..");
+
+function run(args: string[]): Promise<{ code: number; out: string }> {
+  return new Promise((resolve) => {
+    execFile("bash", [SCRIPT, ...args], { cwd: REPO }, (error, stdout, stderr) => {
+      resolve({ code: error === null ? 0 : ((error.code as number | undefined) ?? 1), out: `${stdout}${stderr}` });
+    });
+  });
+}
+
+function tempDir(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "deploy-tree-test-"));
+}
+
+/** Whether this checkout has git history to deploy from. */
+function hasGit(): boolean {
+  try {
+    fs.accessSync(path.join(REPO, ".git"));
+    return true;
+  } catch {
+    // jj's colocated checkouts may carry the store elsewhere; ask git rather than guess.
+    try {
+      execFile("git", ["-C", REPO, "rev-parse", "HEAD"], () => undefined);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+test("--help documents the deploy directory and the state it keeps out of it", async () => {
+  const { code, out } = await run(["--help"]);
+  assert.equal(code, 0);
+  assert.match(out, /\/workspace\/deploy\/pi-gchat-bridge/);
+  assert.match(out, /--from-worktree/);
+  // The script body must not leak into its own help.
+  assert.doesNotMatch(out, /^set -u$/m);
+});
+
+test("an unknown option is refused rather than ignored, and needs an argument", async () => {
+  assert.equal((await run(["--nope"])).code, 2);
+  assert.equal((await run(["--dir"])).code, 2);
+  assert.equal((await run(["--source"])).code, 2);
+});
+
+test("a revision that does not resolve fails without creating the deploy directory", async () => {
+  const dir = tempDir();
+  const target = path.join(dir, "deploy", "pi-gchat-bridge");
+  try {
+    const { code, out } = await run(["--dir", target, "--no-build", "no-such-revision-xyz"]);
+    assert.equal(code, 1, "a bad revision is a failure, not a deploy of whatever is around");
+    assert.match(out, /cannot resolve revision/);
+    assert.equal(fs.existsSync(target), false, "and nothing was moved into place");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--check reports and changes nothing", async () => {
+  const dir = tempDir();
+  const target = path.join(dir, "deploy", "pi-gchat-bridge");
+  try {
+    const { code, out } = await run(["--dir", target, "--check"]);
+    // With no git history this branch cannot resolve a revision; that is still a refusal and
+    // still leaves nothing behind, which is the property being tested.
+    if (code === 0) assert.match(out, /would extract/);
+    assert.equal(fs.existsSync(target), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the extracted tree is the revision: no .git, no dist, no runtime state", async (t) => {
+  if (!hasGit()) {
+    t.skip("no git history in this checkout");
+    return;
+  }
+  const dir = tempDir();
+  const target = path.join(dir, "deploy", "pi-gchat-bridge");
+  try {
+    // `--no-build` keeps this to the extract-and-link step; installing dependencies is minutes
+    // and is not what this is asserting.
+    const { code, out } = await run(["--dir", target, "--no-build", "HEAD"]);
+    assert.equal(code, 0, out);
+
+    assert.equal(fs.existsSync(path.join(target, ".git")), false, "a deploy is not a clone");
+    assert.equal(fs.existsSync(path.join(target, "dist")), false, "dist is built, not deployed");
+    // `node_modules` is expected: `--no-build` skips the compiler but still installs, so the
+    // tree is runnable. What must not be there is a *copy* of the source tree's 233M, which is
+    // what an `rsync`-style deploy would carry across. Runtime data is deliberately linked —
+    // see the script's STATE section — so what is asserted is that it is a link and not a copy,
+    // because a copy would fork the 168M database while the bridge kept writing to the other one.
+    const dataEntry = path.join(target, "data");
+    if (fs.existsSync(dataEntry)) {
+      assert.ok(fs.lstatSync(dataEntry).isSymbolicLink(), "data is linked to the real one, never copied");
+    }
+
+    // The sources that matter are present — a tree that extracted nothing would pass the
+    // assertions above.
+    assert.ok(fs.existsSync(path.join(target, "package.json")));
+    assert.ok(fs.existsSync(path.join(target, "src", "web", "page.html")));
+    assert.ok(fs.existsSync(path.join(target, ".restart-when-idle.sh")), "deploy.sh is unusable without it");
+
+    // What is running has to be answerable from the tree itself.
+    const rev = fs.readFileSync(path.join(target, ".deployed-rev"), "utf8");
+    assert.match(rev, /^[0-9a-f]{40}$/m, "it records the commit it was made from");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

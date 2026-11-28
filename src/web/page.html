@@ -1559,19 +1559,30 @@ function escapeText(text) {
  *
  * `short` drops the clock from the date forms, for the index: a phone row has
  * room for "Nov 2" or a title, not both. The time is still in the row's title.
+ *
+ * The formatters are built once above rather than per call. `toLocaleTimeString` and
+ * `toLocaleDateString` construct an `Intl.DateTimeFormat` on every call, and building one is far
+ * more expensive than using it; `formatWhen` runs once per row per repaint, and `paint()` rebuilds
+ * the whole transcript, so on a 50-message thread the throwaway formatters alone cost ~54ms a
+ * repaint. Keeping them is safe: a formatter does not depend on the date it formats, and a reload
+ * rebuilds them if the reader's locale has changed.
  */
+const TIME_FORMAT = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+const SHORT_DATE_FORMAT = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' });
+const LONG_DATE_FORMAT = new Intl.DateTimeFormat([], { year: 'numeric', month: 'short', day: 'numeric' });
+
 function formatWhen(ms, short) {
   const at = new Date(ms);
   if (Number.isNaN(at.getTime())) return '';
   const now = new Date();
-  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const time = TIME_FORMAT.format(at);
   const sameDay = at.toDateString() === now.toDateString();
   if (sameDay) return time;
   const yesterday = new Date(now);
   yesterday.setDate(now.getDate() - 1);
   if (at.toDateString() === yesterday.toDateString()) return 'yesterday ' + time;
   const sameYear = at.getFullYear() === now.getFullYear();
-  const date = at.toLocaleDateString([], sameYear ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' });
+  const date = (sameYear ? SHORT_DATE_FORMAT : LONG_DATE_FORMAT).format(at);
   return short ? date : date + ' ' + time;
 }
 
@@ -2211,6 +2222,36 @@ function followEnd() {
  */
 let historyReady = Promise.resolve();
 
+/**
+ * The conversation `loadHistory` last painted.
+ *
+ * The point of recording it: `open()` starts a history read and then opens a stream, and the
+ * stream's own `open` event calls `catchUp()`, which reads history again. On a *first* open both
+ * reads are `before=0` pages fetched milliseconds apart with nothing in between to catch up on —
+ * 83KB and a full repaint apiece, for the same 50 rows. This is how the second one recognises
+ * itself as redundant.
+ *
+ * Keyed on the conversation rather than on `streamGeneration` deliberately. The generation is
+ * bumped by `connectStream`, which `open()` calls without awaiting `loadHistory`, so which of the
+ * two runs first is an ordering accident — and one that would change if either gained an `await`.
+ * "I have just painted this conversation" is the fact that actually matters.
+ *
+ * A reconnect still catches up unconditionally: there the stream really has been away, and that is
+ * the case `catchUp` exists for. That is decided by the stream `connectStream` started, not by a
+ * clock — see `pendingFirstOpen` below.
+ */
+let historySatisfiedConversation;
+
+/**
+ * The conversation whose stream `open()` is about to start as part of opening a page.
+ *
+ * Set immediately before `connectStream`, and consumed by it. It exists so that "this stream is the
+ * one the page opened with" is a fact the code states, rather than something inferred from timing or
+ * from which source instance a caller happens to hold — both of which are guesses that break in a
+ * test harness and on a fast reconnect alike.
+ */
+let pendingFirstOpen;
+
 async function loadHistory() {
   if (!current) return;
   beforeAnchor = 0;
@@ -2231,6 +2272,7 @@ async function loadHistory() {
     transcript = Array.isArray(page?.messages) ? page.messages : [];
     beforeAnchor = page?.before ?? 0;
     historyComplete = page?.atStart === true || transcript.length === 0;
+    historySatisfiedConversation = id;
   } catch {
     // A failed read leaves the transcript as it was. Emptying it here is how a dropped request turned
     // a readable conversation into a blank pane, and the repaint below then cleared the live block
@@ -2264,6 +2306,7 @@ function open(id) {
   restoreDraft(id);
   historyReady = loadHistory();
   void historyReady;
+  pendingFirstOpen = id;
   connectStream(id);
 }
 
@@ -2305,6 +2348,21 @@ function connectStream(id) {
   }
 
   const generation = ++streamGeneration;
+  // Whether the catch-up still to come may skip its history read.
+  //
+  // True only for the stream `open()` starts alongside this conversation's history read: there the
+  // two run next to each other and the read the pane already made is the one to keep. Any other
+  // stream — a reconnect after the phone slept, a liveness restart, a replacement from the
+  // visibility handler — must re-read, because that stream was genuinely away and the transcript
+  // may have moved on without it.
+  //
+  // Set by `open()`, never inferred from a clock: a stream that drops a second after opening
+  // reconnects just as quickly as the first open did, so elapsed time cannot tell them apart.
+  const skippable = pendingFirstOpen === id;
+  pendingFirstOpen = undefined;
+  // Spent by the first `open` event this stream emits, so only that one may skip. A stream that
+  // opens twice (a flaky connection) catches up on the second.
+  let launchOpenSpent = false;
 
   source = new EventSource(rel('api/c/' + id + '/events'));
   // Any frame proves the stream is alive. The server writes a `: keepalive` comment
@@ -2361,7 +2419,29 @@ function connectStream(id) {
     // while the page was away is simply missing until somebody reloads. Frames are not the
     // transcript, and the transcript is what has to be caught up; this is the one place that knows a
     // stream actually came back.
-    void catchUp(id, generation);
+    //
+    // Except on a first open, where there is nothing to come back to: `open()` starts this very
+    // stream a moment after starting its own history read, and an EventSource connects fast enough
+    // that `open` and that read are in flight together. If this conversation's transcript has just
+    // been painted then what is on screen is current, and fetching it again would repaint 50
+    // identical rows — one of the three full repaints a load performs. `/events/state` is still
+    // asked for: it is 34 bytes, and it is what draws a turn that began in the few milliseconds
+    // between the history read and this stream opening.
+    //
+    // `await historyReady` first because either can land first: the read is a fetch and the stream
+    // is an EventSource, and which connects sooner is not something to depend on. Waiting for the
+    // read that `open()` already started is not a delay — it is the read the pane would otherwise
+    // start a second time.
+    const isLaunchOpen = skippable && !launchOpenSpent;
+    launchOpenSpent = true;
+    void (async () => {
+      await historyReady;
+      if (id !== current || generation !== streamGeneration) return;
+      // Only the first open of a freshly-read conversation may skip. A reconnect never does:
+      // the stream was away, and the transcript may have moved on without it.
+      const alreadyCurrent = isLaunchOpen && historySatisfiedConversation === id;
+      await catchUp(id, generation, { skipHistory: alreadyCurrent });
+    })();
     void probeEnvironment();
   });
 
@@ -2445,9 +2525,14 @@ function connectStream(id) {
  *
  * Order matters: history first, then the live snapshot applied on top. The reverse loses the turn,
  * because `loadHistory` clears the live block when it paints the answer it now holds.
+ *
+ * `skipHistory` is for the first open, where the caller has just established that the transcript on
+ * screen came from *this* generation's own read and there is nothing to catch up on. The live
+ * snapshot is still fetched: a turn can begin in the milliseconds between that read and the stream
+ * connecting, and that is the one thing a freshly-read history cannot know about.
  */
-async function catchUp(id, generation) {
-  await loadHistory();
+async function catchUp(id, generation, options = {}) {
+  if (options.skipHistory !== true) await loadHistory();
   // The conversation changed, or the stream was replaced, while this was in flight: the answer
   // describes a connection nobody is looking at.
   if (id !== current || generation !== streamGeneration) return;
