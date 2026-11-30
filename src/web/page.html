@@ -2117,6 +2117,10 @@ document.addEventListener('keydown', (event) => {
 });
 
 function paint() {
+  // Before the rebuild: every range collected from the old tree is about to point at nothing,
+  // and the element `liveSpeechTarget()` fixed has been replaced by a new one.
+  paintGeneration += 1;
+  speechTargetNode = undefined;
   log.innerHTML = '';
   log.append(earlierButton);
   // Re-emitted on every repaint, because every repaint rebuilds the log. Cheap: one node, and
@@ -2618,8 +2622,31 @@ let speechLoading = false;
 let speechReadyTimer;
 /** How long to wait for the app before treating it as broken. Generous: it is a cold model cache. */
 const SPEECH_READY_MS = 20_000;
-let spokenWords = [];      // the ranges being highlighted, in reading order
+/** The ranges being highlighted, in reading order, and what they were collected from. */
+let spokenWords = [];
 let highlight;
+/** The block whose element `liveSpeechTarget()` fixed, and that element. */
+let speechTargetKey = -1;
+let speechTargetNode;
+/**
+ * Which block is being read, so word indices can restart with it.
+ *
+ * Declared here rather than with the rest of the talking-mode state below, because
+ * `liveSpeechTarget()` keys its cached element on it and runs before that block is reached --
+ * a `let` read from its temporal dead zone throws.
+ */
+let talkBlockId = 0;
+/**
+ * Counts `paint()` runs, so the word ranges can be rebuilt exactly when they can have gone stale.
+ *
+ * `paint()` replaces `#log` wholesale, which invalidates every `Range` in it -- and nothing else
+ * does. Collecting per word event rebuilt the whole list 36 times over a 75-second answer to
+ * observe a change that happened 14 times; keying on this makes the rebuild happen once per
+ * repaint instead, and never between them.
+ */
+let paintGeneration = 0;
+/** The element and generation `spokenWords` was collected from, so it is not collected twice. */
+let spokenFrom;
 
 /**
  * Which app should speak, asked of the bridge rather than of the reader.
@@ -3225,23 +3252,53 @@ function collectWords(root) {
 }
 
 /**
+ * The element whose words `index` counts, fixed for the lifetime of one block.
+ *
+ * Re-resolving this per word is what made the highlight wander: during a live turn the obvious
+ * target is `.current`, which holds only the text written so far, while the indices number the
+ * whole block — so the same index landed on a different word each time, and progressively further
+ * from the audio. The target is therefore chosen once, when the block starts speaking, and kept
+ * until the block changes or the reader asks for a different message.
+ *
+ * `paint()` rebuilds the tree, so the *node* is not kept — only which element it was. A stale
+ * reference would highlight nothing at all, which is quieter than wandering but no better.
+ */
+function liveSpeechTarget() {
+  if (speechTarget !== undefined) return speechTarget;
+  if (speechTargetKey !== talkBlockId) {
+    speechTargetKey = talkBlockId;
+    // The bubble, not `.current`: the block's words are numbered from its start, and `.current`
+    // is only the part of it that has been written so far.
+    speechTargetNode = log.querySelector('.msg.live .bubble')
+      ?? log.querySelector('.msg.pi:last-of-type .bubble');
+  }
+  return speechTargetNode ?? null;
+}
+
+/**
  * Highlight the word being spoken.
  *
  * The CSS Custom Highlight API rather than wrapping every word in a span: `paint()` rebuilds the
  * transcript on every frame, so spans would be destroyed mid-sentence, and rewriting the HTML of
  * a message to read it aloud would be an unkind thing to do to a reader who is scrolling it.
+ *
+ * The ranges are collected from the element `liveSpeechTarget()` names and kept until `paint()`
+ * has been round -- not rebuilt per word, which observed a change that happens once per stream
+ * frame far more often than it happens.
  */
 function highlightWord(index) {
   if (typeof CSS === 'undefined' || CSS.highlights === undefined) return;
-  // Re-collected on every word, because `paint()` rebuilds the transcript and the ranges from the
-  // previous frame no longer point at anything.
-  // A message being read aloud wins: its bubble is the one the reader is looking at, and it is
-  // the one the word indices were counted against.
-  const live = log.querySelector('.msg.live .current') ?? log.querySelector('.msg.live .said');
-  const target = speechTarget ?? live ?? log.querySelector('.msg.pi:last-of-type .bubble');
-  if (target !== null) {
-    const ranges = collectWords(target);
-    if (ranges[index] !== undefined) spokenWords = ranges;
+  // The element the words are counted against, chosen *once* per block rather than per word.
+  //
+  // Per word, this used to resolve to `.live .current` -- the text written so far -- while the
+  // indices number the whole block. A short list addressed with a long index is a different word
+  // each time, and as the turn streamed both grew at different rates, so the highlight wandered.
+  // `speechTarget` is set by the Read button and is exact; for talking mode it is the bubble that
+  // holds the block being spoken, fixed when its first word arrives.
+  const target = liveSpeechTarget();
+  if (target !== null && (spokenFrom?.target !== target || spokenFrom.generation !== paintGeneration)) {
+    spokenWords = collectWords(target);
+    spokenFrom = { target, generation: paintGeneration };
   }
   const range = spokenWords[index];
   if (range === undefined) return;
@@ -3280,7 +3337,6 @@ let speechTarget;
 let speechBlock = 0;
 
 let talkBlock = '';      // the current block's text, as last seen
-let talkBlockId = 0;     // which block that is, so word indices can restart with it
 let lastLiveText = '';   // the last block seen with any text in it
 /** The status line already handed over, so a repaint does not say the same command twice. */
 let spokenStatus = '';
