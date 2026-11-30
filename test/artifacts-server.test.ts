@@ -227,6 +227,10 @@ test("an image's bytes are served from ?raw, with an image type", async () => {
 
     const bytes = Buffer.from(await response.arrayBuffer());
     assert.deepEqual(bytes, PNG_BYTES, "the bytes are unchanged");
+    // The bytes are a subresource, not a document: `CORP` is what lets the page's `<img>` load
+    // them, and an embedder policy on them would be a claim about a document that does not exist.
+    assert.equal(response.headers.get("cross-origin-resource-policy"), "cross-origin");
+    assert.equal(response.headers.get("cross-origin-embedder-policy"), null);
   } finally {
     await harness.close();
     fs.rmSync(root, { recursive: true, force: true });
@@ -246,6 +250,13 @@ test("the plain image URL is a document that centres the picture", async () => {
     const response = await fetch(`${harness.base}/c/1/shot.png`);
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type") ?? "", /^text\/html/);
+
+    // A framed document. The page it is framed in is `COEP: require-corp`, and this one is
+    // sandboxed, so it has an opaque origin and cannot inherit that policy — without stating its
+    // own, Chrome refuses to embed it: "the response needs to enable the cross-origin embedder
+    // policy". Every other framing surface already said so; this one did not.
+    assert.equal(response.headers.get("cross-origin-embedder-policy"), "require-corp");
+    assert.equal(response.headers.get("cross-origin-resource-policy"), "cross-origin");
 
     const html = await response.text();
     // The picture, fetched from this same origin — never a remote host, never the

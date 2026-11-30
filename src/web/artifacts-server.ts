@@ -240,6 +240,25 @@ function mediaRange(
   return { start, end };
 }
 
+/**
+ * Whether this response is a document a browser will frame.
+ *
+ * Documents here are served under `sandbox`, which gives them an opaque origin — and Chrome
+ * refuses to *embed* one in a cross-origin-isolated page (`COEP: require-corp`) unless the
+ * response carries an embedder policy of its own, because an opaque origin cannot inherit the
+ * parent's. Measured: `Not set Cross-Origin-Embedder-Policy` on `/c/110423/…/shot.png`, and
+ * "to embed this frame in your document, the response needs to enable the cross-origin embedder
+ * policy". Every other framing surface in the deployment already sends it; the documents here
+ * were the one that did not.
+ *
+ * Read from the CSP rather than passed at each call site, because the split is exactly "is this
+ * a document": an image's `?raw` bytes are `default-src 'none'` and must not carry it (the `<img>`
+ * inside the wrapper is the subresource, which is `CORP`'s question, not `COEP`'s).
+ */
+function documentResponse(csp: string, contentType: string): boolean {
+  return csp.startsWith("sandbox") && contentType.startsWith("text/html");
+}
+
 function send(
   res: http.ServerResponse,
   status: number,
@@ -248,7 +267,13 @@ function send(
   body: string | Buffer,
   extra: Record<string, string> = {},
 ): void {
-  res.writeHead(status, { ...BASE_HEADERS, "Content-Type": contentType, "Content-Security-Policy": csp, ...extra });
+  res.writeHead(status, {
+    ...BASE_HEADERS,
+    ...(documentResponse(csp, contentType) ? { "Cross-Origin-Embedder-Policy": "require-corp" } : {}),
+    "Content-Type": contentType,
+    "Content-Security-Policy": csp,
+    ...extra,
+  });
   res.end(body);
 }
 

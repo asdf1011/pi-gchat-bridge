@@ -864,6 +864,9 @@ export async function handleWebRequest(
       "Content-Security-Policy": "frame-ancestors 'self'",
       "Cross-Origin-Resource-Policy": "same-origin",
       "Cross-Origin-Opener-Policy": "same-origin",
+      // The app's own documents, for the same reason the markdown report below carries it: an
+      // app is framed by this page, which is `COEP: require-corp`, and a document without an
+      // embedder policy is a document Chrome refuses to embed.
       "Cross-Origin-Embedder-Policy": "require-corp",
     });
     res.end(req.method === "HEAD" ? undefined : body);
