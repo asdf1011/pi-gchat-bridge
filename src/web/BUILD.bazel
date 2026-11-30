@@ -101,7 +101,20 @@ filegroup(
 # exporting for other packages to name them. `client-scripts.ts` is a *module* -- it names the
 # files in `client/` and is imported by the server -- so its own target is what a test that
 # serves them needs.
-exports_files(["page.html", "icon.svg", "artifacts.js"])
+# Files `sink.ts` reads *at module load*, by name: the page, the service worker, and the icons
+# its manifest and head reference. A test that imports `sink` cannot start without them, and the
+# failure is the module throwing before any assertion runs. `artifacts.js` is here for the same
+# reason. Anything added to those `readAsset`/`readBinary` calls belongs in this list too.
+exports_files([
+    "page.html",
+    "sw.js",
+    "icon.svg",
+    "artifacts.js",
+    "icon-192.png",
+    "icon-512.png",
+    "icon-maskable-192.png",
+    "icon-maskable-512.png",
+])
 
 # `client/*.js`: read by name at run time by `client-scripts.ts`, not imported. A filegroup of
 # the files themselves -- naming this `client-scripts` would collide with the module above.

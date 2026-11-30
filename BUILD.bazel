@@ -73,6 +73,13 @@ filegroup(
         "//src/web:page.html",
         "//src/web:icon.svg",
         "//src/web:artifacts.js",
+        # `sink.ts` reads these at load, by name: a test importing it needs them staged, and
+        # the module throws before any assertion runs if one is missing.
+        "//src/web:sw.js",
+        "//src/web:icon-192.png",
+        "//src/web:icon-512.png",
+        "//src/web:icon-maskable-192.png",
+        "//src/web:icon-maskable-512.png",
         # `client-scripts.ts` loads these by name from disk, the same way it loads the page.
         "//src/web:client_files",
     ] + glob(["scripts/**"]) + [".restart-when-idle.sh"],

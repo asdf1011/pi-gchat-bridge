@@ -43,7 +43,14 @@ def _test_impl(ctx):
     # reads the exit status. The script stages the sources and runs `tsx --test` inside.
     out = ctx.actions.declare_file(ctx.attr.name + ".sh")
     tree = ctx.attr.node_modules[DefaultInfo].files.to_list()[0].short_path
-    tsx = tree + "/node_modules/.bin/tsx"
+    # `tsx`'s real entry, not `node_modules/.bin/tsx`.
+    #
+    # The `.bin` entry is a symlink to `../tsx/dist/cli.mjs`, and a Bazel tree artifact holds
+    # regular files only -- the link is materialised as a copy. A copy of `cli.mjs` sitting in
+    # `.bin/` still imports `./package-<hash>.mjs`, which resolves beside `.bin/` and is not
+    # there, so every test failed with ERR_MODULE_NOT_FOUND before reaching an assertion.
+    # `$WORK/node_modules` is a symlink to the tree, so this is addressed relative to `$WORK`.
+    tsx = "node_modules/tsx/dist/cli.mjs"
 
     # Sources are staged at their workspace paths, because a test reaches `src/` through a
     # relative import (`../src/x.js`) resolved against its own location. A module target's
@@ -86,7 +93,7 @@ def _test_impl(ctx):
         # process alive on a handle the page's own timers hold. Under `tsx --test` that hangs
         # forever after the last result; Bazel reads a process that outlives its output as a
         # failure. The flag is Node's own answer to it -- exit once the results are in.
-        "./node_modules/.bin/tsx --test --test-force-exit --test-reporter=spec 'test/%s'" % ctx.file.test.basename,
+        "node %s --test --test-force-exit --test-reporter=spec 'test/%s'" % (tsx, ctx.file.test.basename),
     ])
     ctx.actions.write(out, body, is_executable = True)
 
