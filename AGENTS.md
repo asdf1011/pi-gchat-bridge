@@ -38,7 +38,14 @@ test file). Run them with Bazel, not `npx` or `npm run`:
 bazel test //... --test_output=summary          # everything
 bazel test //:web-routes --test_output=errors   # one file, with its log on failure
 bazel build //:dist.tar                         # the compiled tree
+npx tsx --test test/deploy-tree.test.ts          # the one that cannot run under Bazel
 ```
+
+- **`test/deploy-tree.test.ts` has no Bazel target, on purpose.** It asserts against a real
+  `git archive HEAD` of this repository; the test rule stages sources into a temp tree with no
+  `.git`, so it fails at "cannot resolve revision 'HEAD'" before reaching an assertion. It also
+  only runs under `npm test` (which enumerates by `readdir`), so `bazel test //...` is 72 targets
+  and the on-disk suite is 73 files. Run it by hand when touching `scripts/deploy-tree.sh`.
 
 - **Bazel, whenever it is available.** The standing rule is that the tests run under Bazel; there
   is no case where `npx` is the better default. Measured on this machine:

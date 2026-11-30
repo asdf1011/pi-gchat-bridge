@@ -1056,3 +1056,22 @@ node_test(
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
+# NOT a Bazel target on purpose: deploy-tree.test.ts asserts against a real
+# `git archive HEAD` of this repository, and the rule stages sources into a temp
+# tree with no `.git`, so the test fails at "cannot resolve revision 'HEAD'"
+# before reaching an assertion (tried 2026-11-30, 13.1s to fail). Making it pass
+# would mean either teaching the rule to ship VCS metadata it cannot track, or
+# rewriting the test against a synthetic repo -- which weakens the claim it was
+# written to make. It stays in `npm test` (changed-tests.mjs enumerates by
+# readdir) and runs by hand with:
+#     npx tsx --test test/deploy-tree.test.ts
+
+node_test(
+    name = "move-state-out",
+    test = "test/move-state-out.test.ts",
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)
