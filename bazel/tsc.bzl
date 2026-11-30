@@ -54,7 +54,13 @@ SOURCES
           ln -s "$NM" "$WORK/node_modules"
 
           cd "$WORK"
-          ./node_modules/.bin/tsc --project tsconfig.json > tsc.log 2>&1 || {
+          # The package's real entry, not `./node_modules/.bin/tsc`. A tree artifact holds
+          # regular files, so `.bin/tsc` can arrive as a 45-byte copy of the shim, whose
+          # `require('../lib/tsc.js')` then resolves to node_modules/lib/tsc.js and dies with
+          # "Cannot find module '../lib/tsc.js'". `typescript/lib/tsc.js` is a real file at a
+          # path that means the same thing however the tree was materialised. Same fix, same
+          # reason, as `node_modules/tsx/dist/cli.mjs` in test.bzl.
+          node node_modules/typescript/lib/tsc.js --project tsconfig.json > tsc.log 2>&1 || {
             cat tsc.log >&2
             exit 1
           }
