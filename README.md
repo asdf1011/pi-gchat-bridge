@@ -55,8 +55,13 @@ cp .env.example .env
 npm start            # runs the durable engine (tsx src/durable/main.ts)
 ```
 
-For production, point your container at `./start-bridge.sh`, which supervises
-the process, restarts it on crash, and starts cron and the local-model router.
+For production the container's command should be a small launcher **outside the
+deploy tree** that execs `./start-bridge.sh` from wherever the last deploy put it —
+not this file directly. `start-bridge.sh` supervises the process, restarts it on
+crash, and starts cron and the local-model router; the launcher is what stops a
+deploy from deleting the thing that restarts it (a deploy swaps the tree
+wholesale, cwd included). The one in use lives with the rest of the environment-
+specific deployment config, outside this repo.
 
 Set `BRIDGE_CHAT_PORT` too (`.env.example` has it at 8084): the Chat adapter runs in its
 own process and the host will not start without somewhere to point it.

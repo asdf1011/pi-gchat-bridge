@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 #
-# pi-gchat-bridge startup script. THIS IS THE CONTAINER ENTRYPOINT.
+# pi-gchat-bridge startup script. THE SUPERVISOR -- not the container's command.
+#
+# Who runs it: the container command is a small launcher outside the deploy tree
+# (/workspace/docker/entrypoint.sh in this deployment) that execs this file by
+# absolute path. The indirection is deliberate: a deploy replaces this whole tree,
+# so a container pointed straight at this file loses its own entrypoint mid-deploy
+# and cannot then restart the bridge it just killed. See the comment in the restart
+# loop, and README.md's production note.
 #
 # Runs the bridge on the Pi Durable engine (dist/durable/main.js).
 #
@@ -11,8 +18,8 @@
 # that reverts this file to the old script will silently take the bridge back to
 # the legacy engine on the next container restart.
 #
-# Keep the container startup path: start-bridge.sh.
-# Do not "fix" the engine choice by editing what the container runs.
+# Keep the container startup path: this file, reached through a launcher that lives
+# outside the tree. Do not "fix" the engine choice by editing what the container runs.
 #
 # - Runs the bridge from anywhere (resolves its own project dir).
 # - Restarts the bridge automatically if it exits (crash, OOM, etc.).
@@ -356,8 +363,22 @@ while true; do
   # Re-read `.env.durable` every time the bridge is re-executed, so a bridge
   # restart applies an environment change without restarting the container.
   load_durable_env
+  # Re-anchor the cwd and the entrypoint before every spawn.
+  #
+  # This process's cwd lives *inside* the directory `deploy-tree.sh` swaps: the container
+  # entrypoint is `/workspace/pi-chat-bridge/start-bridge.sh`, a symlink into the deploy
+  # tree, so `cd "$PROJECT_DIR"` above put us in the tree that gets moved aside and
+  # `rm -rf`'d. A running process keeps the deleted inode as its cwd, and node resolves a
+  # *relative* entrypoint through `process.cwd()`, which fails at bootstrap with
+  # `ENOENT ... uv_cwd` before one line of the bridge runs. Every retry fails identically,
+  # so a deploy that restarts the bridge takes the service down until the container is
+  # restarted by hand -- which is what happened on 2026-11-30 04:57, after the directory
+  # was swapped at 04:55. The path exists again the moment the new tree lands, so a `cd`
+  # and an absolute entrypoint make the loop survive the swap. (Verified: node starts fine
+  # with a deleted cwd as long as the script path is absolute.)
+  cd "$PROJECT_DIR" 2>/dev/null || log "WARNING: cannot cd to $PROJECT_DIR — spawning from a stale cwd"
   started=$(date +%s)
-  node "$ENTRYPOINT" >> "$LOG_FILE" 2>&1 &
+  node "$PROJECT_DIR/$ENTRYPOINT" >> "$LOG_FILE" 2>&1 &
   NODE_PID=$!
   wait "$NODE_PID"
   code=$?
