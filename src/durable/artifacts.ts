@@ -81,6 +81,7 @@ export function artifactRoots(
   cwd: string,
   agentDir: string,
   extra: readonly string[] = [],
+  excluding: readonly string[] = [],
 ): string[] {
   const configured = (process.env.BRIDGE_ARTIFACT_ROOTS ?? "")
     .split(":")
@@ -92,8 +93,19 @@ export function artifactRoots(
   const roots = [...(configured.length > 0 ? configured : [cwd, agentDir]), ...extra];
   const seen = new Set<string>();
   const out: string[] = [];
+  // `excluding` is for churn that is not the conversation's: the bridge's own state and the
+  // deploy tree. Subtracting a directory rather than dropping the root it sits in, because the
+  // root is where the conversation writes — `/workspace` holds both the deploy tree and every
+  // file a turn might produce, so the fix is to subtract, not to give up on the root.
+  const excluded = excluding
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "")
+    .map((entry) => canonicalPath(path.resolve(entry)));
+  const under = (root: string): boolean =>
+    excluded.some((skip) => root === skip || root.startsWith(skip + path.sep));
   for (const root of roots) {
     const canonical = canonicalPath(path.resolve(root));
+    if (under(canonical)) continue;
     if (seen.has(canonical)) continue;
     seen.add(canonical);
     out.push(canonical);

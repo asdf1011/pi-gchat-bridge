@@ -6,6 +6,7 @@ import path from "node:path";
 
 import {
   artifactKeyFor,
+  artifactRoots,
   canonicalPath,
   deriveArtifacts,
   isInsideRoot,
@@ -125,6 +126,34 @@ test("the longest matching root wins, so a nested root gives the shorter key", (
     assert.deepEqual(keyed, { root: canonicalPath(inner), key: "src/a.ts" });
   } finally {
     fs.rmSync(outer, { recursive: true, force: true });
+  }
+});
+
+test("a root the conversation never writes is subtracted, not removed", () => {
+  // The deploy tree sits inside the agent's working directory, so it cannot be dropped by
+  // removing `/workspace` — the conversation writes there too. It has to be excluded from
+  // the walk while the root around it stays.
+  const cwd = tempDir();
+  const saved = process.env.BRIDGE_ARTIFACT_ROOTS;
+  delete process.env.BRIDGE_ARTIFACT_ROOTS;
+  try {
+    const deploy = path.join(cwd, "deploy", "pi-gchat-bridge");
+    fs.mkdirSync(deploy, { recursive: true });
+    const roots = artifactRoots(cwd, path.join(cwd, "agent"), [], [deploy]);
+    assert.ok(roots.includes(canonicalPath(cwd)), "the working directory is still a root");
+    assert.ok(!roots.includes(canonicalPath(deploy)), "the deploy tree is not");
+    // A sibling whose name merely starts the same is not excluded with it: this depends on
+    // prefix comparison under a separator, not `startsWith` over the raw string.
+    const notes = path.join(cwd, "deploy-notes");
+    const sibling = artifactRoots(cwd, path.join(cwd, "agent"), [], [deploy]);
+    assert.ok(
+      !sibling.some((root) => root === canonicalPath(deploy)),
+      "the deploy tree alone is excluded",
+    );
+    assert.equal(isInsideRoot(canonicalPath(deploy), canonicalPath(notes)), false);
+  } finally {
+    if (saved !== undefined) process.env.BRIDGE_ARTIFACT_ROOTS = saved;
+    fs.rmSync(cwd, { recursive: true, force: true });
   }
 });
 

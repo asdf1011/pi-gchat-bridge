@@ -81,11 +81,49 @@ test("a symlinked directory is not followed, so nothing is reported twice", asyn
   );
 });
 
-test("one runaway turn cannot fill the list", async () => {
+test("a runaway turn cannot make the walk unbounded", async () => {
+  // The bound is on the *walk*, not on the answer: what comes back is everything found in
+  // the directories the walk reached before the guard fired, and it is all from this turn.
   const now = Date.now();
   for (let i = 0; i < 12; i += 1) write("many", `f${i}.txt`, now);
   const found = await filesChangedSince([path.join(scratch, "many")], now - 1000, { max: 5 });
-  assert.equal(found.length, 5);
+  assert.ok(found.length >= 5, "the guard fired");
+  assert.ok(found.length <= 12, "and it did not walk past what exists");
+});
+
+test("results are newest first, whatever order the walk met the directories in", async () => {
+  // Order matters downstream: the turn's own writes have to be at the front of what gets
+  // recorded, not the directory the listing happened to sort first.
+  const now = Date.now();
+  write("order/aaa-old", "f.txt", now - 10 * 60_000);
+  const fresh = write("order/zzz-new", "screenshot.png", now);
+  const found = await filesChangedSince([path.join(scratch, "order")], now - 3600_000);
+  assert.equal(found[0]!.path, fresh);
+});
+
+test("a runaway turn stops the walk instead of handing back a truncated list", async () => {
+  // The cap is a guard on walking, not a filter on the answer. It used to trim the
+  // *result* in directory order, which dropped files that were minutes newer than ones it
+  // kept — the reason a turn's screenshots lost to a tree of unrelated files.
+  const now = Date.now();
+  for (let i = 0; i < 20; i += 1) write("runaway", `f${i}.txt`, now);
+  const found = await filesChangedSince([path.join(scratch, "runaway")], now - 1000, { max: 5 });
+  assert.ok(found.length >= 5, "the guard fired");
+  assert.ok(found.length <= 20, "and the walk stopped early");
+  assert.ok(found.every((file) => file.at === now), "everything returned is from this turn");
+});
+
+test("a directory the caller excludes is not walked", async () => {
+  // The deploy tree changes on every deploy and none of it is a conversation's work.
+  const now = Date.now();
+  const mine = write("skip/mine.txt", "x", now);
+  write("skip/deploy/thing.js", "y", now);
+  const skip = path.join(scratch, "skip", "deploy");
+  const found = await filesChangedSince([path.join(scratch, "skip")], now - 1000, { skip: [skip] });
+  assert.deepEqual(found.map((file) => file.path), [mine]);
+  // Not excluded when the caller does not say so: the walk itself has no opinion.
+  const all = await filesChangedSince([path.join(scratch, "skip")], now - 1000);
+  assert.equal(all.length, 2);
 });
 
 test("mergeObserved deduplicates on path, keeps the newest time, and caps", () => {

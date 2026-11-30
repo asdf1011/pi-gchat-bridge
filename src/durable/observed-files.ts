@@ -24,6 +24,8 @@ import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { logger } from "../logger.js";
+
 /**
  * One file seen changing, and when.
  *
@@ -65,6 +67,21 @@ const SKIP_NAMES = new Set([
   ".start-bridge.pid",
 ]);
 
+/**
+ * Whether a path is (or is inside) one of the directories the caller named as not its own.
+ *
+ * Compared on resolved prefixes rather than substrings: `/workspace/deploy/pi-gchat-bridge`
+ * skips that tree and everything under it, and not `/workspace/deploy-notes`.
+ */
+function isSkippedPath(full: string, skips: readonly string[]): boolean {
+  if (skips.length === 0) return false;
+  const resolved = path.resolve(full);
+  return skips.some((skip) => {
+    const base = path.resolve(skip);
+    return resolved === base || resolved.startsWith(base + path.sep);
+  });
+}
+
 /** Directories the walk refuses to descend into, by base name. */
 function skipped(name: string): boolean {
   return SKIP_DIRS.has(name) || SKIP_NAMES.has(name);
@@ -83,13 +100,25 @@ const STAT_CONCURRENCY = 64;
  * Directories are listed in parallel and stats run in batches, because the naive
  * version — one `await` per file, depth first — took 1.6 s on this working
  * directory for what is a hundred milliseconds of actual work.
+ *
+ * `skip` names directories that are not a conversation's business even though they sit
+ * inside a root: the bridge's own state, and the deploy tree the bridge runs from. Every
+ * file under them is a change the conversation did not make, and recording them let a
+ * deploy push a turn's real writes out of a capped list. Measured before the skip: a
+ * single deploy contributed 169 of one conversation's 200 artifacts.
  */
 export async function filesChangedSince(
   roots: readonly string[],
   since: number,
-  options: { max?: number } = {},
+  options: { max?: number; skip?: readonly string[] } = {},
 ): Promise<ObservedFile[]> {
+  // A cap on the *input*, not on the answer: past this many files touched in one turn, the
+  // turn is a checkout or a build and the list is noise either way. It is a guard against
+  // walking a runaway tree, so it stops the walk rather than trimming the result — the
+  // trimming that existed before cut the *newest* files, because the walk reaches
+  // directories in listing order.
   const max = options.max ?? OBSERVED_MAX_PER_SCAN;
+  const skips = options.skip ?? [];
   const found: ObservedFile[] = [];
   let frontier = roots.map((root) => path.resolve(root));
 
@@ -111,33 +140,54 @@ export async function filesChangedSince(
       for (const entry of entries) {
         if (skipped(entry.name)) continue;
         const full = path.join(dir, entry.name);
+        if (isSkippedPath(full, skips)) continue;
         if (entry.isDirectory()) next.push(full);
         else if (entry.isFile()) candidates.push(full);
       }
     });
 
-    for (let at = 0; at < candidates.length && found.length < max; at += STAT_CONCURRENCY) {
-      const batch = candidates.slice(at, at + STAT_CONCURRENCY);
-      const stats = await Promise.all(
-        batch.map(async (full) => {
-          try {
-            return { full, stat: await fs.stat(full) };
-          } catch {
-            return undefined; // deleted between listing and stat
-          }
-        }),
-      );
-      for (const result of stats) {
-        if (!result || result.stat.mtimeMs < since) continue;
-        found.push({ path: result.full, at: Math.round(result.stat.mtimeMs) });
-      }
+    // Stat every candidate, and only then decide whether the scan is done.
+    //
+    // Stopping at the cap inside this loop was a bug: candidates arrive in *directory*
+    // order, not by time, so the scan used to stop after the 400th file it happened to
+    // stat. Measured on this working directory: 400 files returned, none of them the
+    // turn's screenshots — which were in the same listing, behind the cutoff. The cap is
+    // applied once at the end, to the newest files, which is what it was always meant to
+    // be.
+    const stats = await Promise.all(
+      candidates.map(async (full) => {
+        try {
+          return { full, stat: await fs.stat(full) };
+        } catch {
+          return undefined; // deleted between listing and stat
+        }
+      }),
+    );
+    for (const result of stats) {
+      if (!result || result.stat.mtimeMs < since) continue;
+      found.push({ path: result.full, at: Math.round(result.stat.mtimeMs) });
+    }
+    if (found.length >= max) {
+      // Everything found so far was touched in this turn; the guard has fired. Say so once,
+      // because "the list is huge" is a fact about the deployment worth seeing in a log.
+      logger.warn(`[observed] ${found.length} files changed since the turn started; not walking further`);
+      break;
     }
     frontier = next;
   }
 
-  // The cap is per scan, not per directory, but a directory can overshoot it by a
-  // batch; trim after the fact so the caller always gets at most `max`.
-  return found.length > max ? found.slice(0, max) : found;
+  // Newest first, and nothing trimmed.
+  //
+  // The cut used to happen here, against `max`. That was the second half of the bug: the
+  // roots are scanned in parallel and this sort is the only place their results meet, so a
+  // "first 400" is a race between directories. Measured on this deployment, the churn is
+  // entirely in directories that are not a conversation's (the deploy tree, the source tree,
+  // its mirror), and those are skipped — so what remains can simply be sorted and handed
+  // over. `mergeObserved` caps per conversation, and `artifacts` caps what it offers to read,
+  // which is where a bound belongs: the walk has no idea which files the conversation cares
+  // about.
+  found.sort((a, b) => b.at - a.at);
+  return found;
 }
 
 /**

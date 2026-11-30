@@ -156,6 +156,8 @@ export interface BridgeHostOptions {
    * session host; this is the mid-turn commit that a comment needs.
    */
   artifactsDir?: string;
+  /** Directories under `cwd` a conversation never writes; keys under them are not artifacts. */
+  skipRoots?: readonly string[];
 }
 
 /** A created conversation plus the binding that records it. */
@@ -189,6 +191,11 @@ export class BridgeHost {
     readonly context: Context,
     /** Pid file proving this process is the only one on `dbPath`. */
     private readonly lock: BridgeLock,
+    /**
+     * Directories under `cwd` that churn without a conversation writing: the deploy tree,
+     * the database's directory, the artifact directories. Keys under them are not artifacts.
+     */
+    private readonly skipRoots: readonly string[] = [],
     /**
      * A conversation's artifact repository directory, when artifacts are tracked.
      *
@@ -353,7 +360,16 @@ export class BridgeHost {
         : (conversationId: number) =>
             path.join(options.artifactsDir!, "conversation", String(conversationId));
 
-    const host = new BridgeHost(harness, modelRuntime, options.dbPath, options.cwd, context, lock, artifactRepoFor);
+    const host = new BridgeHost(
+      harness,
+      modelRuntime,
+      options.dbPath,
+      options.cwd,
+      context,
+      lock,
+      options.skipRoots ?? [],
+      artifactRepoFor,
+    );
     // Hand the tools a way back in, now that there is something to hand them.
     self.host = host;
     // Before anything serves: `OriginsDoc` became conversation-scoped, and the stamps the
@@ -632,6 +648,21 @@ export class BridgeHost {
       // No agent dir in this deployment: one root is enough.
     }
     return [...new Set(roots)];
+  }
+
+  /**
+   * Whether a path is under a directory a conversation does not write.
+   *
+   * The same list the end-of-turn walk skips, for the same reason: a key that resolves
+   * under the deploy tree or the database's directory names a file the bridge owns, and
+   * naming one is how a deploy's churn became somebody's artifacts.
+   */
+  private isBridgeChurn(filePath: string): boolean {
+    const resolved = path.resolve(this.cwd, filePath);
+    return (this.skipRoots ?? []).some((skip) => {
+      const base = path.resolve(skip);
+      return resolved === base || resolved.startsWith(base + path.sep);
+    });
   }
 
   /**

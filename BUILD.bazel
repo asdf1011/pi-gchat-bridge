@@ -523,6 +523,7 @@ node_test(
     name = "observed-files",
     test = "test/observed-files.test.ts",
     deps = [
+        "//src:logger",
         "//src/durable:artifacts",
         "//src/durable:observed-files",
     ],

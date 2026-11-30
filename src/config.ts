@@ -2,6 +2,8 @@ import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
 
+import { isInsideRoot } from "./durable/artifacts.js";
+
 export interface Config {
   /** Path to the service account JSON key (the Chat app's bot identity). */
   serviceAccountPath: string;
@@ -32,6 +34,20 @@ export interface Config {
    * leaves the mtime walk as the only witness.
    */
   artifactsDir: string;
+  /**
+   * Directories inside the agent's working directory that churn without a conversation
+   * writing anything: the bridge's own data, the deploy tree it runs from, the database.
+   *
+   * Subtracted from the artifact roots and skipped by the end-of-turn walk. Without this a
+   * deploy rewrites a few hundred files and they become the next turn's artifacts — which is
+   * how one conversation's drawer filled with 169 files nobody wrote, pushing its own
+   * screenshots off the end of a capped list.
+   *
+   * Derived here rather than configured, because the answer follows from the layout the
+   * bridge already knows: the database's directory, the tree this process runs from, and
+   * the artifact directory itself.
+   */
+  artifactSkipRoots: string[];
   /**
    * Where the talking-mode app lives, or empty when it has not been built.
    *
@@ -120,6 +136,81 @@ function listEnv(name: string): string[] {
     .filter(Boolean);
 }
 
+/**
+ * Directories under the agent's working directory that a conversation never writes.
+ *
+ * The walk that finds a turn's artifacts covers `PI_CWD`, which in this deployment also holds
+ * the bridge's own life: the deploy tree it runs from, the source checkout it was built from,
+ * its mirror, its database and logs, and the per-conversation artifact directories. A deploy
+ * rewrites a few hundred files there at once, and they used to be recorded as an artifact of
+ * whichever conversation finished a turn next — 169 of one conversation's 200 entries.
+ *
+ * Recognised by shape rather than by name, because names are a deployment's choice: a
+ * directory is the bridge's own if it carries a checkout marker, if it is where this process
+ * runs from, if it labels itself with a deploy revision, or if it holds the database. Only
+ * children of `cwd` are kept — a bridge whose data lives elsewhere has nothing to subtract,
+ * and subtracting `cwd` itself would hide every file a conversation does write.
+ */
+function artifactSkipRootsFor(cwd: string, artifactsDir = ""): string[] {
+  const inside = (entry: string): boolean => isInsideRoot(path.resolve(cwd), path.resolve(entry));
+  const candidates = [
+    path.dirname(path.resolve(process.env.BRIDGE_DB ?? path.join(cwd, "bridge.sqlite"))),
+    artifactsDir,
+    // The tree this process runs from: the ordinary case is `node dist/durable/main.js` with
+    // its cwd set there, which is what the supervisor does. `BRIDGE_PROJECT_DIR` is set by the
+    // supervisor and by `npm run deploy`; `process.cwd()` is the fallback for a source
+    // checkout, and cannot match a loose working directory because it has no `dist/`.
+    path.resolve(process.env.BRIDGE_PROJECT_DIR ?? process.cwd()),
+  ];
+
+  // What is directly under `cwd`: checkouts (and the `X.git` mirror beside each of them),
+  // directories that identify as a deploy tree, and the parent of whatever we run from — a
+  // deploy directory sits inside the directory holding `data/`, `cron/` and the last release.
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(cwd);
+  } catch {
+    names = [];
+  }
+  for (const name of names) {
+    const full = path.join(cwd, name);
+    if (!inside(full)) continue;
+    if (isBridgeOwned(full)) candidates.push(full);
+    if (isBridgeOwned(`${full}.git`)) candidates.push(`${full}.git`);
+  }
+  for (const start of [process.env.BRIDGE_PROJECT_DIR, process.cwd()]) {
+    if (!start) continue;
+    const tree = path.resolve(start);
+    const parent = path.dirname(tree);
+    if (inside(parent)) candidates.push(parent);
+  }
+
+  return [...new Set(candidates.map((entry) => path.resolve(entry)).filter(inside))];
+}
+
+/**
+ * Whether a directory is the bridge's own code or state rather than a conversation's work.
+ *
+ * Four markers, each true of a deployment layout and none true of a scratch directory a turn
+ * wrote: a checkout (`.jj`/`.git`), a built tree (`dist/durable/main.js`), a deployed tree
+ * (`.deployed-rev`), a mirror (`objects/` beside `refs/`). `pi-chat-bridge`, the symlink the
+ * container starts, resolves to the deploy tree and is caught as that tree.
+ */
+function isBridgeOwned(dir: string): boolean {
+  try {
+    if (!fs.statSync(dir).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  return (
+    fs.existsSync(path.join(dir, ".jj"))
+    || fs.existsSync(path.join(dir, ".git"))
+    || fs.existsSync(path.join(dir, ".deployed-rev"))
+    || fs.existsSync(path.join(dir, "dist", "durable", "main.js"))
+    || (fs.existsSync(path.join(dir, "objects")) && fs.existsSync(path.join(dir, "refs")))
+  );
+}
+
 export function loadConfig(): Config {
   const serviceAccountPath = required("GOOGLE_SERVICE_ACCOUNT_JSON");
   if (!fs.existsSync(serviceAccountPath)) {
@@ -156,6 +247,7 @@ export function loadConfig(): Config {
     trustedProxy: process.env.BRIDGE_TRUSTED_PROXY ?? "",
     cwd,
     artifactsDir: artifactsDir === "" ? "" : path.resolve(artifactsDir),
+    artifactSkipRoots: artifactSkipRootsFor(cwd, artifactsDir === "" ? "" : path.resolve(artifactsDir)),
     talkDir: talkDir === "" ? "" : path.resolve(talkDir),
     stateFile,
     steerWaitMs: Number(process.env.BRIDGE_STEER_WAIT_MS ?? 10_000),

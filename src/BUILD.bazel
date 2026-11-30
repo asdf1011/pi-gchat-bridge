@@ -62,6 +62,9 @@ ts_module(
 ts_module(
     name = "config",
     src = "config.ts",
+    deps = [
+        "//src/durable:artifacts",
+    ],
     npm = ["dotenv"],
 )
 

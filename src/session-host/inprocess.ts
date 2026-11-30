@@ -98,6 +98,16 @@ export interface InProcessOptions {
   host: BridgeHost;
   /** Directories an artifact path may resolve under. */
   roots: readonly string[];
+  /**
+   * Directories inside `roots` that a conversation's turn cannot have written: the bridge's
+   * own state and the tree it runs from.
+   *
+   * Read by the end-of-turn walk only. Keys may still resolve under them — an answer that
+   * reads its own log is reading a real file — but churn there is not evidence that this
+   * conversation produced anything, and recording it is how a deploy filled a conversation's
+   * artifact list with 169 files nobody wrote.
+   */
+  skipRoots?: readonly string[];
   /** Chord context for host calls; defaults to the host's. */
   context?: Context;
   /**
@@ -345,7 +355,7 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       // The walk runs first, deliberately. `commitTurn` writes into `.jj/`, which
       // the walk already skips, but ordering it this way means no harness write
       // can ever be picked up as a file the turn produced.
-      const changed = await filesChangedSince(options.roots, startedAt);
+      const changed = await filesChangedSince(options.roots, startedAt, { skip: options.skipRoots ?? [] });
       await host.recordObservedFiles(conversationId, changed);
     } catch (error) {
       // A missing artifact list is a small loss; a crashed host is not.

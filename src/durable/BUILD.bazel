@@ -240,6 +240,9 @@ ts_module(
 ts_module(
     name = "observed-files",
     src = "observed-files.ts",
+    deps = [
+        "//src:logger",
+    ],
 )
 
 ts_module(

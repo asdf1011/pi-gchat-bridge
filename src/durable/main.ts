@@ -80,6 +80,7 @@ async function main(): Promise<void> {
     cwd: config.cwd,
     secrets,
     artifactsDir: config.artifactsDir,
+    skipRoots: config.artifactSkipRoots,
   }).catch((error: unknown) => {
     if (error instanceof BridgeLockedError) {
       // Not a crash: the owner is serving Chat right now. Exiting non-zero-and-
@@ -145,6 +146,11 @@ async function main(): Promise<void> {
         // written there are unservable and the comment feature has nothing to
         // point at.
         artifactRoots(config.cwd, getAgentDir(), [config.artifactsDir]),
+    // The bridge's own churn is not an artifact: the deploy tree, the database's
+    // directory and the per-conversation artifact directories are skipped by the
+    // end-of-turn walk. Without this a deploy turned 169 files nobody wrote into one
+    // conversation's artifacts.
+    skipRoots: config.artifactSkipRoots,
     artifactRepoFor,
     // A steer is placed at the round's boundary, so a tool that never returns holds
     // it forever. This is the cap the SDK bridge had as `redirect()`; see
