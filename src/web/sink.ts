@@ -28,7 +28,7 @@ import { logger } from "../logger.js";
 import { renderMarkdown, type RenderOptions } from "./markdown.js";
 import type { ProjectedView } from "../session-host/projection.js";
 import type { SessionHost, WhenBusy } from "../session-host/api.js";
-import { toolSummary } from "../shared/tool-line.js";
+import { shellDetail, toolSummary } from "../shared/tool-line.js";
 
 /**
  * How this surface renders Markdown.
@@ -42,16 +42,27 @@ import { toolSummary } from "../shared/tool-line.js";
 export const WEB_RENDER_OPTIONS: RenderOptions = { images: true };
 
 /**
- * The status line for a running tool: the same sentence Chat shows, as plain text.
+ * What a running tool is doing: the same sentence Chat shows, as plain text.
  *
  * The sentence is `shared/tool-line.ts` — one function, because "which argument is worth showing, and
- * how much of it" is one question, and the two copies had already drifted to 140 characters and 90.
- * This keeps only the syntax the pane needs: plain text inside the bubble, not Chat markdown.
+ * how much of it" is one question. This keeps the syntax the pane needs: plain text inside the bubble
+ * rather than Chat markdown, and a shell's leading `cd` turned into a prompt — `/x $ npm run deploy`
+ * is shorter than `cd /x && npm run deploy` and reads as the command that is running rather than as
+ * instructions for how to reproduce it. Chat keeps the `cd`, because its placeholder is the record.
  */
 function toolLine(name: string, args: unknown): string {
   const { label, detail } = toolSummary(name, args);
-  return detail ? `${label}: ${detail}` : `${label}…`;
+  if (!detail) return `${label}…`;
+  const { cd, rest } = shellDetail(detail);
+  // Joined from parts rather than written as one template literal with a nested one inside it: that
+  // spelling is what the loader the tests run under gets wrong, dropping the prompt so the line read
+  // `Running: jj st`. Nothing warned; only the assertion noticed.
+  if (cd === undefined) return [label + ":", PROMPT, rest].join(" ");
+  return [label + ":", cd, PROMPT, rest].join(" ");
 }
+
+/** The sign a shell puts in front of what it is about to run, in place of the `cd` that would be there. */
+const PROMPT = "$";
 
 /** One connected client. Kept structural so tests need no HTTP server. */
 export interface SseClient {

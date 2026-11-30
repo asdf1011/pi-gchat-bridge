@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { toolSummary } from "../src/shared/tool-line.js";
+import { shellDetail, toolSummary } from "../src/shared/tool-line.js";
 import { toolStatusLine } from "../src/stream.js";
 
 test("the command wins over the path, and a tool with neither is named", () => {
@@ -37,4 +37,14 @@ test("the Chat rendering wraps the shared sentence in markdown", () => {
   assert.equal(toolStatusLine("bash", { command: "npm test" }), "_Running:_ `npm test`");
   assert.equal(toolStatusLine("read", { path: "/tmp/a.ts" }), "_Running read:_ `/tmp/a.ts`");
   assert.equal(toolStatusLine("todo_write", {}), "_Running todo_write_…");
+});
+
+test("a leading `cd` is separated from the command it precedes", () => {
+  assert.deepEqual(shellDetail("cd /workspace/deploy && npm test"), {
+    cd: "/workspace/deploy",
+    rest: "npm test",
+  });
+  assert.deepEqual(shellDetail("npm test"), { rest: "npm test" });
+  // Not a leading move: splitting here would claim the command starts at `b`.
+  assert.deepEqual(shellDetail("a && cd x && b"), { rest: "a && cd x && b" });
 });

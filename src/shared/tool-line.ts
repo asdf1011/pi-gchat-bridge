@@ -14,6 +14,26 @@
 /** Longest detail worth showing. Past this the reader learns nothing and the row wraps. */
 const MAX_DETAIL = 120;
 
+/**
+ * A shell detail with its directory move separated from the command.
+ *
+ * A shell tool starts in its default directory, so the first thing most commands say is where they
+ * are going: `cd /workspace/deploy/pi-gchat-bridge && timeout 300 npm run deploy`. That move is the
+ * least interesting part of the line and, being an absolute path, most of its width — in the web pane
+ * it wrapped over two rows and left `2>&1 | tail -12` on a third.
+ *
+ * Split out rather than rewritten, because the two surfaces use it differently: Chat's placeholder
+ * shows what ran (`cd /x && y`, which is the record), the pane shows it as a prompt
+ * (`/x $ y`, which is what a person would have typed from there). Both ask this one question rather
+ * than each deciding what a "leading `cd`" looks like.
+ */
+export function shellDetail(detail: string): { cd?: string; rest: string } {
+  // Only a *leading* move. `a && cd x && b` really does start at `a`, and a prompt that claimed
+  // otherwise would be lying about where the command runs.
+  const m = /^cd\s+(\S+)\s*&&\s*(.+)$/.exec(detail);
+  return m ? { cd: m[1], rest: m[2] } : { rest: detail };
+}
+
 export interface ToolSummary {
   /** `Running`, or `Running <tool>` when there is no command to name. */
   label: string;

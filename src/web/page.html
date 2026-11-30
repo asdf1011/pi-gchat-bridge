@@ -245,8 +245,11 @@
      arrives. Chat shows the same thing inside the message it is editing, and so
      does this — inside the bubble, in the bubble's colours, so the reply and what
      it is doing read as one object. */
+  /* The status is in a monospace face, whose glyphs start a little inside their wide advance: under
+     prose it read as an indented line rather than the next line of the same message. The padding
+     cancels that, so its first character sits in the same column as the text above it. */
   #log .bubble .status { font: .82em var(--mono);
-    opacity: .75; white-space: pre-wrap; word-break: break-word; }
+    padding-left: .06em; opacity: .75; white-space: pre-wrap; word-break: break-word; }
   #log .bubble .status + * { margin-top: .5rem; }
   /* The live turn, in the order it was said: what the turn has already covered, then
      the message being generated, then the status line. Each is its own block so a

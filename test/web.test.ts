@@ -149,15 +149,37 @@ test("a tool frame reports the newest unfinished call, and null clears it", asyn
   await attachWebClient(options(fake.seam), 1, c);
 
   fake.push(view("", [{ callId: "1", name: "bash", status: "running", arguments: { command: "sleep 10" } }]));
-  // The line is worded exactly as Chat words it ("Running: `sleep 10`"), because
-  // both surfaces should say the same thing about the same tool.
+  // The same sentence Chat words ("Running: `sleep 10`"), which the pane renders as plain text. The
+  // one difference is the prompt: Chat is a message that reports what is running, the pane is the row
+  // under the answer that says what is being typed, so its commands carry the `$`.
   assert.deepEqual(c.sent.at(-1), {
     event: "tool",
-    data: { name: "bash", status: "running", output: undefined, line: "Running: sleep 10" },
+    data: { name: "bash", status: "running", output: undefined, line: "Running: $ sleep 10" },
   });
 
   fake.push(view("", [{ callId: "1", name: "bash", status: "done" }]));
   assert.deepEqual(c.sent.at(-1), { event: "tool", data: null });
+});
+
+test("a shell that starts by moving is shown as the prompt, not the move", async () => {
+  const fake = fakeSeam({ snapshot: view("") });
+  const c = client();
+  await attachWebClient(options(fake.seam), 1, c);
+
+  const line = (command: string) => {
+    fake.push(view("", [{ callId: command, name: "bash", status: "running", arguments: { command } }]));
+    return (c.sent.at(-1)!.data as { line: string }).line;
+  };
+
+  // A bare `$` in front of every command, because that is what tells a reader the line is a command
+  // rather than more prose from the model.
+  assert.equal(line("jj st"), "Running: $ jj st");
+  assert.equal(
+    line("cd /workspace/deploy && npm run deploy -- --check"),
+    "Running: /workspace/deploy $ npm run deploy -- --check",
+  );
+  // Only the leading move is folded; a `cd` in the middle of a pipeline is part of the pipeline.
+  assert.equal(line("a && cd x && b"), "Running: $ a && cd x && b");
 });
 
 test("a repeated identical command is announced as a new call", async () => {
