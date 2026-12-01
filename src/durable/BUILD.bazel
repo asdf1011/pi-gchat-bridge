@@ -129,6 +129,7 @@ ts_module(
         "//src/durable/extensions:skills",
         "//src/durable:artifact-overrides-doc",
         "//src/durable:artifact-revisions",
+        "//src/durable:comments",
         "//src/durable:artifact-vcs",
         "//src/durable:artifacts",
         "//src/durable:bindings-doc",

@@ -252,7 +252,11 @@ export const CommentViewSchema = Type.Object({
     Type.Literal("superseded"),
     Type.Literal("orphaned"),
     Type.Literal("resolved"),
+    // Written but not yet sent: a reviewer's findings are a batch, so they are
+    // invisible to everybody but their author until `comment_submit`.
+    Type.Literal("draft"),
   ]),
+  draft: Type.Optional(Type.Boolean()),
   positions: Type.Array(Type.Number()),
   successor: Type.Optional(
     Type.Object({

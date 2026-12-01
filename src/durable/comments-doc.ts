@@ -104,6 +104,15 @@ export type StoredComment = {
   author: string;
   resolved?: boolean;
   /**
+   * Written but not yet sent: invisible until a `comment_submit` sends the batch.
+   *
+   * A reviewer's findings arrive as one batch, so the conversation being reviewed is
+   * told once rather than per finding, and can read them in an order it chooses. The
+   * mechanism is the one a person's drafts use (`docs/planning/change-review.md`), so
+   * there is one implementation of "sent" rather than two.
+   */
+  draft?: boolean;
+  /**
    * The conversations that are told about this thread's new replies.
    *
    * A comment thread is a channel: writing a comment or a reply subscribes you, and

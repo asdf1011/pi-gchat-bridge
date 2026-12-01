@@ -154,7 +154,7 @@ export interface CommentAnchor {
  * replaced them is known — the normal, successful outcome of asking for a change,
  * which used to be reported as `orphaned`.
  */
-export type CommentState = "visible" | "superseded" | "orphaned" | "resolved";
+export type CommentState = "visible" | "superseded" | "orphaned" | "resolved" | "draft";
 
 /**
  * Where a comment's lines went, when the revision that replaced them is known.

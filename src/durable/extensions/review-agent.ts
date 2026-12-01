@@ -71,7 +71,13 @@ export interface ReviewAgentTarget {
    */
   lastAnswer(conversationId: number, context: Parameters<Harness["inspect"]>[0]): Promise<string | undefined>;
   /** Write a reply into a comment thread, on the child's behalf. */
-  reply(conversationId: number, commentId: string, text: string): Promise<{ id: string } | { error: string }>;
+  reply(
+    ownerConversationId: number,
+    commentId: string,
+    text: string,
+    author: string,
+    wroteFrom: number,
+  ): Promise<{ id: string; notified: number[] } | { error: string }>;
   /**
    * Commit the *reviewed* conversation's artifact working copy.
    *
@@ -82,14 +88,34 @@ export interface ReviewAgentTarget {
    * does not contain the code it is talking about.
    */
   commitArtifacts?(conversationId: number): Promise<string | undefined>;
+  /** Open a comment on a line nobody has commented on, anchored host-side. */
+  add?(
+    ownerConversationId: number,
+    input: { file: string; line: number; endLine?: number; text: string; author: string },
+    wroteFrom: number,
+  ): Promise<{ id: string } | { error: string }>;
+  /** Send the reviewer's drafts, and report who was told. */
+  submit?(
+    ownerConversationId: number,
+    draftIds: readonly string[],
+    wroteFrom: number,
+  ): Promise<{ sent: number; notified: number[] } | { error: string }>;
+  /** Which drafts this reviewer has not sent yet. */
+  draftsFor?(ownerConversationId: number, wroteFrom: number): Promise<string[]>;
 }
 
 /** The child's extra extension, built once and selected by name in each child. */
 function commentExtensions(target: ReviewAgentTarget): Extension {
-  return createCommentTools({
-    reply: target.reply,
-    ...(target.commitArtifacts === undefined ? {} : { commitArtifacts: target.commitArtifacts }),
-  });
+  return createCommentTools(
+    {
+      reply: target.reply,
+      ...(target.add === undefined ? {} : { add: target.add }),
+      ...(target.submit === undefined ? {} : { submit: target.submit }),
+      ...(target.draftsFor === undefined ? {} : { draftsFor: target.draftsFor }),
+      ...(target.commitArtifacts === undefined ? {} : { commitArtifacts: target.commitArtifacts }),
+    },
+    "review",
+  );
 }
 
 /**
@@ -148,7 +174,12 @@ export function createReviewAgent(target: ReviewAgentTarget) {
   // not installed in the child is not offered and says nothing, so these two must
   // agree: they come from the same extension, not from two literals that drift.
   const extensions = [comments];
-  const addedTools = (comments.tools ?? []).filter((tool) => tool.name === "comment_reply");
+  // `comment_reply` is loaded even where the parent's agent narrowed `modelTools`; the
+  // rest come with it because a reviewer that cannot open a comment or submit a batch
+  // cannot report anything.
+  const addedTools = (comments.tools ?? []).filter((tool) =>
+    ["comment_reply", "comment_add", "comment_submit"].includes(tool.name),
+  );
 
   return defineExtension({
     name: "review-agent",

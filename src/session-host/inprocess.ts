@@ -664,6 +664,8 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           // Always stated: a comment with no author is one the pane cannot attribute,
           // and the reviewer and the asking agent would read as the same writer.
           author: input.author ?? "user",
+          // Writing subscribes: this conversation is told about the thread's replies.
+          subscribers: [String(conversationId)],
           ...(atRevision === undefined ? {} : { atRevision }),
         };
         await host.addComment(conversationId, stored);
@@ -697,6 +699,8 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           // Always stated: a comment with no author is one the pane cannot attribute,
           // and the reviewer and the asking agent would read as the same writer.
           author: input.author ?? "user",
+          // Writing subscribes: this conversation is told about the thread's replies.
+          subscribers: [String(conversationId)],
           ...(atRevision === undefined ? {} : { atRevision }),
         };
         await host.addComment(conversationId, stored);
@@ -768,6 +772,8 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         // Always stated, for the reason the other two say: an unattributed comment
         // cannot tell the reviewer from the asking agent.
         author: input.author ?? "user",
+        // Writing subscribes: this conversation is told about the thread's replies.
+        subscribers: [String(conversationId)],
         ...(atRevision === undefined ? {} : { atRevision }),
       };
       await host.addComment(conversationId, stored);

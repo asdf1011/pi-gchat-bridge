@@ -78,12 +78,17 @@ import {
   appendSubmission,
   CommentsDoc,
   commentsOf,
+  deliverTo,
   findByShortId,
   setResolved,
+  subscribe,
+  unsubscribe,
   type StoredComment,
   type StoredReply,
 } from "./comments-doc.js";
 import { defineDoc } from "@earendil-works/pi-durable";
+
+import { newCommentId } from "./comments.js";
 import { ChatFormat } from "./extensions/chat-format.js";
 import { skillGuidance } from "./extensions/skills.js";
 import { artifactGuidance } from "./extensions/artifact-guidance.js";
@@ -202,6 +207,21 @@ export function parseModelRef(value: string): ModelRef {
 
 export class BridgeHost {
   private readonly pending = new Map<string, Promise<BoundConversation>>();
+  /**
+   * The seam, once an adapter has one.
+   *
+   * `comment_add` needs the anchors computed from the repository's annotation, and that
+   * is a seam operation (`addComment`), not something the host can do for itself: the
+   * annotation lives with the working copy, and the session host is what owns it. Set by
+   * whoever attaches the seam; `undefined` means nobody has, and a comment written then
+   * is stored unanchored rather than lost.
+   */
+  seamForComments: {
+    addComment(
+      conversationId: number,
+      input: { file: string; selection: { line: number; endLine?: number }; text: string; author: string },
+    ): Promise<{ comment: { anchors: readonly unknown[]; quote?: string } } | { error: string }>;
+  } | undefined;
 
   private constructor(
     readonly harness: Harness,
@@ -293,10 +313,26 @@ export class BridgeHost {
       );
       registry.install(
         createCommentTools({
-          reply: (conversationId, commentId, text) =>
+          // Everything the tools need is host-side, and the host is reachable from the
+          // closure *and* from the tools: `comment_add` needs the anchors computed from
+          // the annotation, which is a seam operation, so the tools reach the seam
+          // through the host rather than being handed a second handle on it.
+          reply: (ownerConversationId, commentId, text, author, wroteFrom) =>
             target.host
-              ? target.host.addCommentReply(conversationId, commentId, text)
+              ? target.host.addCommentReply(ownerConversationId, commentId, text, author, wroteFrom)
               : Promise.resolve({ error: "the session host is not ready" }),
+          add: (ownerConversationId, input, wroteFrom) =>
+            target.host
+              ? target.host.addDraftComment(ownerConversationId, input, wroteFrom)
+              : Promise.resolve({ error: "the session host is not ready" }),
+          submit: (ownerConversationId, draftIds, wroteFrom) =>
+            target.host
+              ? target.host.submitCommentDrafts(ownerConversationId, draftIds, wroteFrom)
+              : Promise.resolve({ error: "the session host is not ready" }),
+          draftsFor: (ownerConversationId, wroteFrom) =>
+            target.host
+              ? target.host.draftCommentIds(ownerConversationId, wroteFrom)
+              : Promise.resolve([]),
           // A comment anchors to a revision, and mid-turn there is not one yet: the
           // end-of-turn commit has not run. Committing here is what lets a
           // conversation write a file and comment on it in the same turn.
@@ -329,10 +365,20 @@ export class BridgeHost {
             target.host
               ? target.host.lastAnswer(conversationId, context)
               : Promise.resolve(undefined),
-          reply: (conversationId, commentId, text) =>
+          reply: (owner, commentId, text, author, wroteFrom) =>
             target.host
-              ? target.host.addCommentReply(conversationId, commentId, text)
+              ? target.host.addCommentReply(owner, commentId, text, author, wroteFrom)
               : Promise.resolve({ error: "the session host is not ready" }),
+          add: (owner, input, wroteFrom) =>
+            target.host
+              ? target.host.addDraftComment(owner, input, wroteFrom)
+              : Promise.resolve({ error: "the session host is not ready" }),
+          submit: (owner, drafts, wroteFrom) =>
+            target.host
+              ? target.host.submitCommentDrafts(owner, drafts, wroteFrom)
+              : Promise.resolve({ error: "the session host is not ready" }),
+          draftsFor: (owner, wroteFrom) =>
+            target.host ? target.host.draftCommentIds(owner, wroteFrom) : Promise.resolve([]),
           // The reviewed conversation's working copy, not the reviewer's: the
           // end-of-turn commit belongs to the turn that is still running.
           commitArtifacts: async (conversationId) =>
@@ -662,12 +708,212 @@ export class BridgeHost {
   }
 
   /** Record one comment. Returns false only when the write itself failed. */
-  async addComment(conversationId: number, comment: StoredComment): Promise<boolean> {
+  async addComment(
+    conversationId: number,
+    comment: StoredComment,
+    /**
+     * What to take the comment on, when the caller has a file and a line rather than
+     * anchors, and the conversation that wrote it when that is not the owner.
+     *
+     * The two arrive together because both are facts only the caller knows: a reviewer
+     * names a line it read and a conversation it writes from, and neither is derivable
+     * from the stored comment. `selection` leaves the anchors to the annotation, which is
+     * the rule: a caller that supplied its own line numbers could pin a comment to a line
+     * that had already moved.
+     */
+    wroteFrom?: number,
+    selection?: { line: number; endLine?: number },
+  ): Promise<boolean> {
+    const writer = wroteFrom ?? conversationId;
+    let anchors = comment.anchors;
+    let quote = comment.quote;
+    if (selection !== undefined) {
+      const resolved = await this.seamForComments?.addComment(conversationId, {
+        file: comment.file,
+        selection: { line: selection.line, ...(selection.endLine === undefined ? {} : { endLine: selection.endLine }) },
+        text: comment.text,
+        author: comment.author,
+      });
+      if (resolved !== undefined && "error" in resolved) throw new Error(resolved.error);
+      if (resolved !== undefined) {
+        anchors = resolved.comment.anchors as never;
+        quote = resolved.comment.quote;
+      }
+      // No host attached (a test, or a bridge whose adapters have not started): store the
+      // comment unanchored rather than losing it. A reader sees it as a whole-file note,
+      // which is the honest reading of "nobody annotated this".
+    }
+    // The seam's view carries a `state` (visible, orphaned, …) that the *document* does
+    // not store: state is derived from the anchors every time it is read, so copying it
+    // would be a second, staler answer to the same question.
+    const { state: _derived, positions: _positions, successor: _successor, ...record } =
+      comment as StoredComment & { state?: unknown; positions?: unknown; successor?: unknown };
+    const stored: StoredComment = {
+      ...record,
+      anchors,
+      ...(quote === undefined ? {} : { quote }),
+      subscribers: comment.subscribers ?? [String(writer)],
+    };
     await this.harness.commit(async (tx) => {
       const doc = await tx.doc(CommentsDoc);
       const key = String(conversationId);
       const current = doc.byConversation[key]?.comments ?? [];
-      doc.byConversation[key] = { comments: addCommentTo(current, comment) };
+      doc.byConversation[key] = { comments: addCommentTo(current, stored) };
+    }, this.context);
+    return true;
+  }
+
+  /**
+   * Open a review comment on a file and line, anchored from the repository's annotation.
+   *
+   * The anchors are computed here, never supplied by the caller: a tool that passed its
+   * own line numbers could leave a comment on a line that had already moved, and the
+   * pane would report it as a false positive for ever. `line` is what the writer read;
+   * `addComment` (the seam) is what turns it into anchors against the current revision.
+   *
+   * Stored as a draft: a review's findings are sent as one batch by `submitCommentDrafts`,
+   * so the conversation being reviewed is told once.
+   */
+  async addDraftComment(
+    ownerConversationId: number,
+    input: { file: string; line: number; endLine?: number; text: string; author: string },
+    wroteFrom: number,
+  ): Promise<{ id: string } | { error: string }> {
+    const end = input.endLine ?? input.line;
+    if (!Number.isFinite(input.line) || input.line < 1) return { error: "line must be 1 or more" };
+    if (end < input.line) return { error: "endLine is before line" };
+    const text = input.text.trim();
+    if (text === "") return { error: "a comment needs text" };
+    // The seam's own writer computes the anchors from the repository's annotation — the
+    // one thing this must not do itself — and it lands in the owner's document, which is
+    // where the pane and the author's `read`/`reply` already look.
+    const id = newCommentId();
+    const added = await this.addComment(
+      ownerConversationId,
+      { id, file: input.file, anchors: [], text, at: Date.now(), author: input.author },
+      wroteFrom,
+      { line: input.line, ...(input.endLine === undefined ? {} : { endLine: input.endLine }) },
+    );
+    if (!added) return { error: "could not store the comment" };
+    // Mark it a draft: the batch is what makes it visible, and what tells the other
+    // subscribers once rather than per finding.
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(CommentsDoc);
+      const key = String(ownerConversationId);
+      const current = doc.byConversation[key]?.comments ?? [];
+      doc.byConversation[key] = {
+        comments: current.map((comment) => (comment.id === id ? { ...comment, draft: true } : comment)),
+      };
+    }, this.context);
+    return { id };
+  }
+
+  /**
+   * Send a reviewer's drafts, and tell every subscriber that they exist.
+   *
+   * One notification per batch, carrying an *index* rather than the findings themselves:
+   * ten findings are one interruption, and the conversation being reviewed decides which
+   * thread to read first from the index. Delivery is `deliverTo`, so the writer's own
+   * conversation is never told about its own words.
+   */
+  async submitCommentDrafts(
+    ownerConversationId: number,
+    draftIds: readonly string[],
+    wroteFrom: number,
+  ): Promise<{ sent: number; notified: number[] } | { error: string }> {
+    const existing = await this.comments(ownerConversationId);
+    const ids = new Set(draftIds);
+    const sending = existing.filter((comment) => comment.draft === true && ids.has(comment.id));
+    if (sending.length === 0) return { sent: 0, notified: [] };
+
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(CommentsDoc);
+      const key = String(ownerConversationId);
+      const current = doc.byConversation[key]?.comments ?? [];
+      doc.byConversation[key] = {
+        comments: current.map((comment) => {
+          if (!ids.has(comment.id) || comment.draft !== true) return comment;
+          const { draft: _sent, ...rest } = comment;
+          return rest;
+        }),
+      };
+    }, this.context);
+
+    // Who hears about it: every subscriber of the batch's threads, excluding the writer.
+    const notified = new Set<number>();
+    for (const comment of sending) {
+      for (const id of deliverTo(comment, ownerConversationId, { conversationId: wroteFrom })) {
+        notified.add(id);
+      }
+    }
+
+    // The notice itself: an index, not the findings.
+    const index = sending
+      .map((comment) => `- \`${comment.file}\`${comment.anchors.length > 0 ? `:${comment.anchors[0]!.originalLine}` : ""} — ${comment.text.split("\n")[0]!.slice(0, 120)}`)
+      .join("\n");
+    const body =
+      `${sending.length} review comment${sending.length === 1 ? "" : "s"} on this change. ` +
+      `Read them with \`read\`, or reply with \`comment_reply\` and the id.\n\n${index}`;
+    for (const conversationId of notified) {
+      await this.writeEntry(conversationId, {
+        kind: "gchat.review",
+        data: { reviewBatch: sending.map((comment) => comment.id), text: body },
+        model: { role: "user", content: [{ type: "text", text: body }] },
+      } as unknown as AdapterEntry).catch(() => undefined);
+    }
+    return { sent: sending.length, notified: [...notified] };
+  }
+
+  /** The short ids of a conversation's unsent drafts, for "send them all". */
+  async draftCommentIds(ownerConversationId: number, wroteFrom: number): Promise<string[]> {
+    const existing = await this.comments(ownerConversationId);
+    return existing
+      .filter((comment) => comment.draft === true && comment.subscribers?.includes(String(wroteFrom)))
+      .map((comment) => comment.id);
+  }
+
+  /**
+   * Drop a conversation from a thread's subscribers.
+   *
+   * Separate from resolving because a reviewer may be done with a thread without the
+   * comment being resolved for everybody — and because "resolved" is the person's
+   * statement in the pane, while a subscription ending is a delivery decision.
+   */
+  async unsubscribeFromComment(
+    ownerConversationId: number,
+    shortId: string,
+    conversationId: number,
+  ): Promise<boolean> {
+    const existing = await this.comments(ownerConversationId);
+    const found = findByShortId(existing, shortId);
+    if (found === undefined || "ambiguous" in found) return false;
+    let changed = false;
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(CommentsDoc);
+      const key = String(ownerConversationId);
+      const current = doc.byConversation[key]?.comments ?? [];
+      const next = unsubscribe(current, found.id, conversationId);
+      changed = next !== current;
+      if (!changed) return;
+      doc.byConversation[key] = { comments: next };
+    }, this.context);
+    return changed;
+  }
+
+  /** Add a conversation to a thread's subscribers, so the thread's replies reach it. */
+  async subscribeToComment(
+    ownerConversationId: number,
+    shortId: string,
+    conversationId: number,
+  ): Promise<boolean> {
+    const existing = await this.comments(ownerConversationId);
+    const found = findByShortId(existing, shortId);
+    if (found === undefined || "ambiguous" in found) return false;
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(CommentsDoc);
+      const key = String(ownerConversationId);
+      const current = doc.byConversation[key]?.comments ?? [];
+      doc.byConversation[key] = { comments: subscribe(current, found.id, conversationId) };
     }, this.context);
     return true;
   }
@@ -695,14 +941,21 @@ export class BridgeHost {
    * than silently doing nothing.
    */
   async addCommentReply(
-    conversationId: number,
+    ownerConversationId: number,
     shortId: string,
     text: string,
-    author = "agent",
-  ): Promise<{ id: string } | { error: string }> {
+    /**
+     * Who is writing. Required: the pane shows it, and a default would make the asking
+     * agent and the reviewer indistinguishable in a thread they both write to.
+     */
+    author: string,
+    /** The conversation doing the writing. Different from the owner in a review. */
+    wroteFrom?: number,
+  ): Promise<{ id: string; notified: number[] } | { error: string }> {
     const trimmed = text.trim();
     if (trimmed === "") return { error: "a reply needs text" };
-    const existing = await this.comments(conversationId);
+    if (author.trim() === "") return { error: "a reply needs an author" };
+    const existing = await this.comments(ownerConversationId);
     const found = findByShortId(existing, shortId);
     if (found === undefined) return { error: `no comment with id ${shortId}` };
     if ("ambiguous" in found) return { error: `more than one comment starts with ${shortId}` };
@@ -710,14 +963,21 @@ export class BridgeHost {
     const reply: StoredReply = { text: trimmed, at: Date.now(), author };
     await this.harness.commit(async (tx) => {
       const doc = await tx.doc(CommentsDoc);
-      const key = String(conversationId);
+      const key = String(ownerConversationId);
       const current = doc.byConversation[key]?.comments ?? [];
       const next = appendReply(current, found.id, reply);
       if (!next.changed) return;
       doc.byConversation[key] = { comments: next.comments };
     }, this.context);
-    return { id: found.id };
+    // Who hears about it. The *writer's* conversation is passed in by the caller, which
+    // is the only place that knows it: a reply from the reviewer must not come back to
+    // the reviewer, and one from the asking agent must not come back to the asking agent.
+    const notified = deliverTo(found, ownerConversationId, {
+      conversationId: wroteFrom ?? ownerConversationId,
+    });
+    return { id: found.id, notified };
   }
+
 
   /**
    * One comment, by the short id a model was sent.
