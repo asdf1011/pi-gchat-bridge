@@ -69,6 +69,13 @@ export interface V1Deps {
    */
   defaultAgent?: { model: { provider: string; modelId: string }; thinkingLevel?: string };
   /**
+   * The comment operations, when the deployment tracks comments at all.
+   *
+   * Absent means the routes answer 501 rather than 404: "not here" and "not configured" are
+   * different answers, and a caller that got the first should not retry.
+   */
+  comments?: V1CommentDeps;
+  /**
    * Add or remove one path in a conversation's artifact list.
    *
    * The protocol's half of the overlay the `artifact_list` tool writes: a person who knows a
@@ -82,6 +89,47 @@ export interface V1Deps {
     path: string,
   ) => Promise<{ ok: true; path: string } | { ok: false; error: string }>;
 
+}
+
+export interface V1CommentDeps {
+  /**
+   * Write a comment into a conversation's document, anchored from the repository's annotation.
+   *
+   * The caller names a file and a line; the *anchors* are derived host-side, exactly as they are
+   * for a person's selection in the viewer. That is the rule this route must not break — a tool
+   * or CLI that supplied its own line numbers could pin a comment to a line that had already
+   * moved, and the review pane would report it as a false positive for ever.
+   */
+  add(
+    ownerConversationId: number,
+    input: { file: string; line: number; endLine?: number; text: string; author: string },
+    wroteFrom: number,
+  ): Promise<{ id: string } | { error: string }>;
+  /** Reply in an existing thread; the reply reaches every subscriber but its author. */
+  reply(
+    ownerConversationId: number,
+    commentId: string,
+    text: string,
+    author: string,
+    wroteFrom: number,
+  ): Promise<{ id: string; notified: number[] } | { error: string }>;
+  /** Publish every draft this conversation wrote, and notify the subscribers. */
+  submit(
+    ownerConversationId: number,
+    draftIds: readonly string[],
+    wroteFrom: number,
+  ): Promise<{ sent: number; notified: number[] } | { error: string }>;
+  /** Which of a conversation's comments are still drafts, for "publish them all". */
+  drafts(
+    ownerConversationId: number,
+    wroteFrom: number,
+  ): Promise<readonly string[]>;
+  /** Close, or reopen, one thread. True when something changed. */
+  resolve?(
+    ownerConversationId: number,
+    commentId: string,
+    resolved: boolean,
+  ): Promise<boolean>;
 }
 
 export interface EntryView {
@@ -558,6 +606,130 @@ export async function handleV1(
     }
     json(res, 202, { ok: true, submissionId: result.submissionId });
     return true;
+  }
+
+  // --- Comments: the review system's own surface -------------------------------
+  //
+  // Four routes, because a review has four verbs: open a finding, answer one, publish the
+  // batch, close a thread. They are here rather than behind a tool so that a *CLI* can reach
+  // them — a sub-agent is an ordinary conversation with `bash`, and every conversation has
+  // `bash`, whereas a tool is only present where an extension was installed at creation.
+  const comments = /^\/v1\/conversations\/(\d+)\/comments$/.exec(url.pathname);
+  const commentReplies = /^\/v1\/conversations\/(\d+)\/comments\/([^/]+)\/replies$/.exec(url.pathname);
+  const commentResolve = /^\/v1\/conversations\/(\d+)\/comments\/([^/]+)\/resolve$/.exec(url.pathname);
+  const commentSubmit = /^\/v1\/conversations\/(\d+)\/comments\/submit$/.exec(url.pathname);
+
+  if (comments !== null || commentReplies !== null || commentResolve !== null || commentSubmit !== null) {
+    if (deps.comments === undefined) {
+      json(res, 501, { ok: false, error: "comments are not configured on this deployment" });
+      return true;
+    }
+    if (!authorized(deps, req.headers.authorization)) {
+      json(res, 401, { ok: false, error: "unauthorized" });
+      return true;
+    }
+    const parsed = await readJsonBody(req, 256 * 1024);
+    if (!parsed.ok) {
+      const failure = bodyFailure(parsed.reason);
+      json(res, failure.status, { ok: false, error: failure.error });
+      return true;
+    }
+    const body = parsed.value as {
+      file?: unknown;
+      line?: unknown;
+      endLine?: unknown;
+      text?: unknown;
+      author?: unknown;
+      wroteFrom?: unknown;
+      ids?: unknown;
+    };
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    const author = typeof body.author === "string" ? body.author.trim() : "";
+    // Who is writing, when it is not the owner of the document. A review writes into the
+    // *reviewed* conversation's comments and is told about replies there, so the two ids differ
+    // — and both have to be stated, or the subscription lands on the wrong conversation.
+    const wroteFrom =
+      typeof body.wroteFrom === "number" && Number.isFinite(body.wroteFrom)
+        ? body.wroteFrom
+        : Number((comments ?? commentReplies ?? commentResolve ?? commentSubmit)![1]);
+    if (author === "") {
+      json(res, 400, { ok: false, error: "author is required" });
+      return true;
+    }
+
+    if (comments !== null && req.method === "POST") {
+      const file = typeof body.file === "string" ? body.file.trim() : "";
+      const line = typeof body.line === "number" ? body.line : Number(body.line);
+      if (file === "" || !Number.isFinite(line)) {
+        json(res, 400, { ok: false, error: "file and line are required" });
+        return true;
+      }
+      if (text === "") {
+        json(res, 400, { ok: false, error: "a comment needs text" });
+        return true;
+      }
+      const endLine = typeof body.endLine === "number" ? body.endLine : undefined;
+      const result = await deps.comments.add(
+        Number(comments[1]),
+        { file, line, ...(endLine === undefined ? {} : { endLine }), text, author },
+        wroteFrom,
+      );
+      if ("error" in result) {
+        json(res, 400, { ok: false, error: result.error });
+        return true;
+      }
+      json(res, 201, { ok: true, id: result.id, draft: true });
+      return true;
+    }
+
+    if (commentReplies !== null && req.method === "POST") {
+      if (text === "") {
+        json(res, 400, { ok: false, error: "a reply needs text" });
+        return true;
+      }
+      const result = await deps.comments.reply(
+        Number(commentReplies[1]),
+        decodeURIComponent(commentReplies[2]!),
+        text,
+        author,
+        wroteFrom,
+      );
+      if ("error" in result) {
+        json(res, 400, { ok: false, error: result.error });
+        return true;
+      }
+      json(res, 201, { ok: true, id: result.id, notified: result.notified });
+      return true;
+    }
+
+    if (commentSubmit !== null && req.method === "POST") {
+      const ids = Array.isArray(body.ids)
+        ? body.ids.filter((id): id is string => typeof id === "string")
+        : await deps.comments.drafts(Number(commentSubmit[1]), wroteFrom);
+      const result = await deps.comments.submit(Number(commentSubmit[1]), ids, wroteFrom);
+      if ("error" in result) {
+        json(res, 400, { ok: false, error: result.error });
+        return true;
+      }
+      json(res, 200, { ok: true, sent: result.sent, notified: result.notified });
+      return true;
+    }
+
+    if (commentResolve !== null && req.method === "POST") {
+      // Resolving is the reviewer saying it is satisfied, so it is also where its subscription
+      // ends: a finished review must stop being woken by later replies on the same file.
+      if (deps.comments.resolve === undefined) {
+        json(res, 501, { ok: false, error: "resolving is not configured on this deployment" });
+        return true;
+      }
+      const changed = await deps.comments.resolve(
+        Number(commentResolve[1]),
+        decodeURIComponent(commentResolve[2]!),
+        true,
+      );
+      json(res, 200, { ok: true, changed });
+      return true;
+    }
   }
 
   // POST /v1/conversations/{id}/artifacts -- the artifact list's overlay, without a turn.

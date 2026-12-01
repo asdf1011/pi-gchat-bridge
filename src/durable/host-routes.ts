@@ -75,6 +75,18 @@ export function hostRoutes(deps: HostRoutesDeps): RouteTable {
         // conversation. `main.ts` already resolved this for the probes above; passing it is what
         // removes the copy of `defaultSettings()` that was in `chat-host.ts`.
         defaultAgent: { model: deps.model },
+        // The review system's own surface. Wired here rather than in `v1-routes.ts` because the
+        // host is what owns the comment document, the anchors and the subscriber list — the
+        // route is a translation, not an implementation.
+        comments: {
+          add: (owner, input, wroteFrom) => deps.host.addDraftComment(owner, input, wroteFrom),
+          reply: (owner, commentId, text, author, wroteFrom) =>
+            deps.host.addCommentReply(owner, commentId, text, author, wroteFrom),
+          submit: (owner, ids, wroteFrom) => deps.host.submitCommentDrafts(owner, ids, wroteFrom),
+          drafts: (owner, wroteFrom) => deps.host.draftCommentIds(owner, wroteFrom),
+          resolve: (owner, commentId, resolved) =>
+            deps.host.setCommentResolved(owner, commentId, resolved),
+        },
         // The artifact list's overlay, reachable without a turn: the case is a person who knows
         // a file belongs in the drawer and does not want to spend a model turn saying so.
         ...(deps.artifactOverride === undefined ? {} : { artifactOverride: deps.artifactOverride }),
