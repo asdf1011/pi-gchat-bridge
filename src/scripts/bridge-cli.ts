@@ -156,35 +156,64 @@ export async function review(
   // Stable per (conversation, brief): a retry of the same ask is the same submission, so a
   // crash between submitting and seeing the answer does not ask twice.
   const requestId = `review:${conversationId}:${createHash("sha256").update(brief).digest("hex").slice(0, 12)}`;
-  await call(deps, `/v1/conversations/${conversationId}/submissions`, {
+  const asked = (await call(deps, `/v1/conversations/${conversationId}/submissions`, {
     method: "POST",
     body: { text: brief, origin: "cli", requestId },
-  });
+  })) as { submissionId?: number };
   out(`asked ${options.address} to review (conversation ${conversationId})`);
 
+  // Watch the *submission*, not the transcript.
+  //
+  // A submission is admitted when it is accepted and placed when a run picks it up, and polling
+  // the entry log cannot tell either of those from "nothing happened" — which is exactly how the
+  // first version of this waited twenty minutes on thirteen conversations that had never started
+  // a turn. `GET /v1/submissions/{id}` answers both, and its `wait` holds the request open
+  // server-side so the client is not the thing doing the polling.
   const deadline = Date.now() + (options.deadlineMs ?? 30 * 60_000);
   const interval = options.intervalMs ?? 2_000;
+  const submissionId = asked.submissionId;
+  let last: { status?: string; text?: string; reason?: string } = {};
   while (Date.now() < deadline) {
-    const since = state.conversations[key]?.cursor ?? before;
-    const body = (await call(deps, `/v1/conversations/${conversationId}/entries?since=${since}&limit=50`)) as {
-      entries?: CliEntry[];
-    };
-    const rows = body.entries ?? [];
-    for (const entry of rows) {
-      state.conversations[key] = { cursor: entry.entryId };
-      // The review's answer is an assistant entry after the brief; anything else is the
-      // reviewer's own work showing up in its transcript and is not the answer.
-      if (entry.role === "assistant" && entry.text.trim() !== "") {
-        await saveState(statePath, state);
-        out(entry.text.trim());
+    if (submissionId !== undefined) {
+      last = (await call(deps, `/v1/submissions/${submissionId}?wait=10`)) as typeof last;
+      if (last.status === "done") {
+        await advancePastConversation(deps, statePath, conversationId, before);
+        out((last.text ?? "").trim());
         return 0;
       }
+      if (last.status === "unanswered") {
+        out(`the review ended without answering${last.reason === undefined ? "" : `: ${last.reason}`}`);
+        return 1;
+      }
     }
-    if (rows.length > 0) await saveState(statePath, state);
     await new Promise((resolve) => setTimeout(resolve, interval));
   }
-  out("the review did not answer before the deadline");
+  out(
+    "the review did not answer before the deadline" +
+      (last.status === "queued" ? " (the submission was never placed — nothing ran it)" : ""),
+  );
   return 1;
+}
+
+/**
+ * Move this CLI's cursor to the end of a conversation it just watched.
+ *
+ * So the next `tail` or `watch` starts where the review finished rather than replaying it.
+ */
+async function advancePastConversation(
+  deps: CliDeps,
+  statePath: string,
+  conversationId: number,
+  since: number,
+): Promise<void> {
+  const state = await loadState(statePath);
+  const body = (await call(deps, `/v1/conversations/${conversationId}/entries?since=${since}&limit=50`)) as {
+    entries?: CliEntry[];
+  };
+  for (const entry of body.entries ?? []) {
+    state.conversations[String(conversationId)] = { cursor: entry.entryId };
+  }
+  await saveState(statePath, state);
 }
 
 /**
