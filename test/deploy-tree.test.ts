@@ -101,23 +101,36 @@ test("the extracted tree is the revision: no .git, no dist, no runtime state", a
   }
   const dir = tempDir();
   const target = path.join(dir, "deploy", "pi-gchat-bridge");
+  // A data root of its own: the tree is given its environment from there, and a test must not
+  // read the deployment's real one.
+  const data = path.join(dir, "data");
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, ".env.durable"), "BRIDGE_DB=/somewhere/else/bridge.sqlite\nALLOWED_SPACES=\n");
   try {
     // `--no-build` keeps this to the extract-and-link step; installing dependencies is minutes
     // and is not what this is asserting.
-    const { code, out } = await run(["--dir", target, "--no-build", "HEAD"]);
+    const { code, out } = await run(["--dir", target, "--data-root", data, "--no-build", "HEAD"]);
     assert.equal(code, 0, out);
 
     assert.equal(fs.existsSync(path.join(target, ".git")), false, "a deploy is not a clone");
     assert.equal(fs.existsSync(path.join(target, "dist")), false, "dist is built, not deployed");
     // `node_modules` is expected: `--no-build` skips the compiler but still installs, so the
     // tree is runnable. What must not be there is a *copy* of the source tree's 233M, which is
-    // what an `rsync`-style deploy would carry across. Runtime data is deliberately linked —
-    // see the script's STATE section — so what is asserted is that it is a link and not a copy,
-    // because a copy would fork the 168M database while the bridge kept writing to the other one.
-    const dataEntry = path.join(target, "data");
-    if (fs.existsSync(dataEntry)) {
-      assert.ok(fs.lstatSync(dataEntry).isSymbolicLink(), "data is linked to the real one, never copied");
+    // what an `rsync`-style deploy would carry across.
+    //
+    // Nothing in the tree points at the store. A symlink here would be a path that `rm -rf`
+    // follows — deleting a deploy tree recursively would be one `-rf` away from the database —
+    // so the tree carries no `data`, no `sessions`, and no link to either. What it carries is
+    // its own `.env.durable`, written with the paths resolved.
+    for (const name of ["data", "sessions", ".env", ".env.durable.keys"]) {
+      assert.equal(fs.existsSync(path.join(target, name)), false, `${name} must not be in the tree`);
     }
+    const envPath = path.join(target, ".env.durable");
+    assert.ok(fs.existsSync(envPath), "the tree carries its own environment");
+    assert.equal(fs.lstatSync(envPath).isSymbolicLink(), false, "written, not linked");
+    const env = fs.readFileSync(envPath, "utf8");
+    assert.match(env, /^BRIDGE_DB=\//m, "BRIDGE_DB is an absolute path, not whatever the operator last wrote");
+    assert.match(env, /^BRIDGE_LEDGER_PATH=\//m);
 
     // `.env` carries GOOGLE_SERVICE_ACCOUNT_JSON, which the durable engine requires, and
     // `dist/config.js` reads it with dotenv from the tree's cwd. A deploy without it produces a

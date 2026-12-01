@@ -32,6 +32,7 @@
 #
 # Options:
 #   --dir <path>     deploy directory (default /workspace/deploy/pi-gchat-bridge)
+#   --data-root <p>  where the store, sessions and .env.durable live (default /workspace/deploy/data)
 #   --source <path>  the repository to take the revision from (default: this checkout)
 #   --no-build       extract and install, but do not compile
 #   --keep-old       keep the previous tree as <dir>.previous instead of deleting it
@@ -81,6 +82,7 @@ while [ $# -gt 0 ]; do
     --allow-unpushed) ALLOW_UNPUSHED=1 ;;
     --allow-divergent) ALLOW_DIVERGENT=1 ;;
     --dir) shift; [ $# -gt 0 ] || usage "--dir needs a path"; DEPLOY_DIR="$1" ;;
+    --data-root) shift; [ $# -gt 0 ] || usage "--data-root needs a path"; DATA_ROOT="$1" ;;
     --source) shift; [ $# -gt 0 ] || usage "--source needs a path"; SOURCE_DIR="$1" ;;
     -h | --help) sed -n '2,40p' "$SELF" | sed 's/^# \{0,1\}//' | sed '/^set -u$/d'; exit 0 ;;
     -*) usage "unknown option $1 (try --help)" ;;
@@ -281,44 +283,54 @@ fi
 #
 # These are *not* part of a revision and must not be lost by a deploy:
 #
-#   .env.durable     the environment the bridge runs with (PUBSUB_SUBSCRIPTION etc.)
 #   data/            the Pi Durable store (168M), the search index (150M), the ledger,
 #                    backups and logs. This is the bridge's entire history.
 #   sessions/        session files
 #
-# They currently live inside `/workspace/pi-gchat-bridge`. They are linked rather than
-# copied: a deploy must not fork the database, and two copies of a 168M SQLite file
-# diverging silently is the worst possible outcome. A link also means the *source*
-# tree keeps working during the transition, so this does not cut over until the state
-# has actually been moved.
-# The target is created at the *default* path unless `--dir` was given, and creating it here
-# is how a test run against a scratch `--dir` left an empty `/workspace/deploy/data` behind.
-# The staging directory already exists, so nothing needs making unless state is being linked
-# to a path that does not exist yet — which is `move-state-out.sh`'s job, not this one's.
-# `data/` and `sessions/` are looked for in the *data root* first. They used to live inside the
-# checkout and now live beside it (`scripts/move-state-out.sh`), and linking only from the
-# checkout meant a deployed tree got no `data` at all — so the bridge would start, find no
-# database, and create an empty one at `./bridge.sqlite`. It would look healthy and have none of
-# the history. Checked before this ran for real.
-# `DATA_ROOT` *is* the data directory (`/workspace/deploy/data`), so the tree's `data` links to
-# it directly rather than to a `data` inside it. `sessions/` is a subdirectory of it, and
-# `.env.durable` stays beside it. Each has a checkout fallback for a machine that has not been
-# through `move-state-out.sh` yet.
-link_state() {
-  local dest="$1" src destpath
-  destpath="$STAGING/$1"
-  shift
-  for src in "$@"; do
-    # Never link a path to itself: the first run produced `.env.durable -> .env.durable`, because
-    # the staging tree is created before this and a candidate resolved back into it. A self-link
-    # is an ELOOP that surfaces as "file not found" from every reader.
-    [ "$(readlink -f "$src" 2>/dev/null)" = "$(readlink -f "$destpath" 2>/dev/null)" ] && continue
-    if [ -e "$src" ]; then
-      ln -sfn "$src" "$destpath" || die "could not link $dest"
-      return 0
-    fi
-  done
-  return 0
+# They live in `DATA_ROOT` and are **not linked into the tree**. A symlink here would be a
+# path that `rm -rf` follows: every `rm -rf "$DEPLOY_DIR"`, every staging cleanup, every
+# rollback-as-delete is one `-rf` away from the database. The tree also has no reason to
+# hold a second name for it — the process is told where the store is by `BRIDGE_DB` in
+# `.env.durable`, and nothing in the tree's own code reads `./data`.
+#
+# What the tree *does* get is its own `.env.durable`: a copy of the deployment's environment
+# with the paths resolved, so it starts without depending on anything outside itself.
+# --- The tree's environment --------------------------------------------------
+#
+# `.env.durable` is written *into* the tree rather than linked, because a link is a path that
+# outlives the tree it belongs to and the file it pointed at is disposable. The values are the
+# ones the deployment already runs with, with the paths this tree should use; anything the
+# operator set for the bridge is carried over, so a deploy does not silently change behaviour.
+#
+# Precedence, highest first: this script's own `--data-root`, then the deployment's
+# `.env.durable` in `DATA_ROOT`, then the source checkout's (a machine that has not moved its
+# state out yet). `BRIDGE_DB` is always resolved to an absolute path in `DATA_ROOT`, which is
+# the one value a tree must not inherit from wherever the operator happened to edit it.
+write_env() {
+  local out="$STAGING/.env.durable" src="" line
+  [ -d "$DATA_ROOT" ] || die "no data directory at $DATA_ROOT"
+  if [ -f "$DATA_ROOT/.env.durable" ]; then
+    src="$DATA_ROOT/.env.durable"
+  elif [ -f "$SOURCE_DIR/.env.durable" ]; then
+    src="$SOURCE_DIR/.env.durable"
+  else
+    die "no .env.durable in $DATA_ROOT or $SOURCE_DIR"
+  fi
+  # Everything the operator set, except the paths this tree resolves for itself.
+  while IFS= read -r line; do
+    case "$line" in
+      BRIDGE_DB=*|BRIDGE_LEDGER_PATH=*|BRIDGE_TALK_DIR=*) continue ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done < "$src" > "$out"
+  {
+    printf '\n'
+    printf '%s\n' "# Written by scripts/deploy-tree.sh: the paths this tree uses. Not a link -- a"
+    printf '%s\n' "# deployed tree is replaceable, and a link inside it would outlive it."
+    printf 'BRIDGE_DB=%s/bridge.sqlite\n' "$DATA_ROOT"
+    printf 'BRIDGE_LEDGER_PATH=%s/bridge-ledger.json\n' "$DATA_ROOT"
+  } >> "$out"
+  say "wrote .env.durable (BRIDGE_DB=$DATA_ROOT/bridge.sqlite)"
 }
 link_state data "$DATA_ROOT" "$SOURCE_DIR/data"
 link_state sessions "$DATA_ROOT/sessions" "$SOURCE_DIR/sessions"
@@ -348,6 +360,8 @@ say "linked .env ($([ -L "$STAGING/.env" ] && readlink "$STAGING/.env" || echo m
 
 # --- Dependencies and build -------------------------------------------------
 cd "$STAGING" || die "cannot enter $STAGING"
+
+write_env
 
 say "installing dependencies"
 # Full dependencies, not `--omit=dev`: `tsc` is a devDependency, so a production-only
