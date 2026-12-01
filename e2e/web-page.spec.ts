@@ -482,7 +482,7 @@ test("the running tool's line is inside the reply bubble, not floating under it"
   // "Put the bash details inside the response box" is a layout claim, so it is
   // checked as one: the status element's box must be inside the bubble's.
   await stubApi(page, {
-    frames: [{ event: "tool", data: { name: "bash", status: "running", line: "Running: npm run build" } }],
+    frames: [{ event: "tool", data: { name: "bash", status: "running", line: "$ npm run build" } }],
   });
   await page.setViewportSize({ width: 900, height: 600 });
   await page.goto("/7/");
@@ -505,7 +505,7 @@ test("the running tool's line is inside the reply bubble, not floating under it"
   });
 
   expect(geometry, "the live turn must render a bubble containing its status").not.toBeNull();
-  expect(geometry!.text).toBe("Running: npm run build");
+  expect(geometry!.text).toBe("$ npm run build");
   expect(geometry!.inside, "the status must be inside the bubble").toBe(true);
 });
 

@@ -42,13 +42,18 @@ import { shellDetail, toolSummary } from "../shared/tool-line.js";
 export const WEB_RENDER_OPTIONS: RenderOptions = { images: true };
 
 /**
- * What a running tool is doing: the same sentence Chat shows, as plain text.
+ * What a running tool is doing: the command, as plain text.
  *
  * The sentence is `shared/tool-line.ts` — one function, because "which argument is worth showing, and
  * how much of it" is one question. This keeps the syntax the pane needs: plain text inside the bubble
  * rather than Chat markdown, and a shell's leading `cd` turned into a prompt — `/x $ npm run deploy`
  * is shorter than `cd /x && npm run deploy` and reads as the command that is running rather than as
  * instructions for how to reproduce it. Chat keeps the `cd`, because its placeholder is the record.
+ *
+ * No label for a command: the status row draws a dot that *means* running, so `Running: ` in front
+ * of every line would say it a second time. Path-shaped detail keeps the word, because a bare
+ * `/tmp/a.ts` says nothing about what happened to it — same rule as `stream.ts`, decided once in
+ * `shared/tool-line.ts`.
  */
 function toolLine(name: string, args: unknown): string {
   const { label, detail } = toolSummary(name, args);
@@ -57,8 +62,9 @@ function toolLine(name: string, args: unknown): string {
   // Joined from parts rather than written as one template literal with a nested one inside it: that
   // spelling is what the loader the tests run under gets wrong, dropping the prompt so the line read
   // `Running: jj st`. Nothing warned; only the assertion noticed.
-  if (cd === undefined) return [label + ":", PROMPT, rest].join(" ");
-  return [label + ":", cd, PROMPT, rest].join(" ");
+  const head = label ? [label + ":"] : [];
+  if (cd === undefined) return [...head, PROMPT, rest].join(" ");
+  return [...head, cd, PROMPT, rest].join(" ");
 }
 
 /** The sign a shell puts in front of what it is about to run, in place of the `cd` that would be there. */

@@ -1,3 +1,15 @@
+# Run tests with Bazel
+
+**Tests run under Bazel: `bazel test //:name --test_output=errors`. Never `npx tsx --test`, never
+`npm test`, never `npm run test:all` — they are aliases at best and wrong at worst (they miss the
+sandbox, the module graph, and any target added after them).** Details, the benchmark that decides
+this, and the one test that cannot run under Bazel are in "Tests run under Bazel" below.
+
+If a target is missing for a test file you added, add one to `BUILD.bazel` — do not fall back to
+`npx`. If Bazel will not start, say so in your answer and stop; do not silently substitute another
+runner, because a cold server, a broken build file and a missing target all show up as "Bazel was
+inconvenient" and all of them are worth knowing about.
+
 
 ## Conversation artifacts are tracked in jj
 
@@ -44,8 +56,9 @@ npx tsx --test test/deploy-tree.test.ts          # the one that cannot run under
 - **`test/deploy-tree.test.ts` has no Bazel target, on purpose.** It asserts against a real
   `git archive HEAD` of this repository; the test rule stages sources into a temp tree with no
   `.git`, so it fails at "cannot resolve revision 'HEAD'" before reaching an assertion. It also
-  only runs under `npm test` (which enumerates by `readdir`), so `bazel test //...` is 72 targets
-  and the on-disk suite is 73 files. Run it by hand when touching `scripts/deploy-tree.sh`.
+  only runs by hand, so `bazel test //...` is 72 targets and the on-disk suite is 73 files.
+  `bazel/audit.py` knows it by name and does not report it as untargeted. Run it by hand when
+  touching `scripts/deploy-tree.sh`.
 
 - **Bazel, whenever it is available.** The standing rule is that the tests run under Bazel; there
   is no case where `npx` is the better default. Measured on this machine:
@@ -67,9 +80,22 @@ npx tsx --test test/deploy-tree.test.ts          # the one that cannot run under
   are ~13s.
 - **`--test_output=errors` replaces what `npx` gave you.** It prints the failing test's output;
   there is no need to leave Bazel to see a log.
+- **Every test file has a target, and `bazel/audit.py` says when one is missing.** It is the same
+  audit that checks module deps: it reports a `test/*.test.ts` with no `//:name` target and a
+  target whose file is gone. Run it after adding or renaming a test, in the same breath as adding
+  the target.
+- **The package scripts are aliases, not an escape hatch.** `npm test` runs `bazel test //...`, so
+  reaching for it is never wrong — but it is also never *narrower* than Bazel, which is the thing
+  a single failing file needs.
 - **The sandbox is part of the test.** These tests touch temp directories, ports and SQLite. A
   pass outside the sandbox and a failure inside it usually means the test depends on something
   in the shell's state, which is worth knowing.
+- **This checkout cannot currently `bazel build //:dist.tar`** (measured 2026-11-30): the action
+  fails with `Cannot find module '../lib/tsc.js'` — the staged `node_modules/.bin/tsc` has no
+  `typescript` package beside it. That is this checkout's node_modules layout, not the change
+  under test; `bazel test //...` is unaffected, because each test target runs `tsx` directly. Use
+  `npx tsc --noEmit` (or `npm run typecheck`) for a compile check until that is fixed, and do not
+  read the failure as a broken change.
 - **`bazel/audit.py` checks the module graph.** The per-module `deps` are hand-listed from each
   file's imports; the audit reports an import with no dep and a dep with no import. Run it after
   adding an import:

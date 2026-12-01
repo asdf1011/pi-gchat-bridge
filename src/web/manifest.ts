@@ -111,10 +111,15 @@ export function webManifest(input: ManifestInput): string {
       // the webview, outside the web contents, where no manifest can reach it.
       display_override: ["standalone", "minimal-ui"],
       orientation: "any",
-      // Matches `<meta name="theme-color">` and the icon's crust, so the status bar,
-      // the splash and the icon agree instead of showing three different reds.
-      theme_color: "#a51f34",
-      background_color: "#a51f34",
+      // The status bar and the splash: the page's own chrome colour, not the icon's crust red.
+      //
+      // It was the crust, so the icon and the status bar agreed — and the installed app opened
+      // with a red band above a header that already names the conversation, which read as two
+      // title bars. Chrome should look like the page it sits on; the accent stays on the icon.
+      // The light value, because a manifest is read before any stylesheet and a splash that
+      // flickers dark-then-light is worse than one that is simply wrong in dark mode.
+      theme_color: "#ffffff",
+      background_color: "#ffffff",
       lang: "en",
       icons: [
         // The PNGs are what makes this installable on Android. Chrome takes the launcher icon

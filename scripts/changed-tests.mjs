@@ -15,12 +15,13 @@
  *     that file is read at runtime rather than imported, so nothing can prove which tests see it.
  *   - The cache is per checkout (under `node_modules/.cache`), never committed, and never trusted for
  *     a failure: a file that did not pass always runs again.
- *   - `npm run test:all` ignores the cache entirely and runs the suite in isolated processes, which
- *     is what to use before believing a green run.
+ *   - This is not the authority. `bazel test //...` is (see AGENTS.md), and it is what to use before
+ *     believing a green run: this runner has no sandbox, and a file it cannot key always runs.
  *
  * Usage:
- *   node scripts/changed-tests.mjs            # changed files only
- *   node scripts/changed-tests.mjs --all      # everything, cache ignored
+ *   node scripts/changed-tests.mjs            # changed files only (npm run test:changed)
+ *   node scripts/changed-tests.mjs --all      # every file, cache ignored -- for a hunch about the
+ *                                             # cache itself, not for a green run; use Bazel for that
  *   node scripts/changed-tests.mjs --list     # say what would run, run nothing
  *   node scripts/changed-tests.mjs --explain path/to/file   # why is a file being run
  */

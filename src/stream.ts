@@ -25,7 +25,10 @@ export const markers = new Map<string, { owner: object; relocate: () => Promise<
  */
 export function toolStatusLine(toolName: string, args: unknown): string {
   const { label, detail } = toolSummary(toolName, args);
-  return detail ? `_${label}:_ \`${detail}\`` : `_${label}_…`;
+  // No label means the detail *is* a command, and a code span already reads as one: a message that
+  // poked at the agent and showed `npm test` says what it is doing without the word in front of it.
+  if (!detail) return `_${label}_…`;
+  return label ? `_${label}:_ \`${detail}\`` : `\`${detail}\``;
 }
 
 /** Opening fence line (``` or ~~~), used to keep chunks inside valid code blocks. */

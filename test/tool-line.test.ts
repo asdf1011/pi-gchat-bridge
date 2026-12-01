@@ -13,7 +13,7 @@ import { toolStatusLine } from "../src/stream.js";
 
 test("the command wins over the path, and a tool with neither is named", () => {
   assert.deepEqual(toolSummary("bash", { command: "npm test", path: "/x" }), {
-    label: "Running",
+    label: "",
     detail: "npm test",
   });
   assert.deepEqual(toolSummary("read", { path: "/tmp/a.ts" }), { label: "Running read", detail: "/tmp/a.ts" });
@@ -34,7 +34,9 @@ test("a long command is capped, and whitespace is collapsed", () => {
 });
 
 test("the Chat rendering wraps the shared sentence in markdown", () => {
-  assert.equal(toolStatusLine("bash", { command: "npm test" }), "_Running:_ `npm test`");
+  // A command needs no label: a code span in a poked message already reads as one. A tool with no
+  // command to show keeps the word, because then it is all there is.
+  assert.equal(toolStatusLine("bash", { command: "npm test" }), "`npm test`");
   assert.equal(toolStatusLine("read", { path: "/tmp/a.ts" }), "_Running read:_ `/tmp/a.ts`");
   assert.equal(toolStatusLine("todo_write", {}), "_Running todo_write_…");
 });

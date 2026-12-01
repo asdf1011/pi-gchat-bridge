@@ -35,7 +35,16 @@ export function shellDetail(detail: string): { cd?: string; rest: string } {
 }
 
 export interface ToolSummary {
-  /** `Running`, or `Running <tool>` when there is no command to name. */
+  /**
+   * The word that says a tool is *live*: `Running`, or `Running <tool>` when there is no command to
+   * name. Empty for a call that did name a command.
+   *
+   * Empty rather than absent because the two surfaces want different halves of it. The pane draws
+   * the command under a dot that means "running" (see the status row in `web/page.html`), so a
+   * leading `Running:` there is a word doing the dot's job on every turn. Chat has no dot — its
+   * placeholder is a message that must say what it is — so it renders the label, and gets nothing
+   * to render for a command, which is the same decision made once.
+   */
   label: string;
   /** The command or path, whitespace-collapsed and capped. Empty when the tool gave neither. */
   detail: string;
@@ -49,5 +58,5 @@ export function toolSummary(toolName: string, args: unknown): ToolSummary {
   // Backticks are stripped here rather than by each renderer: Chat wraps the detail in a code span, and
   // a stray backtick closes it early and turns the rest of the message into garbage.
   const detail = (command || path).replace(/`/g, "").slice(0, MAX_DETAIL);
-  return { label: command ? "Running" : `Running ${toolName}`, detail };
+  return { label: command ? "" : `Running ${toolName}`, detail };
 }

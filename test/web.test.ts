@@ -149,12 +149,12 @@ test("a tool frame reports the newest unfinished call, and null clears it", asyn
   await attachWebClient(options(fake.seam), 1, c);
 
   fake.push(view("", [{ callId: "1", name: "bash", status: "running", arguments: { command: "sleep 10" } }]));
-  // The same sentence Chat words ("Running: `sleep 10`"), which the pane renders as plain text. The
-  // one difference is the prompt: Chat is a message that reports what is running, the pane is the row
-  // under the answer that says what is being typed, so its commands carry the `$`.
+  // The command, as the pane renders it: plain text, no `Running:` — the status row's dot says that
+  // — and with the `$` a shell prompt would put in front of it. Chat wraps the same command in a code
+  // span instead; each keeps only its own syntax.
   assert.deepEqual(c.sent.at(-1), {
     event: "tool",
-    data: { name: "bash", status: "running", output: undefined, line: "Running: $ sleep 10" },
+    data: { name: "bash", status: "running", output: undefined, line: "$ sleep 10" },
   });
 
   fake.push(view("", [{ callId: "1", name: "bash", status: "done" }]));
@@ -173,13 +173,13 @@ test("a shell that starts by moving is shown as the prompt, not the move", async
 
   // A bare `$` in front of every command, because that is what tells a reader the line is a command
   // rather than more prose from the model.
-  assert.equal(line("jj st"), "Running: $ jj st");
+  assert.equal(line("jj st"), "$ jj st");
   assert.equal(
     line("cd /workspace/deploy && npm run deploy -- --check"),
-    "Running: /workspace/deploy $ npm run deploy -- --check",
+    "/workspace/deploy $ npm run deploy -- --check",
   );
   // Only the leading move is folded; a `cd` in the middle of a pipeline is part of the pipeline.
-  assert.equal(line("a && cd x && b"), "Running: $ a && cd x && b");
+  assert.equal(line("a && cd x && b"), "$ a && cd x && b");
 });
 
 test("a repeated identical command is announced as a new call", async () => {
@@ -205,6 +205,18 @@ test("a repeated identical command is announced as a new call", async () => {
 
   fake.push(view("", call("2", "done")));
   assert.deepEqual(c.sent.at(-1), { event: "tool", data: null }, "and it still clears");
+});
+
+test("a command carries no label, because the dot is the word; a path keeps its tool's name", async () => {
+  // The word that means "running" is the pane's dot, so a command arrives with no label. Path-shaped
+  // detail is the one case that still needs a word: a bare `/tmp/a.ts` says nothing about what
+  // happened to it. The frame carries the server's wording; the page does not re-decide it.
+  const fake = fakeSeam({ snapshot: view("") });
+  const c = client();
+  await attachWebClient(options(fake.seam), 1, c);
+
+  fake.push(view("", [{ callId: "1", name: "read", status: "running", arguments: { path: "/tmp/a.ts" } }]));
+  assert.deepEqual((c.sent.at(-1)!.data as { line: string }).line, "Running read: $ /tmp/a.ts");
 });
 
 test("a second client is independent of the first", async () => {

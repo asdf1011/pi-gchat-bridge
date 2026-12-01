@@ -9,7 +9,14 @@ Reports, for every target:
 
   * an import with no `deps` entry   -- the edge is missing;
   * a `deps` entry with no import    -- the edge is false, and costs a needless rebuild;
-  * an external package not listed in `npm`.
+  * an external package not listed in `npm`;
+  * a `test/*.test.ts` with no `//:name` rule -- a test nobody runs under Bazel;
+  * a `node_test` whose file is gone  -- a target that names a file that is not there.
+
+The last two are the ones that turn "run the tests under Bazel" from advice into a fact. A
+test file with no target is skipped by `bazel test //...` and passes nothing; the only way it
+gets noticed is somebody remembering, and the audit is that memory. `test/deploy-tree.test.ts`
+is exempt by name, for the reason `BUILD.bazel` gives beside the other targets.
 
 Run from the repository root:
 
@@ -139,6 +146,43 @@ def targets():
     return found
 
 
+# A test file deliberately without a Bazel target. One, and the reason is in BUILD.bazel: it
+# asserts against a real `git archive HEAD`, which the test rule's staged tree does not have.
+UNTARGETED_TESTS = {"test/deploy-tree.test.ts"}
+
+
+def node_tests():
+    """Every `node_test` in the root BUILD, as (name, test file)."""
+    build = os.path.join(ROOT, "BUILD.bazel")
+    text = open(build).read()
+    found = []
+    for match in re.finditer(r'(?ms)^node_test\(\s*name = "([^"]+)",$.*?^\),?$', text):
+        body = match.group(0)
+        test = re.search(r'test = "([^"]+)"', body)
+        found.append((match.group(1), test.group(1) if test else None))
+    return found
+
+
+def test_target_problems():
+    """Test files with no target, and targets whose file is gone."""
+    problems = []
+    test_dir = os.path.join(ROOT, "test")
+    on_disk = {
+        "test/" + name
+        for name in os.listdir(test_dir)
+        if name.endswith(".test.ts")
+    }
+    targeted = {path for _name, path in node_tests() if path}
+    for path in sorted(on_disk - targeted - UNTARGETED_TESTS):
+        problems.append("%s: no Bazel target (add a node_test to BUILD.bazel)" % path)
+    for path in sorted(targeted - on_disk):
+        problems.append("%s: named by a node_test that no longer exists" % path)
+    # An exemption for a file that has come back is a stale exception, not a pass.
+    for path in sorted((targeted & UNTARGETED_TESTS)):
+        problems.append("%s: exempted from the target check but has a target" % path)
+    return problems
+
+
 def main():
     fix = "--fix" in sys.argv
     problems = 0
@@ -164,8 +208,13 @@ def main():
             problems += 1
             print("%s: npm never imported %s" % (rel, ", ".join(sorted(npm_false))))
 
+    for problem in test_target_problems():
+        problems += 1
+        print(problem)
+
     checked = len([t for t in targets() if t["src"]])
-    print("\n%d targets checked, %d problems" % (checked, problems))
+    print("\n%d targets checked, %d test files targeted, %d problems"
+          % (checked, len(node_tests()), problems))
     return 1 if problems and not fix else 0
 
 
