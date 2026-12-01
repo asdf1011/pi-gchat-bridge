@@ -36,6 +36,13 @@
 #   --no-build       extract and install, but do not compile
 #   --keep-old       keep the previous tree as <dir>.previous instead of deleting it
 #   --allow-unpushed deploy a revision that is on no remote branch (recorded; see below)
+#   --allow-divergent  deploy even if the revision does not descend from the live one
+#
+# It refuses a revision that does not descend from the one currently deployed. A deploy
+# replaces the tree that runs, so an unrelated revision would drop whatever is live now --
+# silently, with a green build and a healthy bridge. That is the worst shape of failed
+# deploy, so it is a refusal here rather than a thing to remember. Overridable with
+# --allow-divergent when the drop is deliberate.
 #
 # What it does *not* do: it does not restart anything, and it does not touch runtime
 # state. State lives outside the deploy directory on purpose -- see STATE below.
@@ -56,6 +63,8 @@ KEEP_OLD=0
 # Set by --allow-unpushed: a person has decided a revision that is on no remote branch may be
 # deployed anyway. There is no way for an agent to reach for this without being asked.
 ALLOW_UNPUSHED=0
+# Set by --allow-divergent: a person has decided that dropping the live change is intended.
+ALLOW_DIVERGENT=0
 
 say() { echo "deploy-tree: $*"; }
 # Exit codes: 2 for a usage error (the caller asked for something wrong, nothing was touched),
@@ -70,6 +79,7 @@ while [ $# -gt 0 ]; do
     --no-build) BUILD=0 ;;
     --keep-old) KEEP_OLD=1 ;;
     --allow-unpushed) ALLOW_UNPUSHED=1 ;;
+    --allow-divergent) ALLOW_DIVERGENT=1 ;;
     --dir) shift; [ $# -gt 0 ] || usage "--dir needs a path"; DEPLOY_DIR="$1" ;;
     --source) shift; [ $# -gt 0 ] || usage "--source needs a path"; SOURCE_DIR="$1" ;;
     -h | --help) sed -n '2,40p' "$SELF" | sed 's/^# \{0,1\}//' | sed '/^set -u$/d'; exit 0 ;;
