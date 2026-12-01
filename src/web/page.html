@@ -16,7 +16,16 @@
   app is.
 -->
 <title>pi bridge</title>
-<meta name="theme-color" content="#a51f34">
+<!--
+  The status bar and the splash background: a chrome colour, not an accent.
+
+  This was the cherry crust red, chosen to match the icon — and on a phone it painted a ~90px
+  red band across the top of the installed app. It sat above a header that already names the
+  conversation, so the first thing on screen was two title bars and a band of somebody else's
+  colour. Light and dark are the page's own chrome colours; the icon keeps its crust red.
+-->
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1b1c1f" media="(prefers-color-scheme: dark)">
 <!--
   Resolve everything against this document's own URL, not the origin root. The
   page may be served at /web/ directly or behind a reverse proxy at /pi/, and a
@@ -82,8 +91,8 @@
          /* Installed on Android the page paints under the status bar and the gesture
             bar, so the column has to keep its content out from under both. Zero in a
             browser tab, where the browser already did this. */
-         padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0
-                  env(safe-area-inset-left, 0px);
+         padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+                  env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
          /* Antialiased so the modern faces don't read as chunky on macOS. */
          -webkit-font-smoothing: antialiased; }
   /* One exception to the fixed-height column: the index is a document, so the
@@ -99,7 +108,11 @@
   #app[hidden] { display: none; }
   /* Header, log and composer share one column so the title sits over the
      conversation rather than off at the edge of a wide window. */
+  /* Sticky at the top: the header names the conversation, so it should not scroll away, and a
+     document that moves under the reader (keyboard open, toolbar collapsing) must not take it
+     with it. The header and the composer are the two fixed edges; the log between them scrolls. */
   #conv-header { display: flex; align-items: center; gap: .5rem; flex: none;
+    position: sticky; top: 0; z-index: 3; background: Canvas;
     padding: .35rem max(.6rem, calc((100% - var(--content)) / 2));
     border-bottom: 1px solid #8884; }
   #conv-header #back { text-decoration: none; color: inherit; font-size: 1.15rem;
@@ -182,6 +195,9 @@
     --control: #dfe8fb; --control-ink: #16244a; --control-hover: #cfdcf9;
     --radius-control: 1.5rem;   /* a pill: the composer's shape */
     --radius-inner: .5rem;      /* the notch on the trailing edge */
+    /* The status row's live dot: "this is running" is what green means everywhere else, and it
+       is the only signal on the line that a tool is live — the line says what, never that. */
+    --live: #17a673;
     /* The row's control height. A starting value only: `matchControlHeight()`
        overwrites it with the box's measured resting height on first paint, so the
        buttons follow the box instead of a number that drifts from it. */
@@ -191,6 +207,8 @@
     --accent: #3d6ee8; --accent-ink: #fff; --accent-hover: #4a7bf5;
     --control: #223350; --control-ink: #dde6fb; --control-hover: #2b3f61;
     --bubble-code: #1b1c1f;
+    /* Lifted, because #17a673 on a dark bubble is a dark smudge rather than a light. */
+    --live: #2fd39a;
   } }
   #log .msg { display: flex; gap: .55rem; margin: 0 0 .9rem; align-items: flex-start; }
   #log .msg.me { flex-direction: row-reverse; }
@@ -250,6 +268,18 @@
      cancels that, so its first character sits in the same column as the text above it. */
   #log .bubble .status { font: .82em var(--mono);
     padding-left: .06em; opacity: .75; white-space: pre-wrap; word-break: break-word; }
+  /* A tool that is running, marked by a dot rather than by the word: green while the call is
+     live, gone when it ends, and pulsing so the signal does not depend on colour alone. */
+  #log .bubble .status.tool::before { content: ''; display: inline-block;
+    width: .5em; height: .5em; margin-right: .55em; border-radius: 50%;
+    background: var(--live); vertical-align: baseline; }
+  @media (prefers-reduced-motion: no-preference) {
+    #log .bubble .status.tool::before { animation: live 1.4s ease-in-out infinite; }
+  }
+  @keyframes live {
+    0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 color-mix(in srgb, var(--live) 55%, transparent); }
+    50% { transform: scale(1.15); box-shadow: 0 0 0 .3em color-mix(in srgb, var(--live) 0%, transparent); }
+  }
   #log .bubble .status + * { margin-top: .5rem; }
   /* The live turn, in the order it was said: what the turn has already covered, then
      the message being generated, then the status line. Each is its own block so a
@@ -292,14 +322,18 @@
   #tool { padding: .25rem 1rem; font: 12px var(--mono); opacity: .7; min-height: 1.6em; }
   /* The button sits on the baseline of the box, not stretched to its full
      height, so a grown textarea does not drag it into a tall slab. */
+  /* `flex: none` so the composer keeps its height and the log gives up space instead; sticky for
+     the same reason as the header. Opaque, so content scrolling under it does not show through. */
   form { display: flex; gap: .5rem; border-top: 1px solid #8883; align-items: flex-end;
-    padding: .75rem max(.75rem, calc((100% - var(--content)) / 2)); }
+    flex: none; position: sticky; bottom: 0; z-index: 3; background: Canvas;
+    padding: .75rem max(.75rem, calc((100% - var(--content)) / 2));
+    padding-bottom: max(.75rem, env(safe-area-inset-bottom, 0px)); }
   /* Controls sit on the box's baseline at its resting height, and stay there as it
      grows. `--control-h` is measured from the box itself (see `matchControlHeight`)
      rather than guessed: a textarea's height comes from its line-height, padding
      and an inline height set by `fitBox`, so any constant drifts the moment the
      font or the padding changes — which is how the row ended up ragged twice. */
-  form > button, #send-group { min-height: var(--control-h); }
+  #send-group { min-height: var(--control-h); }
   /* The box is shaped like the message it becomes: same colour, radius and
      padding as a `me` bubble, with the tighter corner on the trailing side. The
      send button matches it, so the composer and the sent message read as the
@@ -328,17 +362,22 @@
     color: inherit; background: var(--bubble-me); border: 0; border-radius: 1rem;
     border-top-right-radius: .3rem; cursor: pointer; }
   button:hover { filter: brightness(.96); }
-  /* A control in the composer row: the neutral pill, sized and rounded the same
-     as the box it sits beside. The attach button is the one that got this wrong
-     — a smaller radius and a different height, so it looked borrowed from another
-     part of the page. */
-  form > button {
+  /* The field is the box and whatever acts on it. */
+  #field { position: relative; flex: 1; min-width: 0; display: flex; }
+  #field textarea { flex: 1; min-width: 0; }
+  #text { padding-right: 3.4rem; }
+  /* Attach: inside the box, centred against the first line rather than pinned to the foot —
+     bottom-anchored it drifted away from the text as the box grew. `top` is the box's own
+     padding plus half a line, so it tracks the line height instead of a guessed constant. */
+  #attach { position: absolute; right: .35rem; top: calc(.7rem + .75em); transform: translateY(-50%);
+    width: 2.6rem; height: 2.6rem;
     display: flex; align-items: center; justify-content: center;
-    background: var(--control); color: var(--control-ink);
-    border-radius: var(--radius-control); border-top-right-radius: var(--radius-inner);
-    padding: 0; width: var(--control-h); font-size: 1.1rem; line-height: 1;
-  }
-  form > button:hover { filter: none; background: var(--control-hover); }
+    padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+    background: transparent; color: color-mix(in srgb, var(--control-ink) 70%, transparent); }
+  #attach svg { width: 1.5rem; height: 1.5rem; }
+  #attach:hover { background: color-mix(in srgb, var(--control-ink) 12%, transparent); }
+  #attach:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    outline-offset: -2px; }
   /* Artifacts: a floating toggle and a drawer that is hidden until asked for.
      The pane is an iframe on the artifact origin — a different origin, so it is
      sandboxed there and cannot reach this page's DOM or cookies. */
@@ -424,11 +463,6 @@
   #attachments figure > button { position: absolute; top: -.4rem; right: -.4rem; padding: 0;
     width: 1.25rem; height: 1.25rem; font-size: .7rem; line-height: 1; border-radius: 50%;
     border: 1px solid #8886; background: Canvas; cursor: pointer; }
-  /* Attach: the file picker's button, shaped like the send button beside it. */
-  /* The attach button is a square the height of the box now (see `form > button`),
-     so it is sized by `width`, not by padding. Kept as its own rule for the icon
-     size, which padding cannot express. */
-  #attach { font-size: 1.1rem; }
   /* Send, split: the label sends, the caret opens the format menu.
      One control, not two, because sending is the action and the format is a
      property *of* it — a separate pill beside Send made them look like siblings
@@ -1020,7 +1054,9 @@
     textarea { padding: .6rem .8rem; }
     button { padding: .55rem .85rem; }
     #attachments img { height: 3.2rem; }
-    #attach { font-size: 1rem; }
+    /* Thumb-sized even though the box is narrower here; the icon shrinks, the button does not. */
+    #attach { width: 2.6rem; height: 2.6rem; }
+    #attach svg { width: 1.4rem; height: 1.4rem; }
     /* The picker becomes a sheet: full width, up from the bottom edge, tall
        enough to be a list rather than a peek. Anchoring it to a button is
        pointless under a thumb, and a 60vh box floating mid-screen wastes the
@@ -1139,13 +1175,27 @@
     <div id="attachments" hidden></div>
     <p id="attach-notice" hidden role="status" aria-live="polite"></p>
     <form id="send">
-      <textarea id="text" placeholder="Message…" aria-label="Message this conversation"></textarea>
-      <!-- The file picker behind the attach button: hidden, but still focusable
-           via the label-free button that opens it, so the keyboard path is not
-           lost. `accept` filters the dialog; the type is checked again on the
-           way in, because a picker's filter is a hint, not a guarantee. -->
-      <input id="attach-input" type="file" accept="image/*" multiple hidden>
-      <button id="attach" type="button" title="Attach an image" aria-label="Attach an image">📎</button>
+      <!-- The field: the box, and the one control that acts on the box rather than on the
+           message. The attach button sits inside it, trailing edge, because attaching is
+           something you do to the message you are writing — beside the box it was a third pill
+           competing with Send for a row with no width to spare. -->
+      <div id="field">
+        <textarea id="text" placeholder="Message…" aria-label="Message this conversation"></textarea>
+        <!-- The file picker behind the attach button: hidden, but still focusable
+             via the label-free button that opens it, so the keyboard path is not
+             lost. `accept` filters the dialog; the type is checked again on the
+             way in, because a picker's filter is a hint, not a guarantee. -->
+        <input id="attach-input" type="file" accept="image/*" multiple hidden>
+        <!-- A stroke icon, not the 📎 emoji: the emoji cannot take the box's ink colour, renders
+             differently on every platform, and at this size reads as a smudge. -->
+        <button id="attach" type="button" title="Attach an image" aria-label="Attach an image">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M20.5 11.5 12 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.5 17.9a1.7 1.7 0 0 1-2.4-2.4l8-8"
+                  fill="none" stroke="currentColor" stroke-width="1.8"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </div>
       <!-- Send, with the format behind a caret on its trailing edge: a split
            button. Sending is what the button is for, so it stays one button and
            keeps its size; what will answer is a property *of* sending, which is
@@ -2186,6 +2236,8 @@ function paint() {
     // `applyView` clears — whichever of the two frames arrives last, the pane cannot
     // show a dead command.
     const running = statusLine && !turnEnded ? statusLine : '';
+    // `tool` is the dot: it marks the live call, so it belongs only on the line that *is* a call.
+    if (running) status.classList.add('tool');
     status.textContent = running || (busy && !liveText ? 'thinking…' : '');
     if (status.textContent) bubble.append(status);
     log.append(row);
