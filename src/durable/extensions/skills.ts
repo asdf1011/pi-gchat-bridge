@@ -37,7 +37,7 @@ export interface SkillSources {
   /** Defaults to pi's own config directory (`~/.pi/agent`). */
   agentDir?: string;
   /**
-   * Extra directories to read skills from, ahead of the default locations.
+   * Extra directories to read skills from, alongside the default locations.
    *
    * Why this exists: `~/.pi/agent` is the container's writable layer, not a bind mount, so
    * a skill written there does not survive a recreate unless the container was committed
