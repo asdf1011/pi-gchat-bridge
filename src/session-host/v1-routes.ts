@@ -68,6 +68,19 @@ export interface V1Deps {
    * start. A caller that says nothing gets the default; a caller that cares says so.
    */
   defaultAgent?: { model: { provider: string; modelId: string }; thinkingLevel?: string };
+  /**
+   * Add or remove one path in a conversation's artifact list.
+   *
+   * The protocol's half of the overlay the `artifact_list` tool writes: a person who knows a
+   * file belongs in the drawer should not have to spend a model turn saying so. Absent means the
+   * deployment has no artifact list, and the route is a 501 rather than a 404 — "not here" and
+   * "not configured" are different answers, and a caller that got one should not retry the other.
+   */
+  artifactOverride?: (
+    conversationId: number,
+    action: "add" | "remove",
+    path: string,
+  ) => Promise<{ ok: true; path: string } | { ok: false; error: string }>;
 
 }
 
@@ -535,6 +548,47 @@ export async function handleV1(
       return true;
     }
     json(res, 202, { ok: true, submissionId: result.submissionId });
+    return true;
+  }
+
+  // POST /v1/conversations/{id}/artifacts -- the artifact list's overlay, without a turn.
+  //
+  // Named like the conversation-scoped routes above rather than under a second prefix: it is one
+  // more thing you can do to a conversation, and a caller that already knows the id should not
+  // have to learn where the artifacts live.
+  const artifactEdit = /^\/v1\/conversations\/(\d+)\/artifacts$/.exec(url.pathname);
+  if (req.method === "POST" && artifactEdit) {
+    if (deps.artifactOverride === undefined) {
+      json(res, 501, { ok: false, error: "this deployment does not serve artifact lists" });
+      return true;
+    }
+    // The shared reader, like every other POST here: a body that is not JSON and one that is
+    // too large are different refusals, and `readJsonBody` already names both.
+    const parsed = await readJsonBody(req, 64 * 1024);
+    if (!parsed.ok) {
+      const failure = bodyFailure(parsed.reason);
+      json(res, failure.status, { ok: false, error: failure.error });
+      return true;
+    }
+    const body = parsed.value as { action?: unknown; path?: unknown };
+    const action = body.action;
+    const target = body.path;
+    if (action !== "add" && action !== "remove") {
+      json(res, 400, { ok: false, error: 'action must be "add" or "remove"' });
+      return true;
+    }
+    if (typeof target !== "string" || target.trim() === "") {
+      json(res, 400, { ok: false, error: "path must be a non-empty string" });
+      return true;
+    }
+    const result = await deps.artifactOverride(Number(artifactEdit[1]), action, target);
+    if ("error" in result) {
+      // The caller's mistake (outside the roots, another conversation's directory, no such
+      // file), so a 400 with the reason rather than a 500 with no reason.
+      json(res, 400, { ok: false, error: result.error });
+      return true;
+    }
+    json(res, 200, { ok: true, path: result.path });
     return true;
   }
 

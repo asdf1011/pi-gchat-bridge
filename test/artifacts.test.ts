@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  additionRefusal,
+  applyOverrides,
   artifactKeyFor,
   artifactRoots,
   canonicalPath,
@@ -293,4 +295,103 @@ test("redaction is applied on the way out", () => {
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+// --- The authored overlay ----------------------------------------------------
+//
+// The list is inferred twice (tool calls and a filesystem walk). These are the cases where
+// both inferences were wrong: a file copied by a command the walk skipped, and a file that
+// was listed but does not belong. `applyOverrides` is the last word on the list, so what it
+// does with a path is what the drawer shows.
+
+test("an added file joins the list, with no counts and no turn to link to", () => {
+  const dir = tempDir();
+  const at = path.join(dir, "shot.png");
+  fs.writeFileSync(at, "x");
+  const listed = applyOverrides([], { add: [{ path: at, by: "agent", at: 1 }], remove: [] }, [dir]);
+  assert.equal(listed.length, 1);
+  assert.deepEqual(listed[0], { key: "shot.png", root: dir, path: at, wrote: 0, edited: 0 });
+});
+
+test("an addition the derivation already has keeps its counts", () => {
+  const dir = tempDir();
+  const at = path.join(dir, "a.md");
+  fs.writeFileSync(at, "x");
+  const derived = [{ key: "a.md", root: dir, path: at, wrote: 2, edited: 1, entryId: 9 }];
+  const listed = applyOverrides(derived, { add: [{ path: at, by: "agent", at: 1 }], remove: [] }, [dir]);
+  assert.deepEqual(listed, derived, "the tool call is the better account of the same file");
+});
+
+test("a removed path is gone, whatever else names it", () => {
+  const dir = tempDir();
+  const at = path.join(dir, "log.txt");
+  fs.writeFileSync(at, "x");
+  const derived = [{ key: "log.txt", root: dir, path: at, wrote: 1, edited: 0 }];
+  // Both ledgers name it, and a removal wins over both — including over an addition, which
+  // is what "remove" has to mean for it to be a decision rather than a filter.
+  const listed = applyOverrides(
+    derived,
+    { add: [{ path: at, by: "agent", at: 2 }], remove: [{ path: at, by: "user", at: 3 }] },
+    [dir],
+  );
+  assert.deepEqual(listed, []);
+});
+
+test("added and then removed is removed; removed and then added back is listed", () => {
+  const dir = tempDir();
+  const at = path.join(dir, "b.md");
+  fs.writeFileSync(at, "x");
+  const removedLast = applyOverrides(
+    [],
+    { add: [{ path: at, by: "agent", at: 1 }], remove: [{ path: at, by: "agent", at: 2 }] },
+    [dir],
+  );
+  assert.deepEqual(removedLast, []);
+  // The store keeps one entry per path per side, so the order of the two lists is not
+  // meaningful; the removal is what a "remove" means.
+  const addedLast = applyOverrides(
+    [],
+    { add: [{ path: at, by: "agent", at: 5 }], remove: [] },
+    [dir],
+  );
+  assert.equal(addedLast.length, 1);
+});
+
+test("an addition outside every root, or of a file that is gone, is dropped rather than offered", () => {
+  const dir = tempDir();
+  const outside = path.join(os.tmpdir(), `pi-artifacts-outside-${process.pid}.txt`);
+  fs.writeFileSync(outside, "x");
+  try {
+    // The list is the allow-list the viewer serves from: an entry outside the roots would
+    // be a link that cannot be answered.
+    assert.deepEqual(applyOverrides([], { add: [{ path: outside, by: "agent", at: 1 }], remove: [] }, [dir]), []);
+  } finally {
+    fs.unlinkSync(outside);
+  }
+  const gone = path.join(dir, "never-written.png");
+  assert.deepEqual(applyOverrides([], { add: [{ path: gone, by: "agent", at: 1 }], remove: [] }, [dir]), []);
+});
+
+test("adding is refused with a reason a model can act on", () => {
+  const dir = tempDir();
+  const artifacts = path.join(dir, "artifacts");
+  const mine = path.join(artifacts, "conversation", "7");
+  const theirs = path.join(artifacts, "conversation", "8");
+  fs.mkdirSync(mine, { recursive: true });
+  fs.mkdirSync(theirs, { recursive: true });
+  const ok = path.join(mine, "a.md");
+  const other = path.join(theirs, "b.md");
+  fs.writeFileSync(ok, "x");
+  fs.writeFileSync(other, "x");
+  const roots = [dir, artifacts];
+
+  assert.equal(additionRefusal(ok, 7, roots, artifacts), undefined);
+  assert.equal(additionRefusal("", 7, roots, artifacts), "no path given");
+  assert.equal(additionRefusal("relative/a.md", 7, roots, artifacts), "the path has to be absolute");
+  assert.match(additionRefusal(path.join(dir, "missing.md"), 7, roots, artifacts)!, /no such file/);
+  assert.match(additionRefusal("/etc/hostname", 7, roots, artifacts)!, /outside the directories/);
+  // The whole point of the rule: publishing another conversation's file is not an addition.
+  assert.match(additionRefusal(other, 7, roots, artifacts)!, /another conversation/);
+  // ...but its own directory is fine, artifacts tracking or not.
+  assert.equal(additionRefusal(ok, 7, roots, undefined), undefined);
 });

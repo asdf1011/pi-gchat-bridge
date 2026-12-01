@@ -35,6 +35,17 @@ export interface HostRoutesDeps {
   /** Where the Chat adapter listens, for the `/notify` tombstone's hint. */
   chatPort: number;
   model: { provider: string; modelId: string };
+  /**
+   * Add or remove one path in a conversation's artifact list, when artifacts are tracked.
+   *
+   * Passed through to `/v1` rather than served here: the overlay is one more thing you can do to a
+   * conversation, and a caller that already knows the id should not have to learn a second prefix.
+   */
+  artifactOverride?: (
+    conversationId: number,
+    action: "add" | "remove",
+    path: string,
+  ) => Promise<{ ok: true; path: string } | { ok: false; error: string }>;
 }
 
 const json = (res: http.ServerResponse, status: number, body: unknown): void => {
@@ -64,6 +75,9 @@ export function hostRoutes(deps: HostRoutesDeps): RouteTable {
         // conversation. `main.ts` already resolved this for the probes above; passing it is what
         // removes the copy of `defaultSettings()` that was in `chat-host.ts`.
         defaultAgent: { model: deps.model },
+        // The artifact list's overlay, reachable without a turn: the case is a person who knows
+        // a file belongs in the drawer and does not want to spend a model turn saying so.
+        ...(deps.artifactOverride === undefined ? {} : { artifactOverride: deps.artifactOverride }),
         ...(deps.config.webToken ? { token: deps.config.webToken } : {}),
       })
     ) {

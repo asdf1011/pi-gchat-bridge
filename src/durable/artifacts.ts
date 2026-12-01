@@ -26,6 +26,7 @@
 import fs, { existsSync } from "node:fs";
 import path from "node:path";
 
+import type { ConversationOverrides } from "./artifact-overrides-doc.js";
 import type { ObservedFile } from "./observed-files.js";
 
 /** The slice of an entry this module reads. Structural, so tests need no harness. */
@@ -262,6 +263,87 @@ export function mergeArtifacts(
  */
 export function presentArtifacts(files: readonly ArtifactFile[]): ArtifactFile[] {
   return files.filter((file) => existsSync(file.path));
+}
+
+/**
+ * The list after the conversation's own additions and removals.
+ *
+ * Applied last, because an override is the one entry nothing else can argue with: an
+ * `add` is a path something inferred *should* have found and did not, so it matters
+ * only if it survives the merge; a `remove` is a decision, so it wins over a tool call,
+ * a walk, and a later `add` alike.
+ *
+ * An addition is filtered rather than trusted. It has to key inside a root — the list is
+ * the allow-list the viewer reads from, so an entry in it has to be servable — and it has
+ * to exist, for the same reason `presentArtifacts` drops a file that was renamed: an entry
+ * that answers `unreadable` is a link to a 404.
+ *
+ * Counts are zero on an addition, like an observed file's: a path somebody named says
+ * nothing about how many times it was written. `entryId` is absent for the same reason —
+ * there is no turn to link back to.
+ */
+export function applyOverrides(
+  files: readonly ArtifactFile[],
+  overrides: ConversationOverrides | undefined,
+  roots: readonly string[],
+): ArtifactFile[] {
+  if (!overrides || (overrides.add.length === 0 && overrides.remove.length === 0)) return [...files];
+  const gone = new Set(overrides.remove.map((entry) => canonicalPath(entry.path)));
+  const merged = new Map<string, ArtifactFile>();
+  for (const file of files) {
+    const canonical = canonicalPath(file.path);
+    if (gone.has(canonical)) continue;
+    merged.set(canonical, file);
+  }
+  // Oldest first, so a file added, removed, and added again ends up where the last
+  // addition put it and is not skipped by the `has` check below.
+  for (const entry of [...overrides.add].sort((a, b) => a.at - b.at)) {
+    const keyed = artifactKeyFor(entry.path, roots);
+    if (keyed === undefined) continue; // outside every root: not ours to serve
+    const canonical = canonicalPath(entry.path);
+    if (gone.has(canonical)) continue;
+    if (merged.has(canonical)) continue; // derived already; keep its counts
+    if (!existsSync(entry.path)) continue; // renamed or deleted since it was named
+    merged.set(canonical, { key: keyed.key, root: keyed.root, path: entry.path, wrote: 0, edited: 0 });
+  }
+  return [...merged.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
+/**
+ * Why a path cannot be added, or `undefined` when it can.
+ *
+ * Checked on the way *in* — before anything is stored — rather than only on the way
+ * out, so a refusal is a tool result the model can act on ("that is outside the
+ * artifacts root") instead of a file that silently never appears.
+ *
+ * The conversation-directory rule is the one that matters: the per-conversation
+ * directories live inside the artifacts root, so without it a conversation could add
+ * another conversation's files to its own list and then comment on them.
+ */
+export function additionRefusal(
+  candidate: string,
+  conversationId: number,
+  roots: readonly string[],
+  artifactsDir: string | undefined,
+): string | undefined {
+  const named = candidate.trim();
+  if (named === "") return "no path given";
+  if (!path.isAbsolute(named)) return "the path has to be absolute";
+  const canonical = canonicalPath(named);
+  if (artifactKeyFor(canonical, roots) === undefined) {
+    return `outside the directories a conversation may serve (${roots.join(", ")})`;
+  }
+  if (artifactsDir !== undefined && artifactsDir !== "") {
+    const base = canonicalPath(path.join(artifactsDir, "conversation"));
+    if (isInsideRoot(base, canonical)) {
+      const [owner] = path.relative(base, canonical).split(path.sep);
+      if (owner !== undefined && owner !== String(conversationId)) {
+        return "that file belongs to another conversation";
+      }
+    }
+  }
+  if (!existsSync(canonical)) return "no such file";
+  return undefined;
 }
 
 export interface ReadArtifactOptions {

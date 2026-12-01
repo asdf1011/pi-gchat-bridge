@@ -152,6 +152,10 @@ async function main(): Promise<void> {
     // conversation's artifacts.
     skipRoots: config.artifactSkipRoots,
     artifactRepoFor,
+    // The overlay's paths are checked against the same roots the viewer resolves keys
+    // under: a file the tool accepts but the viewer refuses would be a file that appears
+    // in the drawer and then answers 404.
+    withOverrides: (conversationId, files) => host.applyArtifactOverrides(conversationId, files),
     // A steer is placed at the round's boundary, so a tool that never returns holds
     // it forever. This is the cap the SDK bridge had as `redirect()`; see
     // `durable/steer-watch.ts`. `BRIDGE_STEER_WAIT_MS`, 10s unless set.
@@ -230,6 +234,9 @@ async function main(): Promise<void> {
           config,
           chatPort,
           model: defaultModel,
+          ...(config.artifactsDir === ""
+            ? {}
+            : { artifactOverride: (id, action, file) => host.setArtifactOverrideAsUser(id, action, file) }),
         }),
         trustedProxy: config.trustedProxy,
         warn: (line) => logger.warn(line),

@@ -108,6 +108,15 @@ export interface InProcessOptions {
    * artifact list with 169 files nobody wrote.
    */
   skipRoots?: readonly string[];
+  /**
+   * How an artifact key is spelled, including the overlay a conversation may have added
+   * or removed. Defaults to the derived list alone.
+   *
+   * A knob rather than an argument because two callers need the same answer — the seam's
+   * `artifacts()` and the revision pins written after a turn — and a pin's key has to be
+   * the key this list would have given, or the pin opens nothing.
+   */
+  withOverrides?: (conversationId: number, files: readonly ArtifactFile[]) => Promise<readonly ArtifactFile[]>;
   /** Chord context for host calls; defaults to the host's. */
   context?: Context;
   /**
@@ -233,9 +242,14 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       // turns: `bash` edits leave no path in the transcript to derive from.
       // `presentArtifacts`: a file the transcript names may since have been renamed
       // or deleted, and offering it is offering a 404.
-      return presentArtifacts(
+      const merged = presentArtifacts(
         mergeArtifacts(derived, await host.observedFiles(conversationId), options.roots),
       );
+      // Last, because an addition or a removal is authored: something inferred should have
+      // found the file and did not, or a person decided it does not belong.
+      return options.withOverrides
+        ? await options.withOverrides(conversationId, merged)
+        : merged;
     } finally {
       opened.dispose();
     }

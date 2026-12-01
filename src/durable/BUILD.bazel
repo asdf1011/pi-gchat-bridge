@@ -34,6 +34,11 @@ ts_module(
 )
 
 ts_module(
+    name = "artifact-overrides-doc",
+    src = "artifact-overrides-doc.ts",
+)
+
+ts_module(
     name = "artifact-revisions",
     src = "artifact-revisions.ts",
 )
@@ -50,6 +55,7 @@ ts_module(
     name = "artifacts",
     src = "artifacts.ts",
     deps = [
+        "//src/durable:artifact-overrides-doc",
         "//src/durable:observed-files",
     ],
 )
@@ -112,6 +118,7 @@ ts_module(
     src = "host.ts",
     deps = [
         "//src/durable/extensions:artifact-guidance",
+        "//src/durable/extensions:artifact-list-tools",
         "//src/durable/extensions:chat-format",
         "//src/durable/extensions:coding-tools",
         "//src/durable/extensions:comment-tools",
@@ -120,6 +127,7 @@ ts_module(
         "//src/durable/extensions:review-agent",
         "//src/durable/extensions:secret-redactor",
         "//src/durable/extensions:skills",
+        "//src/durable:artifact-overrides-doc",
         "//src/durable:artifact-revisions",
         "//src/durable:artifact-vcs",
         "//src/durable:artifacts",

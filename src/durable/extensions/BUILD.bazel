@@ -16,6 +16,12 @@ ts_module(
 )
 
 ts_module(
+    name = "artifact-list-tools",
+    src = "artifact-list-tools.ts",
+    npm = ["typebox"],
+)
+
+ts_module(
     name = "chat-format",
     src = "chat-format.ts",
 )

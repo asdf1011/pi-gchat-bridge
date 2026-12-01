@@ -557,12 +557,14 @@ test("a tool frame shows in the pane, and null clears it", async () => {
   try {
     h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
     const log = h.dom.window.document.getElementById("log")!;
-    h.sources[0]!.emit("tool", { name: "bash", status: "running", line: "Running: sleep 10" });
+    h.sources[0]!.emit("tool", { name: "bash", status: "running", line: "$ sleep 10" });
     // Inside the reply's own bubble, where Chat paints it — and the bubble exists
     // before there is any text, so the turn has somewhere to land.
     const bubble = log.querySelector(".msg.live .bubble")!;
     assert.ok(bubble, "the reply box is created as soon as the turn starts");
-    assert.equal(bubble.querySelector(".status")!.textContent, "Running: sleep 10");
+    assert.equal(bubble.querySelector(".status")!.textContent, "$ sleep 10");
+    // The dot is the "running" that the line no longer says.
+    assert.ok(bubble.querySelector(".status.tool"), "a live call is marked as one");
     // With no tool and no answer text there is nothing to say about the turn, so
     // the live row goes away rather than leaving an empty bubble behind.
     h.sources[0]!.emit("tool", null);
@@ -575,7 +577,7 @@ test("a tool frame shows in the pane, and null clears it", async () => {
 test("a stale tool frame cannot revive a status line after the turn ends", async () => {
   // Frames are two separate events and either can arrive last. A `tool` frame that
   // names a call *after* the turn has settled must not be painted as though the call
-  // were still running — that is the "Running: …" that outlived its command.
+  // were still running — that is the dead-command row that outlived its command.
   let h: Harness | undefined;
   try {
     h = await loadPage({
@@ -587,7 +589,7 @@ test("a stale tool frame cannot revive a status line after the turn ends", async
 
     source.emit("text", { text: "done", busy: true });
     source.emit("text", { text: "done", busy: false });
-    source.emit("tool", { name: "bash", status: "running", line: "Running: jj split" });
+    source.emit("tool", { name: "bash", status: "running", line: "$ jj split" });
     await h.settle();
 
     assert.equal(log.querySelector(".msg.live .status"), null, "an idle turn shows no running command");
@@ -3445,7 +3447,7 @@ test("turning talking mode on mid-turn says what a quiet turn is doing", async (
     const source = h.sources[0]!;
     // A tool running with no words in flight: the status line is the whole of what is on screen.
     source.emit("text", { text: "", busy: true });
-    source.emit("tool", { name: "bash", status: "running", line: "Running: npm test" });
+    source.emit("tool", { name: "bash", status: "running", line: "$ npm test" });
     await h.settle();
     assert.deepEqual(h.spoken, []);
 
@@ -3454,7 +3456,7 @@ test("turning talking mode on mid-turn says what a quiet turn is doing", async (
 
     assert.deepEqual(
       spoken(h).map((message) => message.text),
-      ["Running: npm test"],
+      ["$ npm test"],
       "the status of the running tool is read when the mode is switched on",
     );
     assert.equal(spoken(h)[0]?.interrupt, true, "and cuts anything else that was playing");
@@ -3470,13 +3472,13 @@ test("a status is said once, not on every repaint", async () => {
     const source = h.sources[0]!;
     await turnTalkOn(h);
     source.emit("text", { text: "", busy: true });
-    source.emit("tool", { name: "bash", status: "running", line: "Running: npm test" });
-    source.emit("tool", { name: "bash", status: "running", line: "Running: npm test" });
+    source.emit("tool", { name: "bash", status: "running", line: "$ npm test" });
+    source.emit("tool", { name: "bash", status: "running", line: "$ npm test" });
     await frame(h);
 
     assert.deepEqual(
       spoken(h).map((message) => message.text),
-      ["Running: npm test"],
+      ["$ npm test"],
       "the same line twice is one thing to say",
     );
   } finally {
@@ -3492,7 +3494,7 @@ test("a status waits while a message is being written, and a new block unblocks 
     await turnTalkOn(h);
 
     source.emit("text", { text: "Writing this. ", busy: true });
-    source.emit("tool", { name: "bash", status: "running", line: "Running: jj log" });
+    source.emit("tool", { name: "bash", status: "running", line: "$ jj log" });
     await frame(h);
     assert.deepEqual(
       spoken(h).map((message) => message.text),
@@ -3503,11 +3505,11 @@ test("a status waits while a message is being written, and a new block unblocks 
     // The text being written is replaced by an empty block — the next step of the turn — and the
     // status that arrives with it is a new thing to say.
     source.emit("text", { text: "", busy: true });
-    source.emit("tool", { name: "bash", status: "running", line: "Running: jj log" });
+    source.emit("tool", { name: "bash", status: "running", line: "$ jj log" });
     await frame(h);
     assert.deepEqual(
       spoken(h).map((message) => message.text),
-      ["Writing this.", "Running: jj log"],
+      ["Writing this.", "$ jj log"],
     );
   } finally {
     h?.close();

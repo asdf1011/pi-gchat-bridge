@@ -93,7 +93,16 @@ import { createImageRegionTools } from "./extensions/image-region.js";
 import { createReviewAgent } from "./extensions/review-agent.js";
 import { commitTurn, initArtifactRepo } from "./artifact-vcs.js";
 import { cropRegion } from "../web/crop.js";
-import { imageTypeOf } from "./artifacts.js";
+import { additionRefusal, applyOverrides, imageTypeOf, type ArtifactFile } from "./artifacts.js";
+import {
+  ArtifactOverridesDoc,
+  MAX_ADDED,
+  MAX_REMOVED,
+  overridesOf,
+  type ArtifactOverride,
+  type ConversationOverrides,
+} from "./artifact-overrides-doc.js";
+import { createArtifactListTools } from "./extensions/artifact-list-tools.js";
 import { createSecretRedactor, secretsFromEnvironment } from "./extensions/secret-redactor.js";
 import type { RegisteredSecret } from "./extensions/redact.js";
 import type { SecretStore } from "../secret-store.js";
@@ -158,6 +167,14 @@ export interface BridgeHostOptions {
   artifactsDir?: string;
   /** Directories under `cwd` a conversation never writes; keys under them are not artifacts. */
   skipRoots?: readonly string[];
+  /**
+   * The roots an explicitly added artifact may resolve under.
+   *
+   * Absent means the working directory and the artifacts directory, which is what every
+   * deployment uses; the knob exists because the session host is given the same list from
+   * `config` and the two must agree, or a file the tool accepts is one the viewer refuses.
+   */
+  artifactRoots?: readonly string[];
 }
 
 /** A created conversation plus the binding that records it. */
@@ -204,6 +221,10 @@ export class BridgeHost {
      * would land somewhere the turn does not look.
      */
     private readonly artifactRepoFor?: (conversationId: number) => string | undefined,
+    /** Where an explicitly added artifact may live. See `BridgeHostOptions.artifactRoots`. */
+    readonly artifactRootsFor: readonly string[] = [],
+    /** Root of the per-conversation artifact directories, when artifacts are tracked. */
+    private readonly artifactsDir?: string,
   ) {}
 
   static async open(options: BridgeHostOptions): Promise<BridgeHost> {
@@ -251,6 +272,16 @@ export class BridgeHost {
     if (options.artifactsDir) {
       const target: { host?: BridgeHost } = {};
       self = target;
+      // The list's own tool. Installed with artifacts rather than always: a deployment that
+      // serves no artifacts has no drawer to add anything to.
+      registry.install(
+        createArtifactListTools({
+          setArtifactOverride: (conversationId, action, file) =>
+            target.host
+              ? target.host.setArtifactOverride(conversationId, action, file)
+              : Promise.resolve({ ok: false as const, error: "the session host is not ready" }),
+        }),
+      );
       registry.install(
         createCommentTools({
           reply: (conversationId, commentId, text) =>
@@ -369,6 +400,8 @@ export class BridgeHost {
       lock,
       options.skipRoots ?? [],
       artifactRepoFor,
+      options.artifactRoots ?? [options.cwd, ...(options.artifactsDir ? [options.artifactsDir] : [])],
+      options.artifactsDir,
     );
     // Hand the tools a way back in, now that there is something to hand them.
     self.host = host;
@@ -524,6 +557,88 @@ export class BridgeHost {
    * still better than a reply that was lost, and a repository in a strange state is
    * a lost annotation, not a lost answer.
    */
+  // ---- The artifact overlay -------------------------------------------------
+  //
+  // The list is derived (tool calls, plus the end-of-turn walk). These two are the
+  // authored half: a path something should have found and did not, or one that does not
+  // belong. Both are stored, both are read back by `artifactOverrides`, and the merge
+  // itself is `applyOverrides` in `artifacts.ts` — here it is only the write and the read.
+
+  /** This conversation's additions and removals. Never `undefined`: absent is empty. */
+  async artifactOverrides(conversationId: number): Promise<ConversationOverrides> {
+    return overridesOf(await this.harness.snapshot(ArtifactOverridesDoc, this.context), conversationId);
+  }
+
+  /** The derived list with this conversation's overrides applied. */
+  async applyArtifactOverrides(
+    conversationId: number,
+    files: readonly ArtifactFile[],
+  ): Promise<readonly ArtifactFile[]> {
+    return applyOverrides(files, await this.artifactOverrides(conversationId), this.artifactRootsFor);
+  }
+
+  /**
+   * Add or remove one path, as an agent tool call.
+   *
+   * The refusal happens *before* the write, so the model is told why rather than
+   * discovering later that a file it named never appeared. `add` also drops a matching
+   * removal — saying "add this" after "remove this" is a change of mind, not an error —
+   * and `remove` drops a matching addition for the same reason.
+   */
+  async setArtifactOverride(
+    conversationId: number,
+    action: "add" | "remove",
+    named: string,
+    by: ArtifactOverride["by"] = "agent",
+  ): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+    if (action === "add") {
+      const refusal = additionRefusal(
+        path.isAbsolute(named) ? named : path.resolve(this.cwd, named),
+        conversationId,
+        this.artifactRootsFor,
+        this.artifactsDir,
+      );
+      if (refusal !== undefined) return { ok: false, error: refusal };
+    } else if (!path.isAbsolute(named.trim())) {
+      // A removal has to name a path too, but it need not exist: a file already renamed
+      // is the case removal exists for. Resolved against the working directory by default.
+      return { ok: false, error: "the path has to be absolute" };
+    }
+    const absolute = path.isAbsolute(named) ? named : path.resolve(this.cwd, named);
+    const entry: ArtifactOverride = { path: absolute, by, at: Date.now() };
+    let outcome: { ok: true; path: string } | { ok: false; error: string } = { ok: true, path: absolute };
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(ArtifactOverridesDoc);
+      const key = String(conversationId);
+      const current = doc.byConversation[key] ?? { add: [], remove: [] };
+      const without = (list: readonly ArtifactOverride[]): ArtifactOverride[] =>
+        list.filter((existing) => existing.path !== absolute);
+      if (action === "add") {
+        if (without(current.add).length >= MAX_ADDED) {
+          outcome = { ok: false, error: `this conversation has already added ${MAX_ADDED} files` };
+          return;
+        }
+        doc.byConversation[key] = { add: [...without(current.add), entry], remove: without(current.remove) };
+      } else {
+        if (without(current.remove).length >= MAX_REMOVED) {
+          outcome = { ok: false, error: `this conversation has already removed ${MAX_REMOVED} files` };
+          return;
+        }
+        doc.byConversation[key] = { add: without(current.add), remove: [...without(current.remove), entry] };
+      }
+    }, this.context);
+    return outcome;
+  }
+
+  /** Add or remove one path on a person's behalf, from a surface rather than a tool. */
+  async setArtifactOverrideAsUser(
+    conversationId: number,
+    action: "add" | "remove",
+    named: string,
+  ): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+    return this.setArtifactOverride(conversationId, action, named, "user");
+  }
+
   async commitArtifacts(conversationId: number, submissionId?: number | string): Promise<string | undefined> {
     const dir = this.artifactRepoFor?.(conversationId);
     if (dir === undefined) return undefined;
