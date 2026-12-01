@@ -796,7 +796,8 @@ export class BridgeHost {
     );
     if (!added) return { error: "could not store the comment" };
     // Mark it a draft: the batch is what makes it visible, and what tells the other
-    // subscribers once rather than per finding.
+    // subscribers once rather than per finding. A new comment is deliberately not delivered
+    // on write — a review arrives as one batch, not as ten interruptions.
     await this.harness.commit(async (tx) => {
       const doc = await tx.doc(CommentsDoc);
       const key = String(ownerConversationId);
@@ -839,27 +840,19 @@ export class BridgeHost {
       };
     }, this.context);
 
-    // Who hears about it: every subscriber of the batch's threads, excluding the writer.
-    const notified = new Set<number>();
-    for (const comment of sending) {
-      for (const id of deliverTo(comment, ownerConversationId, { conversationId: wroteFrom })) {
-        notified.add(id);
-      }
-    }
-
-    // The notice itself: an index, not the findings.
+    // The notice is an *index*, not the findings: ten findings are one interruption, and the
+    // conversation being reviewed decides which thread to read first from the index.
     const index = sending
       .map((comment) => `- \`${comment.file}\`${comment.anchors.length > 0 ? `:${comment.anchors[0]!.originalLine}` : ""} — ${comment.text.split("\n")[0]!.slice(0, 120)}`)
       .join("\n");
     const body =
       `${sending.length} review comment${sending.length === 1 ? "" : "s"} on this change. ` +
-      `Read them with \`read\`, or reply with \`comment_reply\` and the id.\n\n${index}`;
-    for (const conversationId of notified) {
-      await this.writeEntry(conversationId, {
-        kind: "gchat.review",
-        data: { reviewBatch: sending.map((comment) => comment.id), text: body },
-        model: { role: "user", content: [{ type: "text", text: body }] },
-      } as unknown as AdapterEntry).catch(() => undefined);
+      `Reply with \`code-review reply-comment\`.\n\n${index}`;
+    const notified = new Set<number>();
+    for (const comment of sending) {
+      for (const id of await this.deliverCommentNotice(ownerConversationId, comment, wroteFrom, body)) {
+        notified.add(id);
+      }
     }
     return { sent: sending.length, notified: [...notified] };
   }
@@ -972,9 +965,12 @@ export class BridgeHost {
     // Who hears about it. The *writer's* conversation is passed in by the caller, which
     // is the only place that knows it: a reply from the reviewer must not come back to
     // the reviewer, and one from the asking agent must not come back to the asking agent.
-    const notified = deliverTo(found, ownerConversationId, {
-      conversationId: wroteFrom ?? ownerConversationId,
-    });
+    const notified = await this.deliverCommentNotice(
+      ownerConversationId,
+      found,
+      wroteFrom ?? ownerConversationId,
+      `A reply on \`${found.file}\` by ${author} — thread ${found.id.slice(0, 8)}.`,
+    );
     return { id: found.id, notified };
   }
 
@@ -1423,6 +1419,73 @@ export class BridgeHost {
       this.context,
     );
     return submission.id as unknown as number;
+  }
+
+  /**
+   * Tell a conversation that something happened, without interrupting it.
+   *
+   * `whenBusy: "followUp"`, not `"steer"`. A steer goes at the next steering boundary and is
+   * subject to the watchdog that aborts a slow tool; a follow-up is placed at the turn's
+   * *final* boundary and never touches a running tool. That is the right shape for a message
+   * from another agent: it is information to read when the current work finishes, not an
+   * instruction to drop what it is doing.
+   *
+   * The same primitive serves both directions of a review — the reviewer publishing its
+   * findings, and an answer arriving on a thread the reviewer is subscribed to — which is why
+   * it lives here rather than in either of them.
+   */
+  async notify(
+    conversationId: number,
+    text: string,
+    options: { requestId?: string } = {},
+  ): Promise<{ submissionId: number } | { error: string }> {
+    if (text.trim() === "") return { error: "a notification needs text" };
+    const conversation = await this.harness.conversation(
+      conversationId as ConversationId,
+      this.context,
+    );
+    if (!conversation) return { error: `no such conversation: ${conversationId}` };
+    const submission = await conversation.submit(
+      {
+        type: "input",
+        content: text,
+        whenBusy: "followUp",
+        ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
+        // The same entry kind a review turn uses, so a reader can tell a message from another
+        // agent apart from something a person said. `origin` is the surface here, and the
+        // surface is the subsystem that sent it.
+        entry: { kind: "gchat.agent-notice", data: { from: "subsystem" } },
+      } as never,
+      this.context,
+    );
+    return { submissionId: submission.id as unknown as number };
+  }
+
+  /**
+   * Deliver a comment's new replies to every subscriber but the one that wrote them.
+   *
+   * The comment record is the authority: `deliverTo` reads the thread's subscriber list, and
+   * a write subscribes its writer, so neither side of a conversation needs to be told the
+   * other's id. This is what makes "the subsystem tells the listeners" true rather than a
+   * promise in a skill — the host is the thing that writes comments, so it is the thing that
+   * knows a write happened.
+   *
+   * A failure here never costs the write: delivering a notification is bookkeeping, and the
+   * comment is the record.
+   */
+  private async deliverCommentNotice(
+    ownerConversationId: number,
+    comment: StoredComment,
+    wroteFrom: number,
+    text: string,
+  ): Promise<number[]> {
+    const recipients = deliverTo(comment, ownerConversationId, { conversationId: wroteFrom });
+    for (const recipient of recipients) {
+      await this.notify(recipient, text, {
+        requestId: `comment:${comment.id}:${comment.replies?.length ?? 0}:${Date.now()}`,
+      }).catch(() => undefined);
+    }
+    return recipients;
   }
 
   /** Compact a conversation's context. */

@@ -275,3 +275,53 @@ test("a comment's rectangle is found by its short id, and an image comment is wh
   assert.ok(await host.imageRegionOf(id, "2f4f5da0-aaaa"));
   await host.harness.close(BACKGROUND_CONTEXT);
 });
+
+// --- delivery: the comments subsystem tells the subscribers -------------------
+
+test("a reply reaches every subscriber of the thread but the one that wrote it", async () => {
+  // The keystone of the review flow, and the reason no conversation ever has to be told
+  // another's id: the comment record already knows who wrote what, so delivery is derived
+  // from the subscriber list rather than passed around in a brief or a state file.
+  const host = await memoryHost();
+  const owner = (await host.createNamed("threads/reviewed", { model: { provider: "p", modelId: "m" } })).conversationId;
+  const reviewer = (await host.createNamed("threads/reviewer", { model: { provider: "p", modelId: "m" } })).conversationId;
+
+  // The reviewer opens a draft on the *reviewed* conversation's document, so it is subscribed
+  // to the thread; the owner is always a recipient.
+  const added = await host.addDraftComment(
+    owner,
+    { file: "a.md", line: 1, text: "this line is wrong", author: "review" },
+    reviewer,
+  );
+  assert.ok("id" in added, `the draft was written: ${JSON.stringify(added)}`);
+  const ids = await host.draftCommentIds(owner, reviewer);
+  assert.deepEqual(ids, ["id" in added ? added.id : "?"], "the reviewer's draft is findable by its writer");
+
+  const submitted = await host.submitCommentDrafts(owner, ids, reviewer);
+  assert.ok("sent" in submitted && submitted.sent === 1, "the batch published");
+  assert.deepEqual(
+    "notified" in submitted ? submitted.notified : [],
+    [owner],
+    "the reviewed conversation was told, and the reviewer was not told about its own words",
+  );
+
+  // The owner answers; now the *reviewer* is the one who hears about it.
+  const reply = await host.addCommentReply(owner, ids[0]!, "fixed in the next commit", "agent", owner);
+  assert.ok("notified" in reply, "the reply was recorded");
+  assert.deepEqual(reply.notified, [reviewer], "only the other subscriber");
+});
+
+test("a conversation is never told about its own words", async () => {
+  // The rule that stops an agent answering itself into a loop, and it falls out of the
+  // subscriber model rather than being asked of a prompt.
+  const host = await memoryHost();
+  const solo = (await host.createNamed("threads/solo", { model: { provider: "p", modelId: "m" } })).conversationId;
+  await host.addComment(
+    solo,
+    { id: "c0000002-bbbb", file: "a.md", anchors: [], text: "note", at: 1, author: "agent" },
+    solo,
+  );
+  const reply = await host.addCommentReply(solo, "c0000002", "answering myself", "agent", solo);
+  assert.ok("notified" in reply);
+  assert.deepEqual(reply.notified, [], "nobody else subscribed, and its own words do not come back");
+});
