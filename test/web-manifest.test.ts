@@ -189,7 +189,7 @@ test("the manifest is a complete install, not a hint", async () => {
   }
 });
 
-test("the manifest's colours are the page's colours", async () => {
+test("the manifest's theme is the page's light theme", async () => {
   const served = await serve();
   try {
     const manifest = await manifestAt(served.base, "/web/manifest.webmanifest");
