@@ -823,6 +823,10 @@ test("review watches the submission and returns the reviewer's answer", async ()
   // The submission, not the transcript. A submission that is admitted and never placed looks
   // exactly like an empty conversation in the entry log, which is how the first version of
   // this waited twenty minutes on thirteen reviews that had never started a turn.
+  //
+  // This test is the one that holds the *watching* assertions: the submission is what is read,
+  // and it is read with `wait` so the client is not bare-polling. The "gives up" test below
+  // holds the queued-forever case, and the "says why" test holds the reason.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-cli-"));
   const brief = path.join(dir, "brief.txt");
   fs.writeFileSync(brief, "review the change at @");
@@ -844,13 +848,10 @@ test("review watches the submission and returns the reviewer's answer", async ()
       if (input.endsWith("/v1/conversations")) {
         return { ok: true, status: 200, json: async () => ({ conversationId: 42, created: false }) };
       }
-      // The cursor: adopting at the head, then the entries after it.
-      const since = Number(new URL(input).searchParams.get("since") ?? 0);
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ newest: 9, entries: since === 0 ? [] : [{ entryId: 9, role: "assistant", text: "LGTM, two notes" }] }),
-      };
+      // Only the head adoption reaches this stub: `review` returns as soon as the submission
+      // says `done`, before it advances the cursor past the conversation. A second arm here
+      // would be a branch nothing exercises.
+      return { ok: true, status: 200, json: async () => ({ newest: 9, entries: [] }) };
     },
   } as unknown as Parameters<typeof review>[0];
 
