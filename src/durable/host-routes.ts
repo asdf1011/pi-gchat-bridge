@@ -84,6 +84,7 @@ export function hostRoutes(deps: HostRoutesDeps): RouteTable {
             deps.host.addCommentReply(owner, commentId, text, author, wroteFrom),
           submit: (owner, ids, wroteFrom) => deps.host.submitCommentDrafts(owner, ids, wroteFrom),
           drafts: (owner, wroteFrom) => deps.host.draftCommentIds(owner, wroteFrom),
+          view: (owner) => deps.seam.comments(owner).then((rows) => rows ?? []),
           resolve: (owner, commentId, resolved) =>
             deps.host.setCommentResolved(owner, commentId, resolved),
         },

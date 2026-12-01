@@ -124,6 +124,8 @@ export interface V1CommentDeps {
     ownerConversationId: number,
     wroteFrom: number,
   ): Promise<readonly string[]>;
+  /** Every thread on a conversation's files, as the pane draws them. */
+  view?(ownerConversationId: number): Promise<readonly unknown[]>;
   /** Close, or reopen, one thread. True when something changed. */
   resolve?(
     ownerConversationId: number,
@@ -628,7 +630,12 @@ export async function handleV1(
       json(res, 401, { ok: false, error: "unauthorized" });
       return true;
     }
-    const parsed = await readJsonBody(req, 256 * 1024);
+    // A GET has no body, and `readJsonBody` would fail on the empty stream before the route
+    // below could answer. Only a write needs one.
+    const parsed =
+      req.method === "GET"
+        ? ({ ok: true as const, value: {} })
+        : await readJsonBody(req, 256 * 1024);
     if (!parsed.ok) {
       const failure = bodyFailure(parsed.reason);
       json(res, failure.status, { ok: false, error: failure.error });
@@ -652,8 +659,20 @@ export async function handleV1(
       typeof body.wroteFrom === "number" && Number.isFinite(body.wroteFrom)
         ? body.wroteFrom
         : Number((comments ?? commentReplies ?? commentResolve ?? commentSubmit)![1]);
-    if (author === "") {
+    if (author === "" && req.method !== "GET") {
       json(res, 400, { ok: false, error: "author is required" });
+      return true;
+    }
+
+    if (comments !== null && req.method === "GET") {
+      // The view the pane reads, so a reviewer can see the threads it is about to add to —
+      // including the replies already made. A body is not needed, and none is read.
+      const view = await deps.comments.view?.(Number(comments[1]));
+      if (view === undefined) {
+        json(res, 501, { ok: false, error: "reading comments is not configured on this deployment" });
+        return true;
+      }
+      json(res, 200, { ok: true, comments: view });
       return true;
     }
 

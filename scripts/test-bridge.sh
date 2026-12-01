@@ -139,6 +139,10 @@ BRIDGE_ARTIFACTS_DIR=$DIR/artifacts
 BRIDGE_STATE_FILE=$DIR/state.json
 PI_CWD=$DIR/workspace
 BRIDGE_WEB_ORIGIN=http://127.0.0.1:$WEB_PORT
+# No second web adapter: its default port is the deployment's, so a test bridge without this
+# fights the real one for 8085 and crash-loops its own dev adapter.
+BRIDGE_WEB_DEV_PORT=
+BRIDGE_DEV_PROXY=
 GOOGLE_SERVICE_ACCOUNT_JSON=/workspace/deploy/data/chat-bot-key.json
 ENV
 
@@ -148,7 +152,10 @@ say "starting"
   set -a
   . ./.env.durable
   set +a
-  nohup node dist/durable/main.js >> "$log_file" 2>&1 &
+  # `setsid`: the bridge must not die with the shell that started it. The first version used a
+  # bare `nohup ... &`, and when a long test client was killed by a tool timeout the signal
+  # went to the whole process group and took the bridge down with it — mid-review.
+  setsid nohup node dist/durable/main.js >> "$log_file" 2>&1 &
   echo $! > "$pid_file"
 )
 
