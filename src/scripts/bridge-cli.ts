@@ -21,7 +21,7 @@
  * Serving it: the server's own HTTP listener answers `/v1` (see `adapter/v1-routes.ts`).
  * This file is only the client, which is why it can be tested against a stub.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -95,6 +95,125 @@ async function call(deps: CliDeps, pathname: string, init?: { method?: string; b
     throw new Error(typeof message === "string" ? message : `HTTP ${response.status}`);
   }
   return body;
+}
+
+/**
+ * `review`: ask a conversation to review a change, and wait for it to answer.
+ *
+ * Two facts, and both are the point of doing this from a script rather than a conversation:
+ *
+ *   - **the address is derived**, so asking twice about the same change is asking the same
+ *     conversation. A re-review after an amend lands where the earlier comments are, which
+ *     is what lets it look before it repeats a finding.
+ *   - **waiting is a cursor, not a callback.** The position is kept in a file that outlives
+ *     this process (see `statePath`), so an interrupted review resumes from where it got to
+ *     instead of replaying the whole thing or sleeping through the answer.
+ *
+ * Exit codes: 0 the reviewer answered, 1 it did not (or the answer was empty), 2 could not
+ * run at all. The gate reads the code, not the output.
+ */
+export async function review(
+  deps: CliDeps,
+  options: {
+    address: string;
+    briefFile: string;
+    model?: { provider: string; modelId: string };
+    /**
+     * Where to keep the cursor. The deployment's data directory, not `~/.pi`: that is the
+     * container's writable layer, and a recreate takes it.
+     */
+    statePath?: string;
+    /** Longest wait for an answer, in milliseconds. */
+    deadlineMs?: number;
+    intervalMs?: number;
+  },
+): Promise<number> {
+  const out = deps.out ?? ((line: string) => console.log(line));
+  const brief = fs.readFileSync(options.briefFile, "utf8").trim();
+  if (brief === "") {
+    out("the brief is empty");
+    return 2;
+  }
+  const conversationId = await ensureConversation(deps, {
+    address: options.address,
+    ...(options.model === undefined ? {} : { model: options.model }),
+  });
+
+  const statePath = options.statePath ?? defaultStatePath();
+  const state = await loadState(statePath);
+  const key = String(conversationId);
+  // A conversation seen for the first time is adopted at the head: we want the answer to
+  // *this* brief, not a replay of a review that already happened.
+  if (state.conversations[key] === undefined) {
+    const head = (await call(deps, `/v1/conversations/${conversationId}/entries?since=0&limit=1`)) as {
+      newest?: number;
+    };
+    state.conversations[key] = { cursor: head.newest ?? 0 };
+    await saveState(statePath, state);
+  }
+
+  const before = state.conversations[key]!.cursor;
+  // Stable per (conversation, brief): a retry of the same ask is the same submission, so a
+  // crash between submitting and seeing the answer does not ask twice.
+  const requestId = `review:${conversationId}:${createHash("sha256").update(brief).digest("hex").slice(0, 12)}`;
+  await call(deps, `/v1/conversations/${conversationId}/submissions`, {
+    method: "POST",
+    body: { text: brief, origin: "cli", requestId },
+  });
+  out(`asked ${options.address} to review (conversation ${conversationId})`);
+
+  const deadline = Date.now() + (options.deadlineMs ?? 30 * 60_000);
+  const interval = options.intervalMs ?? 2_000;
+  while (Date.now() < deadline) {
+    const since = state.conversations[key]?.cursor ?? before;
+    const body = (await call(deps, `/v1/conversations/${conversationId}/entries?since=${since}&limit=50`)) as {
+      entries?: CliEntry[];
+    };
+    const rows = body.entries ?? [];
+    for (const entry of rows) {
+      state.conversations[key] = { cursor: entry.entryId };
+      // The review's answer is an assistant entry after the brief; anything else is the
+      // reviewer's own work showing up in its transcript and is not the answer.
+      if (entry.role === "assistant" && entry.text.trim() !== "") {
+        await saveState(statePath, state);
+        out(entry.text.trim());
+        return 0;
+      }
+    }
+    if (rows.length > 0) await saveState(statePath, state);
+    await new Promise((resolve) => setTimeout(resolve, interval));
+  }
+  out("the review did not answer before the deadline");
+  return 1;
+}
+
+/**
+ * Create or reuse a conversation at a given address.
+ *
+ * `POST /v1/conversations` is idempotent by address (201 created, 200 existed), which is
+ * exactly what a re-entrant caller needs: asking for the same address twice is asking for
+ * the same conversation, so a review that was interrupted resumes rather than starting a
+ * second one.
+ */
+export async function ensureConversation(
+  deps: CliDeps,
+  options: { address: string; model?: { provider: string; modelId: string } },
+): Promise<number> {
+  const out = deps.out ?? ((line: string) => console.log(line));
+  const body = (await call(deps, "/v1/conversations", {
+    method: "POST",
+    body: {
+      address: options.address,
+      ...(options.model === undefined ? {} : { agent: { model: options.model } }),
+    },
+  })) as { conversationId?: number; created?: boolean; error?: string };
+  if (body.conversationId === undefined) {
+    throw new Error(body.error ?? "the bridge did not name a conversation");
+  }
+  out(
+    `${body.created === true ? "created" : "reused"} conversation ${body.conversationId} at ${options.address}`,
+  );
+  return body.conversationId;
 }
 
 /** `list`: what conversations this bridge can see, and where its own position is. */
@@ -284,6 +403,9 @@ const USAGE = [
   "  tail   --conversation <id> [--follow]     print new entries, then remember where it got to",
   "  watch  --conversation <id>                follow the conversation by long poll, with live text",
   "  say    --conversation <id> <words…>       submit a message as the cli surface",
+  "  ensure --address <a> [--model <p/i>]      create or reuse the conversation at that address",
+  "  review --address <a> --brief <file> [--model <p/i>]",
+  "                                            ask for a review of a change and wait for the answer",
   "",
   "env: BRIDGE_URL (default http://127.0.0.1:8081), BRIDGE_WEB_TOKEN,",
   "     BRIDGE_CLI_STATE (default ~/.pi/bridge-cli.json)",
@@ -295,8 +417,26 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   const [command, ...rest] = argv;
   const conversationAt = rest.indexOf("--conversation");
   const conversationId = conversationAt === -1 ? undefined : Number(rest[conversationAt + 1]);
-  const positional = rest.filter((value, index) => value !== "--conversation" && index !== conversationAt + 1);
+  // Every flag here takes a value, and none of them are words to submit: `say` joins the
+  // positionals, so a flag left in would put its own name in the message.
+  const VALUE_FLAGS = ["--conversation", "--address", "--brief", "--model"];
+  const flagValues = new Set<number>();
+  for (const flag of VALUE_FLAGS) {
+    const at = rest.indexOf(flag);
+    if (at !== -1) flagValues.add(at + 1);
+  }
+  const positional = rest.filter(
+    (value, index) => !VALUE_FLAGS.includes(value) && !flagValues.has(index),
+  );
   const follow = rest.includes("--follow");
+  const modelAt = rest.indexOf("--model");
+  const modelRef = modelAt === -1 ? undefined : (rest[modelAt + 1] ?? "").trim();
+  // "provider/model" — the model ids here can contain slashes, so the FIRST one splits.
+  const slash = modelRef === undefined ? -1 : modelRef.indexOf("/");
+  const model =
+    modelRef === undefined || slash <= 0
+      ? undefined
+      : { provider: modelRef.slice(0, slash), modelId: modelRef.slice(slash + 1) };
 
   switch (command) {
     case "list":
@@ -318,6 +458,30 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
       }
       await watch(deps, { conversationId });
       return 0;
+    }
+    case "ensure": {
+      const addressAt = rest.indexOf("--address");
+      const address = addressAt === -1 ? "" : (rest[addressAt + 1] ?? "").trim();
+      if (address === "") {
+        out("ensure needs --address <address>");
+        return 2;
+      }
+      await ensureConversation(deps, {
+        address,
+        ...(model === undefined ? {} : { model }),
+      });
+      return 0;
+    }
+    case "review": {
+      const addressAt = rest.indexOf("--address");
+      const address = addressAt === -1 ? "" : (rest[addressAt + 1] ?? "").trim();
+      const briefAt = rest.indexOf("--brief");
+      const briefFile = briefAt === -1 ? "" : (rest[briefAt + 1] ?? "").trim();
+      if (address === "" || briefFile === "") {
+        out("review needs --address <address> and --brief <file>");
+        return 2;
+      }
+      return await review(deps, { address, briefFile, ...(model === undefined ? {} : { model }) });
     }
     case "say": {
       if (conversationId === undefined || !Number.isFinite(conversationId)) {

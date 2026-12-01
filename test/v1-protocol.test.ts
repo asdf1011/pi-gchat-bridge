@@ -19,7 +19,16 @@ import test, { after } from "node:test";
 
 import { handleV1, type ConversationAddress } from "../src/session-host/v1-routes.js";
 import { ActivityFeed } from "../src/durable/activity.js";
-import { runCli, loadState, saveState, say, tail, watch } from "../src/scripts/bridge-cli.js";
+import {
+  ensureConversation,
+  review,
+  runCli,
+  loadState,
+  saveState,
+  say,
+  tail,
+  watch,
+} from "../src/scripts/bridge-cli.js";
 import type { SessionHost, TranscriptMessage } from "../src/session-host/api.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "v1-"));
@@ -779,4 +788,95 @@ test("a submission with no origin is not stamped with an invented one", async ()
   } finally {
     await served.close();
   }
+});
+
+// --- bridge-cli: ensure and review -------------------------------------------
+//
+// The two commands that make a review something a script can ask for. What they must get
+// right is not the HTTP: it is that asking twice is asking the same conversation, and that
+// waiting is resumable from a cursor on disk.
+
+test("ensure creates or reuses a conversation at an address, and the address is the key", async () => {
+  // Idempotent by address is the whole reason a re-review lands where the earlier
+  // comments are rather than in a fresh conversation with nothing to check.
+  const calls: { path: string; body?: unknown }[] = [];
+  const deps = {
+    baseUrl: "http://bridge",
+    out: () => undefined,
+    fetch: async (input: string, init?: { method?: string; body?: string }) => {
+      calls.push({ path: input, ...(init?.body === undefined ? {} : { body: JSON.parse(init.body) }) });
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({ conversationId: 42, created: true }),
+      };
+    },
+  } as unknown as Parameters<typeof ensureConversation>[0];
+
+  await ensureConversation(deps, { address: "review/bridge/abc123" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.path, "http://bridge/v1/conversations");
+  assert.deepEqual(calls[0]!.body, { address: "review/bridge/abc123" }, "the agent is left to the deployment's default");
+});
+
+test("review submits the brief once and returns the reviewer's answer", async () => {
+  // The cursor is what makes this resumable; here it just proves the loop stops at the
+  // assistant entry rather than waiting for the deadline.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-cli-"));
+  const brief = path.join(dir, "brief.txt");
+  fs.writeFileSync(brief, "review the change at @");
+  const submissions: unknown[] = [];
+  let polls = 0;
+  const deps = {
+    baseUrl: "http://bridge",
+    out: () => undefined,
+    statePath: path.join(dir, "state.json"),
+    fetch: async (input: string, init?: { body?: string }) => {
+      if (input.includes("/submissions")) {
+        submissions.push(JSON.parse(init!.body!));
+        return { ok: true, status: 200, json: async () => ({ submissionId: 7 }) };
+      }
+      if (input.endsWith("/v1/conversations")) {
+        return { ok: true, status: 200, json: async () => ({ conversationId: 42, created: false }) };
+      }
+      polls += 1;
+      // First read adopts at the head (nothing new); the second carries the answer.
+      const entries = polls === 1 ? [] : [{ entryId: 9, role: "assistant", text: "LGTM, two notes" }];
+      return { ok: true, status: 200, json: async () => ({ newest: 8, entries }) };
+    },
+  } as unknown as Parameters<typeof review>[0];
+
+  let answer = "";
+  const code = await review(
+    { ...deps, out: (line: string) => (answer = line) },
+    { address: "review/bridge/abc123", briefFile: brief, intervalMs: 1, deadlineMs: 2_000 },
+  );
+  assert.equal(code, 0);
+  assert.equal(answer, "LGTM, two notes");
+  assert.equal(submissions.length, 1, "one ask, not one per poll");
+  assert.deepEqual((submissions[0] as { origin: string }).origin, "cli");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("review gives up rather than polling for ever", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-cli-"));
+  const brief = path.join(dir, "brief.txt");
+  fs.writeFileSync(brief, "review it");
+  const deps = {
+    baseUrl: "http://bridge",
+    out: () => undefined,
+    fetch: async (input: string) =>
+      input.includes("/submissions") || input.endsWith("/v1/conversations")
+        ? { ok: true, status: 200, json: async () => ({ conversationId: 42, newest: 0 }) }
+        : { ok: true, status: 200, json: async () => ({ entries: [] }) },
+  } as unknown as Parameters<typeof review>[0];
+
+  const code = await review(deps, {
+    address: "review/bridge/abc123",
+    briefFile: brief,
+    intervalMs: 1,
+    deadlineMs: 50,
+  });
+  assert.equal(code, 1, "an unanswered review is a failure, not a pass");
+  fs.rmSync(dir, { recursive: true, force: true });
 });

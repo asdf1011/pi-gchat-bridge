@@ -173,7 +173,7 @@ test("an empty brief is refused, and nothing is spawned", async () => {
     lastAnswer: async () => "summary",
     reply: async (_conversationId, commentId, text) => {
       replies.push(`${commentId}:${text}`);
-      return { id: commentId };
+      return { id: commentId, notified: [] };
     },
   });
 
@@ -195,7 +195,7 @@ test("a reply commits the artifact working copy first, so the line it comments o
   // comment anchors to a revision that does not contain the line it is about.
   const commits: number[] = [];
   const extension = createCommentTools({
-    reply: async () => ({ id: "c1" }),
+    reply: async () => ({ id: "c1", notified: [] }),
     commitArtifacts: async (conversationId) => {
       commits.push(conversationId);
       return "change123";
@@ -219,7 +219,7 @@ test("a reply commits the artifact working copy first, so the line it comments o
 
 test("a commit failure does not cost the reply", async () => {
   const extension = createCommentTools({
-    reply: async () => ({ id: "c1" }),
+    reply: async () => ({ id: "c1", notified: [] }),
     commitArtifacts: async () => {
       throw new Error("jj is having a day");
     },
