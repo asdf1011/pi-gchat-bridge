@@ -1,3 +1,17 @@
+# Working in this repo
+
+How to work in a repo here is the **`coding` skill** (`/workspace/skills/coding/SKILL.md`):
+clone per conversation, work on a bookmark in a series of commits, presubmit before pushing,
+no merges, and no undo. That covers every repo; this file is what is true of *this* one.
+
+Two specifics that belong here rather than in the skill:
+
+- **`scripts/presubmit.sh` is the gate.** It runs `bazel/audit.py`, `npm run typecheck` and
+  `bazel test //...`, and exits 0/1/2 (1 = a check failed, 2 = could not run, which is not a
+  pass). Read `docs/coding-principles.md` before arguing with a review.
+- **Releasing** is the `bridge-dev` skill: `deploy-tree.sh` then `npm run deploy`, and the
+  traps that go with it.
+
 # Run tests with Bazel
 
 **Tests run under Bazel: `bazel test //:name --test_output=errors`. Never `npx tsx --test`, never
