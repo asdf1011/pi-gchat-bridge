@@ -139,6 +139,13 @@ async function main(): Promise<void> {
     logger.info(`[artifacts] tracking ${config.artifactsDir}/conversation/<id>`);
   }
 
+  // The seam, reachable from the host *before* any adapter exists.
+  //
+  // `addDraftComment` needs the anchors computed from the repository's annotation, and that is
+  // a seam operation, not something the host can do for itself. Leaving this unset is not a
+  // loud failure — a comment is stored unanchored and the pane shows it as a whole-file note —
+  // which is exactly how it shipped broken the first time. So it is wired here, the moment the
+  // seam exists, rather than wherever an adapter happens to attach one.
   const hostSeam = inProcessSessionHost({
     host,
     roots: config.artifactsDir === ""
@@ -169,6 +176,9 @@ async function main(): Promise<void> {
     // feed wakes the long poll; the adapter does not have to announce what the host just did.
     onTurnStarted: (conversationId) => activity.started(conversationId),
   });
+  host.seamForComments = {
+    addComment: (conversationId, input) => hostSeam.addComment(conversationId, input),
+  };
 
   // The Chat adapter runs in its own process, always.
   //
