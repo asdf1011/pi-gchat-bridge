@@ -69,8 +69,15 @@ export type StoredRegion = {
 export type StoredReply = {
   text: string;
   at: number;
-  /** Who said it: `agent` for the reply tool, otherwise the reviewer. */
-  author?: string;
+  /**
+   * Who said it, always stated.
+   *
+   * A free-form string rather than an enumeration: a closed set grows the first time
+   * another identity appears, and it would force a migration over replies already
+   * stored. What it must not be is absent — without it the pane cannot say who wrote
+   * a note, and the asking agent and the reviewer are indistinguishable.
+   */
+  author: string;
 };
 
 export type StoredComment = {
@@ -93,8 +100,24 @@ export type StoredComment = {
   occurrence?: number;
   text: string;
   at: number;
-  author?: string;
+  /** See `StoredReply.author`: stated by the writer, never defaulted. */
+  author: string;
   resolved?: boolean;
+  /**
+   * The conversations that are told about this thread's new replies.
+   *
+   * A comment thread is a channel: writing a comment or a reply subscribes you, and
+   * resolving unsubscribes, so "resolved" means "this conversation is done with this
+   * thread". Delivery goes to every subscriber except the reply's author — which is
+   * what makes "an agent never answers itself" mechanical rather than a rule in a
+   * prompt, and what lets a reviewer and the conversation that asked for it both see
+   * the same thread.
+   *
+   * Conversation ids as strings for the same reason `byConversation` uses them.
+   * Absent on comments that predate the field: every reader treats it as optional and
+   * falls back to the owning conversation.
+   */
+  subscribers?: string[];
   submissions?: number[];
   replies?: StoredReply[];
   /**
@@ -191,6 +214,64 @@ export function appendSubmission(
     if (submissions.includes(submissionId)) return comment;
     return { ...comment, submissions: [...submissions, submissionId] };
   });
+}
+
+/**
+ * Add a conversation to a thread's subscribers, keeping the first subscription first.
+ *
+ * Idempotent: writing twice from the same conversation does not duplicate the entry,
+ * which matters because every write subscribes and a thread can be written many times.
+ */
+export function subscribe(
+  existing: readonly StoredComment[],
+  id: string,
+  conversationId: number,
+): StoredComment[] {
+  const key = String(conversationId);
+  return existing.map((comment) => {
+    if (comment.id !== id) return comment;
+    const subscribers = comment.subscribers ?? [];
+    if (subscribers.includes(key)) return comment;
+    return { ...comment, subscribers: [...subscribers, key] };
+  });
+}
+
+/** Remove a conversation from a thread's subscribers. Unknown ids change nothing. */
+export function unsubscribe(
+  existing: readonly StoredComment[],
+  id: string,
+  conversationId: number,
+): StoredComment[] {
+  const key = String(conversationId);
+  return existing.map((comment) => {
+    if (comment.id !== id) return comment;
+    if (comment.subscribers === undefined) return comment;
+    const subscribers = comment.subscribers.filter((subscriber) => subscriber !== key);
+    if (subscribers.length === comment.subscribers.length) return comment;
+    return { ...comment, subscribers };
+  });
+}
+
+/**
+ * Who a reply should be delivered to: every subscriber except the reply's author.
+ *
+ * The owner of the comments document is always included, even if it never wrote the
+ * thread — it is where the comments live and where the review pane is read, so silence
+ * there would be a thread nobody can see. Everything else is by subscription.
+ */
+export function deliverTo(
+  comment: StoredComment,
+  ownerConversationId: number,
+  from: { conversationId: number },
+): number[] {
+  const subscribers = comment.subscribers ?? [];
+  const everyone = new Set<string>([String(ownerConversationId), ...subscribers]);
+  // Excluded by *conversation*, not by author: a conversation that writes under several
+  // author names still does not hear its own words, which is the rule that matters.
+  return [...everyone]
+    .map((id) => Number(id))
+    .filter((id) => Number.isFinite(id))
+    .filter((id) => id !== from.conversationId);
 }
 
 /** Append one agent reply to a comment, oldest first. Unknown ids change nothing. */

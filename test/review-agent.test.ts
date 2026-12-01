@@ -245,6 +245,7 @@ test("a comment's rectangle is found by its short id, and an image comment is wh
     region,
     text: "this button is in the wrong place",
     at: 1,
+    author: "user",
   });
   await host.addComment(id, {
     id: "9c1e0000-dddd-eeee-ffff",
@@ -252,6 +253,7 @@ test("a comment's rectangle is found by its short id, and an image comment is wh
     anchors: [{ changeId: "aaa", originalLine: 3, content: "the line" }],
     text: "and this prose",
     at: 2,
+    author: "user",
   });
 
   assert.deepEqual(await host.imageRegionOf(id, "2f4f5da0"), { file: "shot.png", ...region });
@@ -266,6 +268,7 @@ test("a comment's rectangle is found by its short id, and an image comment is wh
     anchors: [],
     region,
     text: "another",
+    author: "user",
     at: 3,
   });
   assert.equal(await host.imageRegionOf(id, "2f4f5da0"), undefined);

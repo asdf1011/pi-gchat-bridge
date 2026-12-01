@@ -19,6 +19,9 @@ import {
   commentsOf,
   findByShortId,
   setResolved,
+  subscribe,
+  unsubscribe,
+  deliverTo,
   type StoredComment,
 } from "../src/durable/comments-doc.js";
 import { modelText, shortId } from "../src/durable/comments.js";
@@ -30,6 +33,7 @@ function comment(id: string, overrides: Partial<StoredComment> = {}): StoredComm
     anchors: [{ changeId: "aaa", originalLine: 3, content: "the kitten was a stowaway" }],
     text: "instead of crumbs, mutant mice?",
     at: 1,
+    author: "user",
     ...overrides,
   };
 }
@@ -54,6 +58,7 @@ test("an unknown id changes nothing, and says so", () => {
   const { comments, changed } = appendReply([comment("aaaaaaaa-1111")], "cccccccc-3333", {
     text: "hello",
     at: 5,
+    author: "agent",
   });
   assert.equal(changed, false);
   assert.equal(comments[0]!.replies, undefined);
@@ -62,7 +67,12 @@ test("an unknown id changes nothing, and says so", () => {
 test("a thread keeps the newest exchanges rather than growing forever", () => {
   let comments: StoredComment[] = [comment("aaaaaaaa-1111")];
   for (let index = 0; index < 60; index += 1) {
-    comments = appendReply(comments, "aaaaaaaa-1111", { text: `reply ${index}`, at: index }, 50).comments;
+    comments = appendReply(
+      comments,
+      "aaaaaaaa-1111",
+      { text: `reply ${index}`, at: index, author: "agent" },
+      50,
+    ).comments;
   }
   const replies = comments[0]!.replies ?? [];
   assert.equal(replies.length, 50);
@@ -100,7 +110,7 @@ test("resolving is silent: it touches neither the transcript nor the model", () 
   assert.equal(comments[0]!.resolved, true);
   // The stored shape has nowhere to record a message: resolving cannot post, and
   // nothing in `comments-doc.ts` writes an entry.
-  assert.deepEqual(Object.keys(comments[0]!).sort(), ["anchors", "at", "file", "id", "resolved", "text"]);
+  assert.deepEqual(Object.keys(comments[0]!).sort(), ["anchors", "at", "author", "file", "id", "resolved", "text"]);
 });
 
 test("the message carries a short id, which is what the agent replies to", () => {
@@ -140,4 +150,33 @@ test("the comments document adds, trims resolved first, and reads back by conver
   // The document is a session singleton, so its kind must be stable: renaming it
   // would orphan every comment already stored.
   assert.equal(CommentsDoc.definition.kind, "gchat.comments");
+});
+
+// --- subscription: who a thread's replies are delivered to -------------------
+
+test("writing subscribes, and subscribing twice is the same as once", () => {
+  const first = subscribe([comment("aaaaaaaa-1111")], "aaaaaaaa-1111", 7);
+  assert.deepEqual(first[0]!.subscribers, ["7"]);
+  const again = subscribe(first, "aaaaaaaa-1111", 7);
+  assert.deepEqual(again[0]!.subscribers, ["7"], "idempotent");
+  const second = subscribe(again, "aaaaaaaa-1111", 9);
+  assert.deepEqual(second[0]!.subscribers, ["7", "9"], "first subscription stays first");
+});
+
+test("resolving a thread unsubscribes, which is what 'done with this thread' means", () => {
+  // The reason it is a subscription and not a flag: a finished review must stop being
+  // woken by later replies on the same file, while the thread keeps its history.
+  let comments = subscribe([comment("aaaaaaaa-1111")], "aaaaaaaa-1111", 9);
+  comments = unsubscribe(comments, "aaaaaaaa-1111", 9);
+  assert.deepEqual(comments[0]!.subscribers, []);
+});
+
+test("a reply is delivered to every subscriber except the one that wrote it", () => {
+  // The owner is included even if it never wrote the thread — the comments live there and
+  // the pane is read there, so silence would be a thread nobody can see.
+  const comments = subscribe([comment("aaaaaaaa-1111")], "aaaaaaaa-1111", 9);
+  assert.deepEqual(deliverTo(comments[0]!, 7, { conversationId: 9 }), [7]);
+  assert.deepEqual(deliverTo(comments[0]!, 7, { conversationId: 7 }), [9]);
+  // And a conversation is never told about its own words, even with nobody else on it.
+  assert.deepEqual(deliverTo([comment("aaaaaaaa-1111")][0]!, 7, { conversationId: 7 }), []);
 });
