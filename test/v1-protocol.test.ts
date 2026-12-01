@@ -22,6 +22,7 @@ import { ActivityFeed } from "../src/durable/activity.js";
 import {
   ensureConversation,
   review,
+  sendMessage,
   runCli,
   loadState,
   saveState,
@@ -930,4 +931,39 @@ test("review gives up rather than polling for ever", async () => {
   });
   assert.equal(code, 1, "an unanswered review is a failure, not a pass");
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// --- steering another conversation -------------------------------------------
+
+test("send-message waits by default, and only interrupts when told to", async () => {
+  // The whole distinction between a notification and a steer: `followUp` is placed at the
+  // turn's final boundary and never aborts a running tool, which is what one agent telling
+  // another something should be. `--now` is the opt-in interrupt a person would use.
+  const sent: { text: string; whenBusy?: string }[] = [];
+  const deps = {
+    baseUrl: "http://bridge",
+    out: () => undefined,
+    fetch: async (_input: string, init?: { body?: string }) => {
+      const body = JSON.parse(init!.body!) as { text: string; whenBusy?: string };
+      sent.push(body);
+      return { ok: true, status: 202, json: async () => ({ ok: true, submissionId: 3 }) };
+    },
+  } as unknown as Parameters<typeof sendMessage>[0];
+
+  await sendMessage(deps, 42, "a review has landed");
+  await sendMessage(deps, 42, "stop, I need your attention", { whenBusy: "steer" });
+
+  assert.equal(sent[0]!.whenBusy, "followUp", "a notification waits");
+  assert.equal(sent[1]!.whenBusy, "steer", "and only an explicit one interrupts");
+  assert.equal(sent[0]!.text, "a review has landed");
+});
+
+test("send-message reports a refusal rather than pretending it was sent", async () => {
+  const deps = {
+    baseUrl: "http://bridge",
+    out: () => undefined,
+    fetch: async () => ({ ok: false, status: 404, json: async () => ({ error: "no such conversation" }) }),
+  } as unknown as Parameters<typeof sendMessage>[0];
+  const result = await sendMessage(deps, 999, "hello");
+  assert.ok("error" in result, "a missing conversation is an error, not a silent success");
 });

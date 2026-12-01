@@ -535,9 +535,18 @@ export async function handleV1(
     // surface that does not exist, so a reader could never tell "another surface said this" from "the
     // caller did not say". The seam already treats an absent origin as unknown, correctly.
     const origin = typeof (body as { origin?: unknown }).origin === "string" ? (body as { origin: string }).origin : undefined;
+    // What to do when the conversation is mid-turn. Absent keeps `steer`, which is what every
+    // caller before this assumed; `followUp` is the mode a *notification* wants — placed at the
+    // turn's final boundary, never aborting a running tool. A person's steer stays the default
+    // because a person interrupting is asking for exactly that.
+    const whenBusyRaw = (body as { whenBusy?: unknown }).whenBusy;
+    const whenBusy =
+      whenBusyRaw === "followUp" || whenBusyRaw === "reject" || whenBusyRaw === "steer"
+        ? whenBusyRaw
+        : "steer";
     const result = await deps.seam.submit(Number(submissions[1]), {
       content: text,
-      whenBusy: "steer",
+      whenBusy,
       ...(origin === undefined ? {} : { origin }),
       ...(typeof (body as { requestId?: unknown }).requestId === "string"
         ? { requestId: (body as { requestId: string }).requestId }

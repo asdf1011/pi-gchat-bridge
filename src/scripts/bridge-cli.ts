@@ -343,6 +343,46 @@ export async function say(
 }
 
 /**
+ * `send-message`: put words into another conversation, without interrupting it.
+ *
+ * The difference from `say` is `whenBusy: "followUp"`. A steer goes at the next steering
+ * boundary and is subject to the watchdog that aborts a slow tool; a follow-up is placed at the
+ * turn's *final* boundary and never touches a running tool. That is the right shape for one
+ * agent telling another something: it is information to read when the current work is done, not
+ * an instruction to drop it.
+ *
+ * This is how a sub-agent is steered, how a reviewer is told its findings have been answered,
+ * and how a parent is told a review has landed. One primitive, both directions.
+ */
+export async function sendMessage(
+  deps: CliDeps,
+  conversationId: number,
+  text: string,
+  options: { whenBusy?: "followUp" | "steer" | "reject"; requestId?: string } = {},
+): Promise<{ submissionId: number } | { error: string }> {
+  const out = deps.out ?? ((line: string) => console.log(line));
+  // `call` throws on a non-2xx; a caller that is told "no such conversation" should get that
+  // as a value it can act on, not as an exception it has to remember to catch.
+  const body = (await call(deps, `/v1/conversations/${conversationId}/submissions`, {
+    method: "POST",
+    body: {
+      text,
+      origin: "cli",
+      whenBusy: options.whenBusy ?? "followUp",
+      ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
+    },
+  }).catch((error: unknown) => ({ error: (error as Error).message }))) as {
+    submissionId?: number;
+    error?: string;
+  };
+  if (body.submissionId === undefined) return { error: body.error ?? "the bridge did not accept it" };
+  out(
+    `sent to conversation ${conversationId} (${options.whenBusy ?? "followUp"}), submission ${body.submissionId}`,
+  );
+  return { submissionId: body.submissionId };
+}
+
+/**
  * `watch`: follow a conversation by long-polling the log.
  *
  * The reference client, and the smallest: ask with the cursor, print what comes back, remember the
@@ -432,6 +472,8 @@ const USAGE = [
   "  tail   --conversation <id> [--follow]     print new entries, then remember where it got to",
   "  watch  --conversation <id>                follow the conversation by long poll, with live text",
   "  say    --conversation <id> <words…>       submit a message as the cli surface",
+  "  send-message --conversation <id> [--now] <words…>",
+  "                                            message another conversation; waits by default",
   "  ensure --address <a> [--model <p/i>]      create or reuse the conversation at that address",
   "  review --address <a> --brief <file> [--model <p/i>]",
   "                                            ask for a review of a change and wait for the answer",
@@ -454,8 +496,10 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
     const at = rest.indexOf(flag);
     if (at !== -1) flagValues.add(at + 1);
   }
+  // Value-less flags are not words either: `send-message ... --now` must not send "--now".
+  const BARE_FLAGS = ["--follow", "--now"];
   const positional = rest.filter(
-    (value, index) => !VALUE_FLAGS.includes(value) && !flagValues.has(index),
+    (value, index) => !VALUE_FLAGS.includes(value) && !flagValues.has(index) && !BARE_FLAGS.includes(value),
   );
   const follow = rest.includes("--follow");
   const modelAt = rest.indexOf("--model");
@@ -486,6 +530,27 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
         return 2;
       }
       await watch(deps, { conversationId });
+      return 0;
+    }
+    case "send-message": {
+      if (conversationId === undefined || !Number.isFinite(conversationId)) {
+        out("send-message needs --conversation <id>");
+        return 2;
+      }
+      const text = positional.join(" ").trim();
+      if (text === "") {
+        out("send-message needs words");
+        return 2;
+      }
+      const result = await sendMessage(deps, conversationId, text, {
+        // `--now` is the interrupt, and it is opt-in: a notification that steals a turn from
+        // the middle of a tool is the thing this command exists not to do.
+        ...(rest.includes("--now") ? { whenBusy: "steer" as const } : {}),
+      });
+      if ("error" in result) {
+        out(`send-message: ${result.error}`);
+        return 1;
+      }
       return 0;
     }
     case "ensure": {

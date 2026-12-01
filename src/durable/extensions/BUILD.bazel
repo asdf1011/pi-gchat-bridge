@@ -41,6 +41,12 @@ ts_module(
 )
 
 ts_module(
+    name = "conversation-info",
+    src = "conversation-info.ts",
+    npm = ["typebox"],
+)
+
+ts_module(
     name = "deliver",
     src = "deliver.ts",
     deps = [

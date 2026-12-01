@@ -122,6 +122,7 @@ ts_module(
         "//src/durable/extensions:chat-format",
         "//src/durable/extensions:coding-tools",
         "//src/durable/extensions:comment-tools",
+        "//src/durable/extensions:conversation-info",
         "//src/durable/extensions:image-region",
         "//src/durable/extensions:redact",
         "//src/durable/extensions:review-agent",

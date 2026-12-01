@@ -94,6 +94,7 @@ import { skillGuidance } from "./extensions/skills.js";
 import { artifactGuidance } from "./extensions/artifact-guidance.js";
 import { createCodingToolsWithDelivery } from "./extensions/coding-tools.js";
 import { createCommentTools } from "./extensions/comment-tools.js";
+import { createConversationInfo } from "./extensions/conversation-info.js";
 import { createImageRegionTools } from "./extensions/image-region.js";
 import { createReviewAgent } from "./extensions/review-agent.js";
 import { commitTurn, initArtifactRepo } from "./artifact-vcs.js";
@@ -278,6 +279,18 @@ export class BridgeHost {
       }),
     );
     registry.install(ChatFormat);
+    // Which conversation am I. Installed for every conversation, deliberately: the review
+    // flow's first shape installed its tools behind a condition, and a reviewer turned out to
+    // be the one conversation that did not have them. An agent that cannot name itself has to
+    // be told its own id, and "told" is three places for it to be wrong.
+    registry.install(
+      createConversationInfo({
+        // Through `self` like the other tools: the registry is built before the instance
+        // exists, and a tool call can only happen inside a conversation.
+        addressOf: async (conversationId) => self.host?.addressOf(conversationId) ?? undefined,
+        nameOf: async (conversationId) => self.host?.labelOf(conversationId) ?? undefined,
+      }),
+    );
     // Skill directories, discovered by pi-coding-agent's own loader so the set matches what
     // a TUI session in this container would see. Installed for every conversation: a skill
     // is an instruction the model may choose to read, and reading its body is the `read`
@@ -471,6 +484,24 @@ export class BridgeHost {
   }
 
   /** Current bindings, for `/sessions` and `/resume`. */
+  /** The address a conversation id is bound to, if it is bound. */
+  async addressOf(conversationId: number): Promise<string | undefined> {
+    const { byChatKey } = await this.bindings();
+    for (const [address, binding] of Object.entries(byChatKey)) {
+      if (binding.conversationId === conversationId) return address;
+    }
+    return undefined;
+  }
+
+  /** The name a conversation is shown by, when one has been set (`/name`). */
+  async labelOf(conversationId: number): Promise<string | undefined> {
+    const { byChatKey } = await this.bindings();
+    for (const binding of Object.values(byChatKey)) {
+      if (binding.conversationId === conversationId && binding.name !== undefined) return binding.name;
+    }
+    return undefined;
+  }
+
   async bindings(): Promise<BindingsValue> {
     return (await this.harness.snapshot(BindingsDoc, this.context)) ?? { byChatKey: {} };
   }
