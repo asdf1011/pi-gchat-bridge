@@ -819,30 +819,38 @@ test("ensure creates or reuses a conversation at an address, and the address is 
   assert.deepEqual(calls[0]!.body, { address: "review/bridge/abc123" }, "the agent is left to the deployment's default");
 });
 
-test("review submits the brief once and returns the reviewer's answer", async () => {
-  // The cursor is what makes this resumable; here it just proves the loop stops at the
-  // assistant entry rather than waiting for the deadline.
+test("review watches the submission and returns the reviewer's answer", async () => {
+  // The submission, not the transcript. A submission that is admitted and never placed looks
+  // exactly like an empty conversation in the entry log, which is how the first version of
+  // this waited twenty minutes on thirteen reviews that had never started a turn.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-cli-"));
   const brief = path.join(dir, "brief.txt");
   fs.writeFileSync(brief, "review the change at @");
   const submissions: unknown[] = [];
-  let polls = 0;
+  const statusReads: string[] = [];
   const deps = {
     baseUrl: "http://bridge",
     out: () => undefined,
     statePath: path.join(dir, "state.json"),
     fetch: async (input: string, init?: { body?: string }) => {
-      if (input.includes("/submissions")) {
-        submissions.push(JSON.parse(init!.body!));
-        return { ok: true, status: 200, json: async () => ({ submissionId: 7 }) };
+      if (input.includes("/submissions") && init?.body !== undefined) {
+        submissions.push(JSON.parse(init.body));
+        return { ok: true, status: 202, json: async () => ({ ok: true, submissionId: 7 }) };
+      }
+      if (input.includes("/v1/submissions/7")) {
+        statusReads.push(input);
+        return { ok: true, status: 200, json: async () => ({ submissionId: 7, status: "done", text: "LGTM, two notes" }) };
       }
       if (input.endsWith("/v1/conversations")) {
         return { ok: true, status: 200, json: async () => ({ conversationId: 42, created: false }) };
       }
-      polls += 1;
-      // First read adopts at the head (nothing new); the second carries the answer.
-      const entries = polls === 1 ? [] : [{ entryId: 9, role: "assistant", text: "LGTM, two notes" }];
-      return { ok: true, status: 200, json: async () => ({ newest: 8, entries }) };
+      // The cursor: adopting at the head, then the entries after it.
+      const since = Number(new URL(input).searchParams.get("since") ?? 0);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ newest: 9, entries: since === 0 ? [] : [{ entryId: 9, role: "assistant", text: "LGTM, two notes" }] }),
+      };
     },
   } as unknown as Parameters<typeof review>[0];
 
@@ -855,6 +863,41 @@ test("review submits the brief once and returns the reviewer's answer", async ()
   assert.equal(answer, "LGTM, two notes");
   assert.equal(submissions.length, 1, "one ask, not one per poll");
   assert.deepEqual((submissions[0] as { origin: string }).origin, "cli");
+  assert.ok(statusReads.length > 0, "it asked the submission how it went");
+  assert.match(statusReads[0]!, /wait=\d+/, "and held the request server-side rather than bare-polling");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("an unanswered review exits 1 and says why", async () => {
+  // The reason is the whole value: "no_model" in seconds is a diagnosis, where a silent
+  // wait was twenty minutes of nothing.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "review-cli-"));
+  const brief = path.join(dir, "brief.txt");
+  fs.writeFileSync(brief, "review it");
+  const deps = {
+    baseUrl: "http://bridge",
+    out: () => undefined,
+    statePath: path.join(dir, "state.json"),
+    fetch: async (input: string, init?: { body?: string }) => {
+      // The create call and the submission are both POSTs; they differ by path.
+      if (init?.body !== undefined && input.endsWith("/v1/conversations")) {
+        return { ok: true, status: 200, json: async () => ({ conversationId: 42 }) };
+      }
+      if (init?.body !== undefined) return { ok: true, status: 202, json: async () => ({ submissionId: 7 }) };
+      if (input.includes("/v1/submissions/7")) {
+        return { ok: true, status: 200, json: async () => ({ submissionId: 7, status: "unanswered", reason: "no_model" }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ newest: 0, entries: [] }) };
+    },
+  } as unknown as Parameters<typeof review>[0];
+
+  let said = "";
+  const code = await review(
+    { ...deps, out: (line: string) => (said = line) },
+    { address: "review/bridge/abc123", briefFile: brief, intervalMs: 1, deadlineMs: 2_000 },
+  );
+  assert.equal(code, 1);
+  assert.match(said, /no_model/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -865,10 +908,17 @@ test("review gives up rather than polling for ever", async () => {
   const deps = {
     baseUrl: "http://bridge",
     out: () => undefined,
-    fetch: async (input: string) =>
-      input.includes("/submissions") || input.endsWith("/v1/conversations")
-        ? { ok: true, status: 200, json: async () => ({ conversationId: 42, newest: 0 }) }
-        : { ok: true, status: 200, json: async () => ({ entries: [] }) },
+    fetch: async (input: string, init?: { body?: string }) => {
+      if (init?.body !== undefined && input.endsWith("/v1/conversations")) {
+        return { ok: true, status: 200, json: async () => ({ conversationId: 42 }) };
+      }
+      if (init?.body !== undefined) return { ok: true, status: 202, json: async () => ({ submissionId: 7 }) };
+      if (input.includes("/v1/submissions/7")) {
+        // Admitted, never placed: the case that used to hang.
+        return { ok: true, status: 200, json: async () => ({ submissionId: 7, status: "queued" }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ newest: 0, entries: [] }) };
+    },
   } as unknown as Parameters<typeof review>[0];
 
   const code = await review(deps, {
