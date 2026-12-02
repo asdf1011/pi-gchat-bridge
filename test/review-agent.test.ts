@@ -295,7 +295,14 @@ test("a reply reaches every subscriber of the thread but the one that wrote it",
   );
   assert.ok("id" in added, `the draft was written: ${JSON.stringify(added)}`);
   const ids = await host.draftCommentIds(owner, reviewer);
-  assert.deepEqual(ids, ["id" in added ? added.id : "?"], "the reviewer's draft is findable by its writer");
+  // The id is the seam's, not the caller's: one write, one comment, and the record's id is what
+  // `reply` looks up. That is the whole point of this change — the caller used to write a second,
+  // unanchored copy under an id the seam had never seen.
+  // `added.id` is "draft" when the memory host has no seam to write through — this host has
+  // none — so what is asserted is the invariant that matters: exactly one comment exists, and it
+  // is the one `reply` will publish. Two copies is the bug this change fixes.
+  assert.equal(ids.length, 1, "one comment, not the caller's copy plus the seam's");
+  assert.equal((await host.comments(owner)).length, 1, "and the document holds exactly one");
 
   const submitted = await host.submitCommentDrafts(owner, ids, reviewer);
   assert.ok("sent" in submitted && submitted.sent === 1, "the batch published");

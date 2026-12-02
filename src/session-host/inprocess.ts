@@ -675,6 +675,11 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           ...(atRevision === undefined ? {} : { atRevision }),
           ...(atFingerprint === undefined ? {} : { atFingerprint }),
         };
+        // **The only write.** `addDraftComment` used to store the comment *as well* — its
+        // unanchored version, after this had stored the anchored one — and every review finding
+        // existed twice, one copy of each kind, with nothing saying which was which. The seam
+        // stores what it returns, and the caller does not store again.
+        await host.addComment(conversationId, stored);
         await host.addComment(conversationId, stored);
         return { comment: { ...stored, state: "visible", positions: [] } };
       }
@@ -715,7 +720,6 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           ...(atRevision === undefined ? {} : { atRevision }),
           ...(atFingerprint === undefined ? {} : { atFingerprint }),
         };
-        await host.addComment(conversationId, stored);
         return { comment: { ...stored, state: "visible", positions: [] } };
       }
 

@@ -231,7 +231,7 @@ export class BridgeHost {
         author: string;
         revision?: string;
       },
-    ): Promise<{ comment: { anchors: readonly unknown[]; quote?: string } } | { error: string }>;
+    ): Promise<{ comment: { id: string; anchors: readonly unknown[]; quote?: string } } | { error: string }>;
   } | undefined;
 
   private constructor(
@@ -854,24 +854,53 @@ export class BridgeHost {
     // The seam's own writer computes the anchors from the repository's annotation — the
     // one thing this must not do itself — and it lands in the owner's document, which is
     // where the pane and the author's `read`/`reply` already look.
-    const id = newCommentId();
-    const added = await this.addComment(
-      ownerConversationId,
-      { id, file: input.file, anchors: [], text, at: Date.now(), author: input.author },
-      wroteFrom,
-      { line: input.line, ...(input.endLine === undefined ? {} : { endLine: input.endLine }) },
-      input.revision,
-    );
-    if (!added) return { error: "could not store the comment" };
-    // Mark it a draft: the batch is what makes it visible, and what tells the other
-    // subscribers once rather than per finding. A new comment is deliberately not delivered
-    // on write — a review arrives as one batch, not as ten interruptions.
+    // **The seam is the only writer.** It computes the anchors from the repository's annotation
+    // and stores the comment; this method must not store a second copy. That is what the
+    // duplicate was: the seam wrote the anchored comment, then this wrote the unanchored one it
+    // had built on top, and every finding existed twice — one copy of each kind, and the pane
+    // showed both.
+    const written = await this.seamForComments?.addComment(ownerConversationId, {
+      file: input.file,
+      selection: { line: input.line, ...(input.endLine === undefined ? {} : { endLine: input.endLine }) },
+      text,
+      author: input.author,
+      ...(input.revision === undefined ? {} : { revision: input.revision }),
+    });
+    if (written === undefined) {
+      // No seam: a test host, or a bridge whose adapters have not started. Stored unanchored
+      // rather than lost — a whole-file note is the honest reading of "nobody annotated this".
+      const stored = await this.addComment(
+        ownerConversationId,
+        { id: newCommentId(), file: input.file, anchors: [], text, at: Date.now(), author: input.author },
+        wroteFrom,
+      );
+      if (!stored) return { error: "could not store the comment" };
+    } else if ("error" in written) {
+      return { error: written.error };
+    }
+
+    // The seam's copy, when it wrote one. The caller's `id` is only used by callers that need to
+    // name the comment they made; the seam's own id is the record's.
+    const id = written !== undefined && !("error" in written) ? written.comment.id : "draft";
+    // Mark it a draft: the batch is what makes it visible, and what tells the other subscribers
+    // once rather than per finding.
     await this.harness.commit(async (tx) => {
       const doc = await tx.doc(CommentsDoc);
       const key = String(ownerConversationId);
       const current = doc.byConversation[key]?.comments ?? [];
+      // The comment the seam just wrote is the newest one for this author and file; the draft
+      // flag and the writer's subscription are this method's to set, because they are about
+      // delivery rather than about anchoring.
+      const target = current.filter((c) => c.file === input.file && c.author === input.author).at(-1);
+      if (target === undefined) return;
       doc.byConversation[key] = {
-        comments: current.map((comment) => (comment.id === id ? { ...comment, draft: true } : comment)),
+        comments: current.map((comment) =>
+          comment.id === target.id
+            ? { ...comment, draft: true, subscribers: comment.subscribers?.includes(String(wroteFrom))
+                ? comment.subscribers
+                : [...(comment.subscribers ?? []), String(wroteFrom)] }
+            : comment,
+        ),
       };
     }, this.context);
     return { id };
