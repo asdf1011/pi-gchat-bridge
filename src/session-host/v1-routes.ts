@@ -102,7 +102,7 @@ export interface V1CommentDeps {
    */
   add(
     ownerConversationId: number,
-    input: { file: string; line: number; endLine?: number; text: string; author: string },
+    input: { file: string; line: number; endLine?: number; text: string; author: string; revision?: string },
     wroteFrom: number,
   ): Promise<{ id: string } | { error: string }>;
   /** Reply in an existing thread; the reply reaches every subscriber but its author. */
@@ -648,6 +648,7 @@ export async function handleV1(
       text?: unknown;
       author?: unknown;
       wroteFrom?: unknown;
+      revision?: unknown;
       ids?: unknown;
     };
     const text = typeof body.text === "string" ? body.text.trim() : "";
@@ -688,9 +689,15 @@ export async function handleV1(
         return true;
       }
       const endLine = typeof body.endLine === "number" ? body.endLine : undefined;
+      // The change this comment is about. A review covers a revision — often not the tip of the
+      // series — and the comment belongs to *that* change. Absent means "whatever is being
+      // looked at", which is right for a person in the viewer.
+      const revision = typeof body.revision === "string" && body.revision.trim() !== ""
+        ? body.revision.trim()
+        : undefined;
       const result = await deps.comments.add(
         Number(comments[1]),
-        { file, line, ...(endLine === undefined ? {} : { endLine }), text, author },
+        { file, line, ...(endLine === undefined ? {} : { endLine }), text, author, ...(revision === undefined ? {} : { revision }) },
         wroteFrom,
       );
       if ("error" in result) {
