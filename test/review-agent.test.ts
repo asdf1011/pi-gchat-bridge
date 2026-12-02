@@ -325,3 +325,33 @@ test("a conversation is never told about its own words", async () => {
   assert.ok("notified" in reply);
   assert.deepEqual(reply.notified, [], "nobody else subscribed, and its own words do not come back");
 });
+
+test("a batch of three comments notifies each subscriber once, not three times", async () => {
+  // Found in a live trial: the parent got the same index three times and answered the same
+  // threads twice. The recipient set is the union over the batch's threads, and each recipient
+  // is told once — "one notification per batch" is a rule about interruptions, not a slogan.
+  const host = await memoryHost();
+  const owner = (await host.createNamed("threads/batch-reviewed", { model: { provider: "p", modelId: "m" } })).conversationId;
+  const reviewer = (await host.createNamed("threads/batch-reviewer", { model: { provider: "p", modelId: "m" } })).conversationId;
+
+  for (const line of [1, 2, 3]) {
+    const added = await host.addDraftComment(
+      owner,
+      { file: "a.md", line, text: `finding ${line}`, author: "review" },
+      reviewer,
+    );
+    assert.ok("id" in added, `draft ${line} written: ${JSON.stringify(added)}`);
+  }
+  const ids = await host.draftCommentIds(owner, reviewer);
+  assert.equal(ids.length, 3, "three drafts");
+
+  const notified: number[] = [];
+  const original = host.notify.bind(host);
+  host.notify = async (conversationId: number, text: string, options) => {
+    notified.push(conversationId);
+    return original(conversationId, text, options);
+  };
+  const result = await host.submitCommentDrafts(owner, ids, reviewer);
+  assert.ok("sent" in result && result.sent === 3, "all three published");
+  assert.deepEqual(notified, [owner], "one notification, to the owner, for the whole batch");
+});

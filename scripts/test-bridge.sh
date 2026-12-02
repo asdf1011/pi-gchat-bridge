@@ -53,6 +53,13 @@ stop() {
   if [ -f "$pid_file" ]; then
     local pid
     pid="$(cat "$pid_file")"
+    # Only ever signal the pid this script started, and only if its command line is still our
+    # bridge. A bare `pkill -f durable/main.js` matches the deployment's supervisor too — it
+    # interrupted a tool call once and could have taken the live bridge down with it.
+    case "$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" in
+      *"$DIR"* | *testbridge*) ;;
+      *) say "pid $pid is not this test bridge; leaving it alone"; rm -f "$pid_file"; return 0 ;;
+    esac
     if kill -0 "$pid" 2>/dev/null; then
       say "stopping test bridge (pid $pid)"
       kill "$pid" 2>/dev/null

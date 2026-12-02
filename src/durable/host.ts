@@ -879,13 +879,24 @@ export class BridgeHost {
     const body =
       `${sending.length} review comment${sending.length === 1 ? "" : "s"} on this change. ` +
       `Reply with \`code-review reply-comment\`.\n\n${index}`;
-    const notified = new Set<number>();
+    // **One notification per batch, not per comment.** The recipient set is the union over the
+    // threads, and each recipient is told once — the first version called the per-comment
+    // delivery helper in a loop, so a parent with three findings got the same index three times
+    // and answered the same threads twice.
+    const recipients = new Set<number>();
     for (const comment of sending) {
-      for (const id of await this.deliverCommentNotice(ownerConversationId, comment, wroteFrom, body)) {
-        notified.add(id);
+      for (const id of deliverTo(comment, ownerConversationId, { conversationId: wroteFrom })) {
+        recipients.add(id);
       }
     }
-    return { sent: sending.length, notified: [...notified] };
+    for (const recipient of recipients) {
+      await this.notify(recipient, body, {
+        // One batch is one notification: the id is the batch's, so a retry of the same publish
+        // cannot become a second message.
+        requestId: `review-batch:${ownerConversationId}:${sending[0]!.id}:${sending.length}`,
+      }).catch(() => undefined);
+    }
+    return { sent: sending.length, notified: [...recipients] };
   }
 
   /** The short ids of a conversation's unsent drafts, for "send them all". */
