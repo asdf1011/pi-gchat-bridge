@@ -56,8 +56,11 @@ stop() {
     # Only ever signal the pid this script started, and only if its command line is still our
     # bridge. A bare `pkill -f durable/main.js` matches the deployment's supervisor too — it
     # interrupted a tool call once and could have taken the live bridge down with it.
-    case "$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)" in
-      *"$DIR"* | *testbridge*) ;;
+    # The command line is `node dist/durable/main.js` with a relative path, so it does not name
+    # the directory. The cwd does, and that is what distinguishes this bridge from the
+    # deployment's — whose process is started from elsewhere.
+    case "$(readlink "/proc/$pid/cwd" 2>/dev/null)" in
+      "$DIR" | "$DIR"/*) ;;
       *) say "pid $pid is not this test bridge; leaving it alone"; rm -f "$pid_file"; return 0 ;;
     esac
     if kill -0 "$pid" 2>/dev/null; then
