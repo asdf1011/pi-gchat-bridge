@@ -269,6 +269,14 @@ export interface CommentInput {
   selection: CommentSelection;
   text: string;
   author?: string;
+  /**
+   * The change this comment is about, when the caller knows it.
+   *
+   * A review covers a revision — often not the tip, since a series is a stack — and the comment
+   * belongs to the change under review, not to whatever `@` happens to be. Absent means "the
+   * change being looked at", which is right for a person commenting in the viewer.
+   */
+  revision?: string;
 }
 
 /**

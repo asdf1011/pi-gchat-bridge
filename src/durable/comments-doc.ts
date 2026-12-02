@@ -130,6 +130,15 @@ export type StoredComment = {
   submissions?: number[];
   replies?: StoredReply[];
   /**
+   * The *content* of the change when this comment was written.
+   *
+   * A fingerprint, not a commit id: editing a change rewrites its commit, and so does rebasing
+   * the stack above it, and neither means the thing under review moved. Two fingerprints that
+   * are equal are two states of the same change with the same content — which is what "nothing
+   * has changed since" means, and the only thing a progress check can honestly ask.
+   */
+  atFingerprint?: string;
+  /**
    * The revision this comment was written against, as a change id.
    *
    * Recorded so a later edit can be *mapped* rather than guessed at: the successor
@@ -284,18 +293,20 @@ export function deliverTo(
 }
 
 /**
- * How many exchanges a thread gets before its notifications stop.
+ * How many exchanges a thread may have before its notifications stop — a *backstop*, not the
+ * mechanism.
  *
- * An *exchange* is one reply from each side. Ten is enough for a real disagreement plus a
- * clarification and a retraction, and few enough that two agents agreeing at each other are
- * caught inside a few minutes rather than a few hours. A live trial found the failure this
- * exists for: a reviewer and a conversation answered each other nine times, each reply
- * carrying nothing but "agreed", and every round was a model call.
+ * Two hundred is deliberately far more than any honest thread needs, because the thing that
+ * actually catches a stalling conversation is the progress check: whether the change the thread
+ * is about has moved. A trial had a reviewer and a conversation exchange fourteen replies which
+ * each contained genuinely new investigation and none of which changed the code — so a length
+ * cap tuned low would have cut a real discussion, and one tuned high never fires at all. The cap
+ * exists only so that nothing can run for ever.
  */
-export const MAX_EXCHANGES = 10;
+export const MAX_EXCHANGES = 200;
 
 /** Where a thread stands against the limit, as seen by whoever takes the next step. */
-export type ThreadPressure = "normal" | "approaching" | "blocked";
+export type ThreadPressure = "normal" | "approaching" | "stalled" | "blocked";
 
 /**
  * How close a thread is to having its notifications cut off.
@@ -312,6 +323,15 @@ export function threadPressure(comment: StoredComment, max: number = MAX_EXCHANG
   if (exchanges >= max - 1) return "approaching";
   return "normal";
 }
+
+/**
+ * How many replies a stalled thread gets before it is treated as going nowhere.
+ *
+ * A *stall* is four replies — two rounds from each side — with the change's content identical
+ * throughout. Four rather than two because a real disagreement takes a round to be understood
+ * and a round to be answered; six is where delivery stops.
+ */
+export const STALL_REPLIES = 4;
 
 /** Append one agent reply to a comment, oldest first. Unknown ids change nothing. */
 export function appendReply(

@@ -42,6 +42,8 @@ import {
   classifyComments,
   commitTurn,
   currentRevision,
+  revisionFor,
+  contentFingerprint,
   repoRelativePath,
   revisionDiff,
   type AnnotatedLine,
@@ -650,7 +652,11 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           return { error: "that selection is not a rectangle inside the picture; drag across part of it and try again" };
         }
         const id = newCommentId();
-        const atRevision = await currentRevision(repo).catch(() => undefined);
+        const atRevision = await revisionFor(repo, input.revision).catch(() => undefined);
+        // What the change's *content* is now, so a later round can tell whether it moved.
+        const atFingerprint = atRevision === undefined
+          ? undefined
+          : await contentFingerprint(repo, atRevision).catch(() => undefined);
         const stored = {
           id,
           file: input.file,
@@ -667,6 +673,7 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           // Writing subscribes: this conversation is told about the thread's replies.
           subscribers: [String(conversationId)],
           ...(atRevision === undefined ? {} : { atRevision }),
+          ...(atFingerprint === undefined ? {} : { atFingerprint }),
         };
         await host.addComment(conversationId, stored);
         return { comment: { ...stored, state: "visible", positions: [] } };
@@ -689,7 +696,11 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         (input.selection.quote === undefined || input.selection.quote.trim() === "")
       ) {
         const id = newCommentId();
-        const atRevision = await currentRevision(repo).catch(() => undefined);
+        const atRevision = await revisionFor(repo, input.revision).catch(() => undefined);
+        // What the change's *content* is now, so a later round can tell whether it moved.
+        const atFingerprint = atRevision === undefined
+          ? undefined
+          : await contentFingerprint(repo, atRevision).catch(() => undefined);
         const stored = {
           id,
           file: input.file,
@@ -702,6 +713,7 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           // Writing subscribes: this conversation is told about the thread's replies.
           subscribers: [String(conversationId)],
           ...(atRevision === undefined ? {} : { atRevision }),
+          ...(atFingerprint === undefined ? {} : { atFingerprint }),
         };
         await host.addComment(conversationId, stored);
         return { comment: { ...stored, state: "visible", positions: [] } };
@@ -758,7 +770,9 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       // The revision this comment is written *against*, recorded now: it is the one
       // fact that lets a later edit be mapped instead of guessed at. Best-effort —
       // a repository that cannot answer is a lost mapping, not a lost comment.
-      const atRevision = await currentRevision(repo);
+      const atRevision = await revisionFor(repo, input.revision);
+      const atFingerprint =
+        atRevision === undefined ? undefined : await contentFingerprint(repo, atRevision).catch(() => undefined);
       const stored = {
         id,
         file: input.file,
@@ -775,6 +789,7 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         // Writing subscribes: this conversation is told about the thread's replies.
         subscribers: [String(conversationId)],
         ...(atRevision === undefined ? {} : { atRevision }),
+        ...(atFingerprint === undefined ? {} : { atFingerprint }),
       };
       await host.addComment(conversationId, stored);
       // The new comment is live by construction — the anchors came from the

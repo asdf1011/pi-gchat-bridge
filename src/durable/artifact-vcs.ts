@@ -689,6 +689,57 @@ export function classifyComments(
  * request must not snapshot a half-written file into history. Used to record what a
  * comment was written *against*, which is the input the successor mapping needs.
  */
+/**
+ * A change's content, as a fingerprint that changes only when the content does.
+ *
+ * Not the commit id: editing a change rewrites its commit, and so does a rebase of the stack
+ * above it, and neither means "the thing being reviewed changed". What matters is whether the
+ * *content* moved — and jj gives that directly, as `@-`'s tree compared against the change's
+ * own parent, which is the diff the review is about.
+ *
+ * The revision is a jj revset, so this works for any change in a stack, not just the tip. A
+ * comment on an older change compares against that change's content, which is where its fixes
+ * belong.
+ */
+export async function contentFingerprint(dir: string, revision: string): Promise<string | undefined> {
+  try {
+    // `diff --summary` is the cheapest thing jj has that is content-sensitive: it lists what
+    // changed without the text of it. Combined with the change id it says "this change, this
+    // content" — and a fingerprint that is equal for two states is a state that has not moved.
+    const summary = await jj(dir, ["diff", "-r", revision, "--summary", "--ignore-working-copy"]);
+    return summary.trim() === "" ? "(empty)" : summary.trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The change a comment should be recorded against.
+ *
+ * The caller's answer when it has one — a review of revision R stamps R — and `@`-ish otherwise,
+ * which is the person commenting on whatever they are looking at. Deriving it here instead of
+ * at the call site was the bug: a stack of changes being reviewed is not "the tip", and a
+ * comment on an older change that names the tip can never be shown to be answered.
+ */
+export async function revisionFor(
+  dir: string,
+  requested: string | undefined,
+): Promise<string | undefined> {
+  if (requested !== undefined && requested.trim() !== "") {
+    // A caller may pass a change id or a revset that resolves to one; normalise to the change id
+    // so two spellings of the same change compare equal.
+    try {
+      const normalised = (
+        await jj(dir, ["log", "--no-graph", "--ignore-working-copy", "-r", requested, "-T", "change_id.short()"])
+      ).trim();
+      return normalised === "" ? undefined : normalised;
+    } catch {
+      return undefined;
+    }
+  }
+  return currentRevision(dir);
+}
+
 export async function currentRevision(dir: string): Promise<string | undefined> {
   try {
     // `@` is the working copy, and the harness keeps it *empty*: `commitTurn` ends

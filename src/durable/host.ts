@@ -81,7 +81,9 @@ import {
   deliverTo,
   findByShortId,
   MAX_EXCHANGES,
+  STALL_REPLIES,
   threadPressure,
+  type ThreadPressure,
   setResolved,
   subscribe,
   unsubscribe,
@@ -99,7 +101,7 @@ import { createCommentTools } from "./extensions/comment-tools.js";
 import { createConversationInfo } from "./extensions/conversation-info.js";
 import { createImageRegionTools } from "./extensions/image-region.js";
 import { createReviewAgent } from "./extensions/review-agent.js";
-import { commitTurn, initArtifactRepo } from "./artifact-vcs.js";
+import { commitTurn, contentFingerprint, initArtifactRepo } from "./artifact-vcs.js";
 import { cropRegion } from "../web/crop.js";
 import { additionRefusal, applyOverrides, imageTypeOf, type ArtifactFile } from "./artifacts.js";
 import {
@@ -222,7 +224,13 @@ export class BridgeHost {
   seamForComments: {
     addComment(
       conversationId: number,
-      input: { file: string; selection: { line: number; endLine?: number }; text: string; author: string },
+      input: {
+        file: string;
+        selection: { line: number; endLine?: number };
+        text: string;
+        author: string;
+        revision?: string;
+      },
     ): Promise<{ comment: { anchors: readonly unknown[]; quote?: string } } | { error: string }>;
   } | undefined;
 
@@ -756,6 +764,14 @@ export class BridgeHost {
      */
     wroteFrom?: number,
     selection?: { line: number; endLine?: number },
+    /**
+     * The change this comment is about, when the caller knows it.
+     *
+     * Passed through to the annotation, which is the only place that can stamp `atRevision`. A
+     * review of an older change in a stack must stamp *that* change; deriving it from `@` names
+     * the tip and makes the comment look unanswered for ever.
+     */
+    revision?: string,
   ): Promise<boolean> {
     const writer = wroteFrom ?? conversationId;
     let anchors = comment.anchors;
@@ -766,6 +782,9 @@ export class BridgeHost {
         selection: { line: selection.line, ...(selection.endLine === undefined ? {} : { endLine: selection.endLine }) },
         text: comment.text,
         author: comment.author,
+        // The change the comment is *about*. Passed through rather than derived, because a
+        // review of an older change in a stack must stamp that change, not the tip.
+        ...(revision === undefined ? {} : { revision }),
       });
       if (resolved !== undefined && "error" in resolved) throw new Error(resolved.error);
       if (resolved !== undefined) {
@@ -809,7 +828,7 @@ export class BridgeHost {
    */
   async addDraftComment(
     ownerConversationId: number,
-    input: { file: string; line: number; endLine?: number; text: string; author: string },
+    input: { file: string; line: number; endLine?: number; text: string; author: string; revision?: string },
     wroteFrom: number,
   ): Promise<{ id: string } | { error: string }> {
     const end = input.endLine ?? input.line;
@@ -841,6 +860,7 @@ export class BridgeHost {
       { id, file: input.file, anchors: [], text, at: Date.now(), author: input.author },
       wroteFrom,
       { line: input.line, ...(input.endLine === undefined ? {} : { endLine: input.endLine }) },
+      input.revision,
     );
     if (!added) return { error: "could not store the comment" };
     // Mark it a draft: the batch is what makes it visible, and what tells the other
@@ -1036,9 +1056,41 @@ export class BridgeHost {
     // cap that is unbounded. The reply is always *stored* — the pane shows it, and the record is
     // the record — but delivery slows and then stops.
     const after = (await this.comments(ownerConversationId)).find((c) => c.id === found.id) ?? found;
-    const pressure = threadPressure(after);
+    // Two questions, and the second is the honest one. `threadPressure` bounds the length; the
+    // fingerprint answers "has anything actually happened", which a long thread of interesting
+    // writing can fail while never moving the code.
+    const moved = await this.fingerprintMoved(ownerConversationId, after);
+    const replies = after.replies?.length ?? 0;
+    // A stall is the change not moving while the thread keeps talking. It is checked before the
+    // length cap because it is the better question: a live trial had fourteen replies of genuine
+    // investigation and no edit at all, which a length cap would either have cut short or never
+    // reached.
+    const pressure: ThreadPressure =
+      moved === false && replies >= STALL_REPLIES ? "stalled" : threadPressure(after);
     const writer = wroteFrom ?? ownerConversationId;
     const thread = `\`${found.file}\` thread ${found.id.slice(0, 8)}`;
+
+    if (pressure === "stalled" && replies >= STALL_REPLIES + 2) {
+      // Six replies with the code untouched: stop, and say why once.
+      if (replies === STALL_REPLIES + 2) {
+        await this.notify(
+          writer,
+          `${thread}: ${replies} replies and the change has not moved. Notifications on this ` +
+            "thread stop here — a person needs to step in, or the thread should be resolved.",
+          { requestId: `comment-stall:${found.id}` },
+        ).catch(() => undefined);
+      }
+      return { id: found.id, notified: [] };
+    }
+
+    if (pressure === "stalled") {
+      const notice =
+        `${thread}: ${author} replied. The change has not moved in ${replies} replies, so this ` +
+        "thread is going in circles — make the edit, resolve it, or ask a person. Notifications " +
+        "stop after six.";
+      const notified = await this.deliverCommentNotice(ownerConversationId, after, writer, notice);
+      return { id: found.id, notified };
+    }
 
     if (pressure === "blocked") {
       // Silent, except once: whoever is reading needs to know the thread has gone quiet on
@@ -1510,6 +1562,26 @@ export class BridgeHost {
       this.context,
     );
     return submission.id as unknown as number;
+  }
+
+  /**
+   * Has the change this thread is about moved since the thread started?
+   *
+   * `undefined` means "cannot tell" — no fingerprint recorded, or no repository to ask — and it
+   * counts as moved, because an absent field is not evidence that nothing happened. `false` is
+   * the only answer that raises a warning, and it is the one a stalling thread gives: the code is
+   * byte-identical to what the earlier reply was about.
+   */
+  private async fingerprintMoved(
+    ownerConversationId: number,
+    comment: StoredComment,
+  ): Promise<boolean | undefined> {
+    if (comment.atRevision === undefined || comment.atFingerprint === undefined) return undefined;
+    const repo = this.artifactRepoFor?.(ownerConversationId);
+    if (repo === undefined) return undefined;
+    const now = await contentFingerprint(repo, comment.atRevision).catch(() => undefined);
+    if (now === undefined) return undefined;
+    return now !== comment.atFingerprint;
   }
 
   /**

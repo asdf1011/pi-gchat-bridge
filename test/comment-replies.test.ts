@@ -185,17 +185,16 @@ test("a reply is delivered to every subscriber except the one that wrote it", ()
 // --- the exchange cap: two agents agreeing at each other ---------------------
 
 test("a thread counts exchanges, not messages, and warns one step early", () => {
-  // Found in a live trial: a reviewer and a conversation answered each other nine times, each
-  // reply saying only "agreed". The cap is in exchanges because that is what "a round" means on
-  // both sides; and the warning comes at the second-to-last, because a warning that arrives at
-  // the limit is one nobody can act on.
+  // The *backstop*, not the mechanism. What catches a stalling conversation is the progress
+  // check; this only ensures nothing runs for ever. Two hundred because a live trial had
+  // fourteen replies of genuine investigation: a low cap would have cut a real discussion short.
   const withReplies = (n: number): StoredComment => {
     const replies = Array.from({ length: n }, (_, i) => ({ text: `r${i}`, at: i, author: "agent" }));
     return { ...comment("aaaaaaaa-1111"), replies };
   };
 
   assert.equal(threadPressure(withReplies(0)), "normal");
-  assert.equal(threadPressure(withReplies(17)), "normal", "eight exchanges is still normal");
-  assert.equal(threadPressure(withReplies(18)), "approaching", "nine exchanges: resolve now");
-  assert.equal(threadPressure(withReplies(20)), "blocked", "ten exchanges: delivery stops");
+  assert.equal(threadPressure(withReplies(396)), "normal", "198 exchanges is still under the backstop");
+  assert.equal(threadPressure(withReplies(398)), "approaching", "one exchange before the backstop");
+  assert.equal(threadPressure(withReplies(400)), "blocked", "200 exchanges: delivery stops");
 });
