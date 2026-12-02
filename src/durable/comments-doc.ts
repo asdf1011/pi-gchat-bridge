@@ -283,6 +283,36 @@ export function deliverTo(
     .filter((id) => id !== from.conversationId);
 }
 
+/**
+ * How many exchanges a thread gets before its notifications stop.
+ *
+ * An *exchange* is one reply from each side. Ten is enough for a real disagreement plus a
+ * clarification and a retraction, and few enough that two agents agreeing at each other are
+ * caught inside a few minutes rather than a few hours. A live trial found the failure this
+ * exists for: a reviewer and a conversation answered each other nine times, each reply
+ * carrying nothing but "agreed", and every round was a model call.
+ */
+export const MAX_EXCHANGES = 10;
+
+/** Where a thread stands against the limit, as seen by whoever takes the next step. */
+export type ThreadPressure = "normal" | "approaching" | "blocked";
+
+/**
+ * How close a thread is to having its notifications cut off.
+ *
+ * Counted in exchanges, not messages: a reply alone does not advance a round, because the other
+ * side has not answered it yet. `approaching` is the warning, and it is deliberately one step
+ * early — a warning that arrives *at* the limit is a warning nobody can act on.
+ */
+export function threadPressure(comment: StoredComment, max: number = MAX_EXCHANGES): ThreadPressure {
+  const replies = comment.replies?.length ?? 0;
+  // Two replies is one exchange.
+  const exchanges = Math.floor(replies / 2);
+  if (exchanges >= max) return "blocked";
+  if (exchanges >= max - 1) return "approaching";
+  return "normal";
+}
+
 /** Append one agent reply to a comment, oldest first. Unknown ids change nothing. */
 export function appendReply(
   existing: readonly StoredComment[],

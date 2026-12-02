@@ -22,6 +22,7 @@ import {
   subscribe,
   unsubscribe,
   deliverTo,
+  threadPressure,
   type StoredComment,
 } from "../src/durable/comments-doc.js";
 import { modelText, shortId } from "../src/durable/comments.js";
@@ -179,4 +180,22 @@ test("a reply is delivered to every subscriber except the one that wrote it", ()
   assert.deepEqual(deliverTo(comments[0]!, 7, { conversationId: 7 }), [9]);
   // And a conversation is never told about its own words, even with nobody else on it.
   assert.deepEqual(deliverTo([comment("aaaaaaaa-1111")][0]!, 7, { conversationId: 7 }), []);
+});
+
+// --- the exchange cap: two agents agreeing at each other ---------------------
+
+test("a thread counts exchanges, not messages, and warns one step early", () => {
+  // Found in a live trial: a reviewer and a conversation answered each other nine times, each
+  // reply saying only "agreed". The cap is in exchanges because that is what "a round" means on
+  // both sides; and the warning comes at the second-to-last, because a warning that arrives at
+  // the limit is one nobody can act on.
+  const withReplies = (n: number): StoredComment => {
+    const replies = Array.from({ length: n }, (_, i) => ({ text: `r${i}`, at: i, author: "agent" }));
+    return { ...comment("aaaaaaaa-1111"), replies };
+  };
+
+  assert.equal(threadPressure(withReplies(0)), "normal");
+  assert.equal(threadPressure(withReplies(17)), "normal", "eight exchanges is still normal");
+  assert.equal(threadPressure(withReplies(18)), "approaching", "nine exchanges: resolve now");
+  assert.equal(threadPressure(withReplies(20)), "blocked", "ten exchanges: delivery stops");
 });

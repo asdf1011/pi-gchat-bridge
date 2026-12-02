@@ -355,3 +355,39 @@ test("a batch of three comments notifies each subscriber once, not three times",
   assert.ok("sent" in result && result.sent === 3, "all three published");
   assert.deepEqual(notified, [owner], "one notification, to the owner, for the whole batch");
 });
+
+test("a thread stops notifying after ten exchanges, and says so once", async () => {
+  // The damping that makes the review flow safe: two agents answering each other generate each
+  // other, and without a cap the conversation is unbounded. The reply is still *stored* — the
+  // pane shows it — but delivery stops, and the last notice explains why rather than going
+  // silent.
+  const host = await memoryHost();
+  const owner = (await host.createNamed("threads/cap-owner", { model: { provider: "p", modelId: "m" } })).conversationId;
+  const reviewer = (await host.createNamed("threads/cap-reviewer", { model: { provider: "p", modelId: "m" } })).conversationId;
+
+  const added = await host.addDraftComment(
+    owner,
+    { file: "a.md", line: 1, text: "this is wrong", author: "review" },
+    reviewer,
+  );
+  assert.ok("id" in added);
+  const ids = await host.draftCommentIds(owner, reviewer);
+  await host.submitCommentDrafts(owner, ids, reviewer);
+
+  const notified: number[] = [];
+  const before = host.notify.bind(host);
+  host.notify = async (conversationId: number, text: string, options) => {
+    notified.push(conversationId);
+    return before(conversationId, text, options);
+  };
+
+  // Twenty replies: ten from each side, alternating. Every one after the cap must deliver
+  // nothing — the loop has to be broken mechanically, not by asking the models to behave.
+  for (let i = 0; i < 20; i += 1) {
+    const who = i % 2 === 0 ? owner : reviewer;
+    await host.addCommentReply(owner, ids[0]!, `reply ${i}`, "agent", who);
+  }
+  const afterCap = notified.length;
+  await host.addCommentReply(owner, ids[0]!, "one more", "agent", owner);
+  assert.equal(notified.length, afterCap, "past the cap, a reply notifies nobody");
+});

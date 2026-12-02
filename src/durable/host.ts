@@ -80,6 +80,8 @@ import {
   commentsOf,
   deliverTo,
   findByShortId,
+  MAX_EXCHANGES,
+  threadPressure,
   setResolved,
   subscribe,
   unsubscribe,
@@ -1029,12 +1031,37 @@ export class BridgeHost {
     // Who hears about it. The *writer's* conversation is passed in by the caller, which
     // is the only place that knows it: a reply from the reviewer must not come back to
     // the reviewer, and one from the asking agent must not come back to the asking agent.
-    const notified = await this.deliverCommentNotice(
-      ownerConversationId,
-      found,
-      wroteFrom ?? ownerConversationId,
-      `A reply on \`${found.file}\` by ${author} — thread ${found.id.slice(0, 8)}.`,
-    );
+    // How loud to be. A thread that has been going back and forth is the one place where
+    // notifying is wrong: two agents answering each other generate each other, and without a
+    // cap that is unbounded. The reply is always *stored* — the pane shows it, and the record is
+    // the record — but delivery slows and then stops.
+    const after = (await this.comments(ownerConversationId)).find((c) => c.id === found.id) ?? found;
+    const pressure = threadPressure(after);
+    const writer = wroteFrom ?? ownerConversationId;
+    const thread = `\`${found.file}\` thread ${found.id.slice(0, 8)}`;
+
+    if (pressure === "blocked") {
+      // Silent, except once: whoever is reading needs to know the thread has gone quiet on
+      // purpose rather than because everyone agreed.
+      if (after.replies?.length === MAX_EXCHANGES * 2) {
+        await this.notify(
+          writer,
+          `${thread} has had ${MAX_EXCHANGES} exchanges and will not notify anyone again. ` +
+            "Resolve it, or ask a person to step in — an automated reply will no longer reach the other side.",
+          { requestId: `comment-cap:${found.id}` },
+        ).catch(() => undefined);
+      }
+      return { id: found.id, notified: [] };
+    }
+
+    const notice =
+      pressure === "approaching"
+        ? `${thread}: ${author} replied. This thread is approaching the automated-reply limit ` +
+          `(${MAX_EXCHANGES} exchanges) — resolve any outstanding points now, because after that ` +
+          "replies stop being delivered and a person has to step in."
+        : `A reply on ${thread} by ${author}.`;
+
+    const notified = await this.deliverCommentNotice(ownerConversationId, after, writer, notice);
     return { id: found.id, notified };
   }
 
