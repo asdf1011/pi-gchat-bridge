@@ -153,6 +153,9 @@ BRIDGE_WEB_ORIGIN=http://127.0.0.1:$WEB_PORT
 # fights the real one for 8085 and crash-loops its own dev adapter.
 BRIDGE_WEB_DEV_PORT=
 BRIDGE_DEV_PROXY=
+# No Chat: this bridge has no subscription, and the adapter refuses to start without one. "No
+# receiver" is a supported state and says so in the log, which is better than a crash-loop.
+RECEIVER=none
 GOOGLE_SERVICE_ACCOUNT_JSON=/workspace/deploy/data/chat-bot-key.json
 ENV
 
@@ -169,7 +172,10 @@ say "starting"
   echo $! > "$pid_file"
 )
 
-for _ in $(seq 1 40); do
+# 90 seconds, not 20: the durable engine takes ~9s to open the store and fork its adapters on
+# this disk, and `npm`-warm runs are faster but a cold one is not. Reporting failure before the
+# bridge has had a chance to bind is the sort of flake that trains people to ignore the script.
+for _ in $(seq 1 180); do
   sleep 0.5
   if [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/healthz" 2>/dev/null)" = "200" ]; then
     say "test bridge up: http://127.0.0.1:$WEB_PORT/web  (api $PORT, db $DIR/bridge.sqlite)"

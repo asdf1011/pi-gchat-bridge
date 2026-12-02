@@ -88,7 +88,7 @@ import {
 } from "./comments-doc.js";
 import { defineDoc } from "@earendil-works/pi-durable";
 
-import { newCommentId } from "./comments.js";
+import { newCommentId, shortId } from "./comments.js";
 import { ChatFormat } from "./extensions/chat-format.js";
 import { skillGuidance } from "./extensions/skills.js";
 import { artifactGuidance } from "./extensions/artifact-guidance.js";
@@ -815,6 +815,21 @@ export class BridgeHost {
     if (end < input.line) return { error: "endLine is before line" };
     const text = input.text.trim();
     if (text === "") return { error: "a comment needs text" };
+    // The same finding twice is a mistake, and a silent one: a reviewer whose first attempt
+    // confused it about whether its drafts were published wrote five copies of one note, and the
+    // person reading them has no way to tell which to answer. Same file, same line, same words is
+    // the same finding — refuse it and name the one that already exists.
+    const duplicate = (await this.comments(ownerConversationId)).find(
+      (comment) =>
+        comment.file === input.file &&
+        comment.text.trim() === text &&
+        (comment.anchors[0]?.originalLine ?? null) === input.line,
+    );
+    if (duplicate !== undefined) {
+      return {
+        error: `this finding is already on that line as ${shortId(duplicate.id)} — reply in that thread instead of opening another`,
+      };
+    }
     // The seam's own writer computes the anchors from the repository's annotation — the
     // one thing this must not do itself — and it lands in the owner's document, which is
     // where the pane and the author's `read`/`reply` already look.
@@ -873,12 +888,19 @@ export class BridgeHost {
 
     // The notice is an *index*, not the findings: ten findings are one interruption, and the
     // conversation being reviewed decides which thread to read first from the index.
+    // The index carries each comment's *short id* as well as its address. Without it the
+    // notification is a list of findings with no way to answer one: a reader that wants to reply
+    // in a thread has to go and find the ids first, and the reviewer in the first live trial
+    // said exactly that — "the interface doesn't expose comment ids to me".
     const index = sending
-      .map((comment) => `- \`${comment.file}\`${comment.anchors.length > 0 ? `:${comment.anchors[0]!.originalLine}` : ""} — ${comment.text.split("\n")[0]!.slice(0, 120)}`)
+      .map((comment) => {
+        const where = `${comment.file}${comment.anchors.length > 0 ? `:${comment.anchors[0]!.originalLine}` : ""}`;
+        return `- \`${where}\` [${shortId(comment.id)}] — ${comment.text.split("\n")[0]!.slice(0, 120)}`;
+      })
       .join("\n");
     const body =
       `${sending.length} review comment${sending.length === 1 ? "" : "s"} on this change. ` +
-      `Reply with \`code-review reply-comment\`.\n\n${index}`;
+      `Reply in a thread with \`code-review reply-comment --comment <the id in brackets>\`.\n\n${index}`;
     // **One notification per batch, not per comment.** The recipient set is the union over the
     // threads, and each recipient is told once — the first version called the per-comment
     // delivery helper in a loop, so a parent with three findings got the same index three times
