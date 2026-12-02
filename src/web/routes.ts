@@ -261,6 +261,22 @@ export interface WebRouteOptions {
    * exists — and the name is chosen here, never by the caller.
    */
   appDirFor?: (conversationId: number, app: string) => string | undefined;
+  /**
+   * Where a conversation's clips go when no app of that conversation recorded them.
+   *
+   * The built talking-mode app is one directory for the deployment, so a clip it records belongs
+   * to no app and cannot be addressed by one. The conversation still owns the audio, so this
+   * answers the directory `/api/c/<id>/clip` writes into.
+   */
+  clipsDirFor?: (conversationId: number) => string | undefined;
+  /**
+   * Where a page report for this conversation goes.
+   *
+   * The same idea as an app's `reports/`, resolved from the conversation because the reports that
+   * matter most -- the speech app failing to load, a clip that never uploaded -- come from a page
+   * rather than from an app, and cannot name one.
+   */
+  reportsDirFor?: (conversationId: number) => string | undefined;
   /** Resolved by the caller, so this module does no header trust of its own. */
   who: Identity;
   log?: { info(message: string): void };
@@ -270,8 +286,17 @@ export interface WebRouteOptions {
  * Strip a reverse proxy's mount prefix, so route matching is independent of
  * whether the proxy passes "/pi/web/..." or rewrites it to "/web/...".
  */
-/** Clips accepted in the last hour. Module scope: one page, one budget. */
+/**
+ * Clips accepted recently, kept only for the size of the log line — there is no cap.
+ *
+ * This was a 40-an-hour budget, shared between evaluation clips and speech turns. Uncapped because
+ * every utterance is now recorded, so an ordinary conversational hour is more turns than the cap
+ * allowed, and the ones dropped were the unremarkable ones nobody would think to re-record. Two
+ * counters rather than one: an eval upload and a live turn used to starve each other, which made a
+ * refused clip depend on who else was using the machine.
+ */
 const clipStamps: number[] = [];
+const speechClipStamps: number[] = [];
 
 /**
  * The scope a service worker served at `path` may claim: its own directory.
@@ -312,6 +337,24 @@ export function webPath(pathname: string, mountPrefix = ""): string {
  * Matching on the `/api/` suffix accepts both, and any future mount, without the
  * page having to know its own depth.
  */
+/**
+ * Where a speech clip is stored, whichever way it was addressed.
+ *
+ * An app of the conversation gets its own directory, as before. The conversation form asks
+ * `clipsDirFor`, because a clip the built `/talk/` app recorded belongs to the conversation and to
+ * no app -- and asking `appDirFor` for a directory that cannot exist is what made every clip from
+ * that app vanish before it was sent.
+ */
+function clipDirFor(
+  options: { appDirFor?: (conversationId: number, app: string) => string | undefined;
+             clipsDirFor?: (conversationId: number) => string | undefined },
+  target: { conv: number; app: string },
+): string | undefined {
+  const fromApp = options.appDirFor?.(target.conv, target.app);
+  if (fromApp !== undefined) return fromApp;
+  return target.app === "talk" ? options.clipsDirFor?.(target.conv) : undefined;
+}
+
 export function apiPath(pathname: string): string {
   const at = pathname.indexOf("/api/");
   return at > 0 ? pathname.slice(at) : pathname;
@@ -647,14 +690,33 @@ export async function handleWebRequest(
    * one conversation are two clips, because storage is a directory per id and the alternative --
    * merging -- would silently become one recording (see `docs/speech-turns.md`).
    */
-  const talkClip = /^\/apps\/(\d+)\/([^/]+)\/speech-clip$/.exec(path);
+  /**
+   * A clip from the speech app, addressed either by an app of this conversation or by the
+   * conversation alone.
+   *
+   * The second form exists because the built talking-mode app is one directory for the deployment
+   * (`BRIDGE_TALK_DIR`), reached at `/talk/`, and is not an app of any conversation: `appDirFor`
+   * answered `undefined`, and the page -- finding no `/apps/<n>/<app>/` segment in the frame's
+   * `src` -- dropped every clip before sending it. The route existed, the app recorded the audio,
+   * and nothing ever arrived, with no error anywhere to say so.
+   *
+   * `/api/c/<id>/clip` names the conversation, which is the honest subject: the clip is evidence
+   * for a turn *in* this conversation, and the app that recorded it may belong to none.
+   */
+  const byApp = /^\/apps\/(\d+)\/([^/]+)\/speech-clip$/.exec(path);
+  const byConversation = /^\/api\/c\/(\d+)\/clip$/.exec(path);
+  /** The conversation, and the name the clip is filed under. `talk` is the built app's. */
+  const clipTarget: { conv: number; app: string } | null =
+    byApp !== null ? { conv: Number(byApp[1]), app: byApp[2] ?? "" }
+    : byConversation !== null ? { conv: Number(byConversation[1]), app: "talk" }
+    : null;
 
   // The clips kept for this app, newest first. A plain listing rather than a page: the audio is
   // evidence, and an index is enough to find it. `clip.json` is read for each so the listing can
   // say what a clip is without opening its audio.
-  if (req.method === "GET" && talkClip) {
-    const dir = options.appDirFor?.(Number(talkClip[1]), talkClip[2] ?? "");
-    if (dir === undefined) { res.writeHead(404).end("not an app"); return true; }
+  if (req.method === "GET" && clipTarget) {
+    const dir = clipDirFor(options, clipTarget);
+    if (dir === undefined) { res.writeHead(404).end("no such conversation"); return true; }
     const clipsDir = nodePath.join(dir, "clips");
     let names: string[] = [];
     try {
@@ -679,13 +741,11 @@ export async function handleWebRequest(
     return true;
   }
 
-  if (req.method === "POST" && talkClip) {
-    const [, conv, app] = talkClip;
-    const dir = options.appDirFor?.(Number(conv), app ?? "");
-    if (dir === undefined) { res.writeHead(404).end("not an app"); return true; }
+  if (req.method === "POST" && clipTarget) {
+    const { conv, app } = clipTarget;
+    const dir = clipDirFor(options, clipTarget);
+    if (dir === undefined) { res.writeHead(404).end("no such conversation"); return true; }
     const now = Date.now();
-    while (clipStamps.length > 0 && now - clipStamps[0] > 60 * 60 * 1000) clipStamps.shift();
-    if (clipStamps.length >= 40) { res.writeHead(429).end("at most 40 clips an hour"); return true; }
 
     const chunks: Buffer[] = [];
     let size = 0;
@@ -701,7 +761,8 @@ export async function handleWebRequest(
 
     let body: {
       clipId?: unknown; from?: unknown; to?: unknown; seconds?: unknown;
-      mic?: unknown; ref?: unknown; encoding?: unknown; delayMs?: unknown; delayLocked?: unknown;
+      mic?: unknown; ref?: unknown; encoding?: unknown; rate?: unknown;
+      delayMs?: unknown; delayLocked?: unknown; heard?: unknown;
     };
     try {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -732,8 +793,14 @@ export async function handleWebRequest(
         from: body.from ?? null,
         to: body.to ?? null,
         seconds: body.seconds ?? null,
-        rate: 16000,
+        // Taken from the client rather than assumed. The app records at its own rate and both
+        // channels share it, so a build that changed rate would otherwise write clips that lie
+        // about themselves -- the one field a reader cannot check by looking at the audio.
+        rate: typeof body.rate === "number" ? body.rate : null,
         encoding: body.encoding ?? "",
+        // The transcript this clip was made from, when there was one. A clip with `heard: null`
+        // is speech the detector did not turn into words, which is the case worth keeping.
+        heard: typeof body.heard === "string" ? body.heard : null,
         // The client's own view of the canceller delay: a second opinion, not an answer. The delay
         // is device-dependent and changes on restart, so anything analysing the audio has to
         // estimate it again -- and can check its estimate against this.
@@ -745,7 +812,11 @@ export async function handleWebRequest(
       res.writeHead(500).end(`could not store the clip: ${(error as Error).message}`);
       return true;
     }
-    clipStamps.push(now);
+    speechClipStamps.push(now);
+    // Bounded only because this array is an unbounded log otherwise; nothing is refused on it.
+    while (speechClipStamps.length > 0 && now - speechClipStamps[0] > 60 * 60 * 1000) {
+      speechClipStamps.shift();
+    }
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ok: true, file: `clips/${clipId}/` }));
     return true;
@@ -1216,6 +1287,66 @@ export async function handleWebRequest(
         busy: view.busy,
       }),
     );
+    return true;
+  }
+
+  /**
+   * A report from the page: something broke in a browser the server cannot open.
+   *
+   * The same idea as `/apps/<conv>/<app>/report`, addressed by the conversation instead of by an
+   * app -- because the things worth reporting include failures *of* the app and of the page that
+   * framed it, neither of which can name a working app directory. `kind` says what happened, and
+   * it is the one field the route will not invent: it names the file, the log line, and (later)
+   * whether the report is worth a turn.
+   *
+   * Store-only is the default. A kind nobody named in configuration is evidence and a log line and
+   * goes no further -- the same rule an app gets from `autoSubmit`, expressed as configuration.
+   */
+  const convReport = /^\/api\/c\/(\d+)\/report$/.exec(api);
+  if (req.method === "POST" && convReport) {
+    // Same guard as `/message`: when a token is configured the page is not the only possible
+    // caller, and a write route that skips the check is a hole beside one that has it.
+    if (token && req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "unauthorized" }));
+      return true;
+    }
+    const conv = Number(convReport[1]);
+    const kind = (url.searchParams.get("kind") ?? "").trim();
+    // A kind becomes a directory listing and a log line: bound it so it cannot traverse, cannot be
+    // empty, and reads the same everywhere it appears.
+    if (!/^[a-z][a-z0-9-]{0,47}$/.test(kind)) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "kind is required and must be a slug" }));
+      return true;
+    }
+    const dir = options.reportsDirFor?.(conv);
+    if (dir === undefined) {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "no such conversation" }));
+      return true;
+    }
+    // Small: a report describes a failure, and the page bounds the timeline inside it. Refused
+    // rather than truncated -- half a report is a report that lies.
+    const body = await readBody(req, 8 * 1024);
+    if (body === null) {
+      res.writeHead(413, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "report too large" }));
+      return true;
+    }
+    const name = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 6)}.json`;
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(nodePath.join(dir, name), body);
+    } catch (error) {
+      res.writeHead(500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: `could not store the report: ${(error as Error).message}` }));
+      return true;
+    }
+    // The log line matters as much as the file: it is what an operator or an agent already
+    // tailing sees, without knowing to go looking in a reports directory.
+    options.log?.info(`[web] conversation ${conv}: report ${kind} stored as ${name}`);
+    res.writeHead(204).end();
     return true;
   }
 

@@ -193,11 +193,24 @@ test("the manifest's colours are the page's colours", async () => {
   const served = await serve();
   try {
     const manifest = await manifestAt(served.base, "/web/manifest.webmanifest");
-    // Three places draw this colour — the manifest's theme, the page's theme-color
-    // meta, and the icon's crust — and a mismatch shows as a splashed, framed app
-    // that does not look like the icon that was tapped.
-    assert.match(WEB_PAGE, new RegExp(`<meta name="theme-color" content="${manifest.theme_color}">`));
-    assert.match(WEB_ICON.toLowerCase(), new RegExp(manifest.theme_color.toLowerCase()));
+    // Two places draw this colour, not three: the manifest's theme and the page's theme-color
+    // meta. The icon used to be the third — its crust was the theme colour, so a tapped icon led
+    // to a splash in its own colour. That changed deliberately: the crust red painted a band
+    // across the top of the installed app, above a header that already names the conversation,
+    // so the status bar became the page's own chrome colour and the accent stayed on the icon.
+    // Asserting the icon matches would now be asserting the bug back.
+    //
+    // The page carries *two* theme-color metas, one per colour scheme, while the manifest can
+    // hold only one: a manifest is read before any stylesheet, so it states the light value and
+    // a dark-mode install gets a light splash rather than a flicker. So the assertion is that
+    // the manifest's colour is the page's light one — not that there is only one tag. Matching
+    // the bare form only made this pass on a page that predated dark mode.
+    assert.match(WEB_PAGE, new RegExp(`<meta name="theme-color" content="${manifest.theme_color}"[^>]*>`));
+    // And it is the *light* meta, so a dark-scheme install does not get a white splash from a
+    // manifest that never saw the preference.
+    assert.match(WEB_PAGE, new RegExp(`content="${manifest.theme_color}" media="\\(prefers-color-scheme: light\\)"`));
+    // The icon is still cherry crust: the accent lives there and nowhere else.
+    assert.match(WEB_ICON.toLowerCase(), /#a51f34/);
   } finally {
     await served.close();
   }

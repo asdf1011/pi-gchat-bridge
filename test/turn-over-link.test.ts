@@ -104,6 +104,24 @@ async function serve(seam: SessionHost): Promise<{ baseUrl: string; close(): Pro
 
 const settle = async (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Wait for a condition instead of for a fixed time.
+ *
+ * Frames are the answer to a poll, and a poll is a long request that ends when the view *changes*
+ * from the one it started with. So writes closer together than the wait coalesce: two drafts sent
+ * 100 ms apart inside a 300 ms poll are one frame carrying the second, and a fixed `settle()`
+ * either reads a frame list that has not caught up or one that never will. Waiting on the fact
+ * the test is about -- "a frame with this text has arrived" -- is the only version that is not
+ * racing the delivery mechanism it is testing.
+ */
+async function until(what: string, predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await settle(10);
+  }
+}
+
 test("a turn arrives as frames, settles once, and its answer arrives as an entry", async () => {
   const host = turnHost();
   const served = await serve(host.seam);
@@ -131,13 +149,17 @@ test("a turn arrives as frames, settles once, and its answer arrives as an entry
     await settle(50);
 
     await host.prompt("hello");
-    await settle(100);
+    // The draft is written and *waited for* before the turn is ended, because the draft and the end
+    // are the same field: `answer` clears `liveText`. Sent back to back they coalesce into one poll
+    // that first sees the emptied state, so the draft never crosses as a frame at all -- a real
+    // property of the transport, not a timing wrinkle, and one that a fixed sleep only hid.
     await host.draft("half an ans");
-    await settle(100);
     await host.draft("half an answer");
-    await settle(100);
+    await until("the draft to arrive as a frame",
+      () => frames.some((frame) => frame.liveText === "half an answer"));
     await host.answer("half an answer, finished");
-    await settle(400);
+    await until("the answer to arrive as an entry", () => entries.length === 2);
+    await settle(100);
 
     // The draft crossed as a view, not as an entry: two different channels for two different things.
     assert.ok(

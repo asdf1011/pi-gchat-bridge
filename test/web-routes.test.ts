@@ -104,6 +104,8 @@ async function serve(
     speechAppFor?: (id: number) => string | undefined;
     mountPrefix?: string;
     appDirFor?: (conversationId: number, app: string) => string | undefined;
+    clipsDirFor?: (conversationId: number) => string | undefined;
+    reportsDirFor?: (conversationId: number) => string | undefined;
   } = {},
 ): Promise<Served> {
   const server = http.createServer((req, res) => {
@@ -1198,6 +1200,8 @@ test("a clip is stored as two channels and one description", async () => {
         mic: Buffer.from("mic-bytes").toString("base64"),
         ref: Buffer.from("ref-bytes").toString("base64"),
         encoding: "flac-base64",
+        // The app's rate, not the server's guess. Both channels share it.
+        rate: 16000,
         delayMs: 286,
         delayLocked: true,
       }),
@@ -1215,10 +1219,41 @@ test("a clip is stored as two channels and one description", async () => {
     assert.equal(meta.conversationId, 7);
     assert.equal(meta.from, 6400);
     assert.equal(meta.to, 46400);
-    assert.equal(meta.rate, 16000, "the rate the offsets are counted at");
+    assert.equal(meta.rate, 16000, "the rate the offsets are counted at, as the app reported it");
     // The client's delay is a second opinion, not the answer: recorded, named as such.
     assert.equal(meta.delayMs, 286);
     assert.equal(meta.delayLocked, true);
+  } finally {
+    await served.close();
+    fs.rmSync(appDir, { recursive: true, force: true });
+  }
+});
+
+test("a clip's rate is the app's, and an unstated rate is recorded as unknown", async () => {
+  const appDir = fs.mkdtempSync(path.join(os.tmpdir(), "talk-app-"));
+  fs.writeFileSync(path.join(appDir, "app.json"), "{}");
+  const served = await serve({} as SessionHost, undefined, {
+    appDirFor: (id, app) => (id === 7 && app === "webtalk" ? appDir : undefined),
+  });
+  try {
+    const post = (body: Record<string, unknown>) =>
+      fetch(`${served.base}/apps/7/webtalk/speech-clip`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const base = { mic: Buffer.from("m").toString("base64"), ref: Buffer.from("r").toString("base64") };
+
+    // A build at another rate describes itself correctly: nothing here assumes 16 kHz.
+    await post({ ...base, clipId: "48000a", rate: 48000 });
+    const at48 = JSON.parse(fs.readFileSync(path.join(appDir, "clips", "48000a", "clip.json"), "utf8"));
+    assert.equal(at48.rate, 48000);
+
+    // A client that does not say is recorded as not saying, rather than as a guess that looks
+    // like knowledge -- the rate is the one field a reader cannot check by listening.
+    await post({ ...base, clipId: "unknown" });
+    const unstated = JSON.parse(fs.readFileSync(path.join(appDir, "clips", "unknown", "clip.json"), "utf8"));
+    assert.equal(unstated.rate, null);
   } finally {
     await served.close();
     fs.rmSync(appDir, { recursive: true, force: true });
@@ -1286,5 +1321,88 @@ test("clips are listed newest first, and an empty list is a list", async () => {
   } finally {
     await served.close();
     fs.rmSync(appDir, { recursive: true, force: true });
+  }
+});
+
+test("a clip from the built /talk app is stored under the conversation, not dropped", async () => {
+  // The bug this covers: the page read the app name from the frame's `src`, found none for
+  // `/talk/speech.html`, and returned before sending -- so the app recorded audio, the route
+  // existed, and nothing ever arrived, with no error anywhere.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "talk-clips-"));
+  const served = await serve({} as SessionHost, undefined, {
+    clipsDirFor: (id) => (id === 7 ? root : undefined),
+  });
+  try {
+    const response = await fetch(`${served.base}/api/c/7/clip`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        clipId: "1795832864781",
+        from: 0, to: 16000, seconds: 1,
+        mic: Buffer.from("m").toString("base64"), ref: Buffer.from("r").toString("base64"),
+        rate: 16000, encoding: "flac-base64", heard: "the words",
+      }),
+    });
+    assert.equal(response.status, 200);
+    const clip = JSON.parse(fs.readFileSync(path.join(root, "clips", "1795832864781", "clip.json"), "utf8"));
+    assert.equal(clip.app, "talk");
+    assert.equal(clip.conversationId, 7);
+    // The transcript joins the audio to its message; losing it was a real regression once.
+    assert.equal(clip.heard, "the words");
+    assert.equal(clip.rate, 16000);
+  } finally {
+    await served.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a page report is stored, and its kind is required and slug-shaped", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "page-reports-"));
+  const served = await serve({} as SessionHost, undefined, {
+    reportsDirFor: (id) => (id === 7 ? root : undefined),
+  });
+  try {
+    const post = (kind: string, body: unknown) =>
+      fetch(`${served.base}/api/c/7/report?kind=${encodeURIComponent(kind)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    const ok = await post("talk-listen-error", { message: "the track ended", events: [] });
+    assert.equal(ok.status, 204);
+    const written = fs.readdirSync(root);
+    assert.equal(written.length, 1);
+    const stored = JSON.parse(fs.readFileSync(path.join(root, written[0]!), "utf8"));
+    assert.equal(stored.message, "the track ended");
+
+    // A kind is a name that becomes a directory listing and a log line: it cannot be empty, and it
+    // cannot carry a path. `../x` is the case that matters.
+    assert.equal((await fetch(`${served.base}/api/c/7/report`, { method: "POST", body: "{}" })).status, 400);
+    assert.equal((await post("../escape", {})).status, 400);
+    assert.equal(fs.readdirSync(root).length, 1, "a refused kind writes nothing");
+
+    // Too large is refused rather than truncated: half a report is a report that lies. The reader
+    // destroys the request rather than draining it, so the client sees the connection go -- what
+    // matters is that nothing was written.
+    await post("talk-no-ready", { pad: "x".repeat(9000) }).catch(() => undefined);
+    assert.equal(fs.readdirSync(root).length, 1, "an oversized report writes nothing");
+  } finally {
+    await served.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a report for a conversation the deployment does not know is a 404, not a silent drop", async () => {
+  const served = await serve({} as SessionHost, undefined, { reportsDirFor: () => undefined });
+  try {
+    const response = await fetch(`${served.base}/api/c/7/report?kind=talk-no-ready`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(response.status, 404);
+  } finally {
+    await served.close();
   }
 });

@@ -2679,6 +2679,29 @@ let speechLoading = false;
 let speechReadyTimer;
 /** How long to wait for the app before treating it as broken. Generous: it is a cold model cache. */
 const SPEECH_READY_MS = 20_000;
+/**
+ * What talking mode has done so far, in order, and when.
+ *
+ * A failure with no history says only *that* it broke. The question worth asking is where in the
+ * sequence -- did the model never load, or load and then the microphone be refused -- and the page
+ * already receives every message needed to answer it. This is that stream, kept.
+ *
+ * `t` is milliseconds since talking was switched on, on `performance.now()`. One clock, monotonic,
+ * and measured where the failure was observed; the app's times are page-relative too, but two
+ * clocks in one report is how you get an argument about causality instead of a diagnosis.
+ */
+let talkEvents = [];
+/** When talking was last switched on. The origin for every `t`, so the numbers stay readable. */
+let talkStartedAt = 0;
+/**
+ * Bounded on purpose: a session left in talking mode for an hour would otherwise collect an entry
+ * per echo-canceller announcement. The last forty before a failure are the ones that explain it.
+ */
+const TALK_EVENTS_MAX = 40;
+function recordTalkEvent(name, detail) {
+  talkEvents.push({ t: Math.round(performance.now() - talkStartedAt), name, detail: detail == null ? '' : String(detail) });
+  if (talkEvents.length > TALK_EVENTS_MAX) talkEvents.shift();
+}
 /** The ranges being highlighted, in reading order, and what they were collected from. */
 let spokenWords = [];
 let highlight;
@@ -2908,6 +2931,47 @@ function paintTalkReady() {
 }
 
 /**
+ * Tell the server something broke in this browser.
+ *
+ * The report channel exists for exactly this sentence: a failure the server cannot see, in a
+ * browser it cannot open. The page posts it to the conversation it is about, with a `kind` naming
+ * what happened; where it is stored, whether it is deduped and whether it is worth a turn are the
+ * server's decisions.
+ *
+ * Fire and forget, deliberately. The icon is already red and the tooltip already says what
+ * happened, so a report that fails must not become a second failure the reader has to make sense
+ * of. Nothing here awaits, retries, or touches the UI.
+ */
+const reportedTalkFailures = new Set();
+function reportFailure(kind, detail) {
+  try {
+    const message = String(detail?.message ?? 'unknown error');
+    recordTalkEvent(kind, message);
+    // Once per failure per page: an app broken on every turn must not become a directory of
+    // identical files. The server's budget is for loops; this is for the ordinary repeat.
+    const key = kind + '\n' + message;
+    if (reportedTalkFailures.has(key)) return;
+    reportedTalkFailures.add(key);
+    if (!current) return;
+    void apiFetch(rel(`api/c/${current}/report?kind=${encodeURIComponent(kind)}`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message,
+        tooltip: talk.title,
+        // Wall clock for "when"; `t` in the events is for "how long after what".
+        at: new Date().toISOString(),
+        talkOn,
+        speechUrl: speechFrame?.src ?? '',
+        readyMs: SPEECH_READY_MS,
+        visibility: document.visibilityState,
+        events: talkEvents.slice(),
+      }),
+    }).catch(() => { /* the report is a bonus, not a duty */ });
+  } catch { /* reporting must never be the thing that breaks */ }
+}
+
+/**
  * The app loaded but never said it was ready.
  *
  * Named rather than inline so the deadline's body is one thing, exercised once: a test that
@@ -2924,6 +2988,10 @@ function speechNeverStarted() {
   // never stops is the loading state that lies, and `failed` is painted on the same element.
   if (talkOn) showIndicator(true);
   console.warn('speech: the app never sent `ready`');
+  // The last event says where it stalled: `loading` and nothing else means the frame never loaded
+  // at all; `starting: loading models` means it started and then stalled in the download. Those
+  // are different bugs that the icon alone cannot tell apart.
+  reportFailure('talk-no-ready', { message: `no ready within ${SPEECH_READY_MS} ms` });
 }
 
 /**
@@ -2934,6 +3002,10 @@ function speechNeverStarted() {
  */
 async function setTalking(on) {
   talkOn = on;
+  // A fresh timeline per session: `t` is relative to when this mode was switched on, so a second
+  // session must not continue the first's numbers, and a stale array would describe a failure that
+  // already happened.
+  if (on) { talkStartedAt = performance.now(); talkEvents = []; recordTalkEvent('requested', 'talk on'); }
   talk.setAttribute('aria-pressed', on ? 'true' : 'false');
   talk.classList.remove('failed');
   talk.title = on ? 'Stop reading answers aloud' : 'Read answers aloud';
@@ -3026,9 +3098,15 @@ async function relayClip(data) {
   // The conversation in the path is the *app's*, which is not the conversation being spoken into.
   const src = speechFrame?.getAttribute('src') ?? '';
   const app = /\/apps\/\d+\/([^/]+)\//.exec(src)?.[1] ?? '';
-  if (app === '') return;
+  // The built talking-mode app is reached at `/talk/`, which has no conversation segment -- so it
+  // is not an app of this conversation and cannot be addressed as one. The conversation-level
+  // route exists for that case; falling through to it is what stops every clip being dropped
+  // before it is sent, which is what happened while only the app-scoped route existed.
+  const url = app === ''
+    ? rel(`api/c/${current}/clip`)
+    : rel(`apps/${current}/${encodeURIComponent(app)}/speech-clip`);
   try {
-    const response = await apiFetch(rel(`apps/${current}/${encodeURIComponent(app)}/speech-clip`), {
+    const response = await apiFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -3044,9 +3122,14 @@ async function relayClip(data) {
       }),
     });
     if (!response.ok) {
+      // Not retried -- a retry loop against a server that is refusing costs the session -- but
+      // reported, because the alternative is a clip that is silently not there and an analysis
+      // that cannot be done for a reason nobody can recover afterwards.
+      reportFailure('talk-clip-refused', { message: `server refused clip: ${response.status}` });
       console.warn(`clip ${data.clipId}: the server refused it (${response.status})`);
     }
   } catch (error) {
+    reportFailure('talk-clip-refused', { message: `clip upload failed: ${String(error?.message ?? error)}` });
     console.warn(`clip ${data.clipId}: ${String(error)}`);
   }
 }
@@ -3168,6 +3251,9 @@ async function ensureSpeechFrame() {
     if (speechFrame.src === '' || speechFrame.src === 'about:blank') {
       speechLoading = true;
       paintTalkReady();
+      // The other bracket of the timeline. With `ready` below, it is what separates "never loaded"
+      // from "loaded and then stalled" -- which `talk-no-ready` otherwise cannot tell apart.
+      recordTalkEvent('loading', url);
       // A frame that never announces itself is broken, not slow. Time out into `failed` rather than
       // leaving the control disabled — "still loading" forever is indistinguishable from a hang.
       clearTimeout(speechReadyTimer);
@@ -3197,6 +3283,7 @@ async function ensureSpeechFrame() {
       if (data.type === 'ready') {
         speechReady = true;
         speechLoading = false;
+        recordTalkEvent('ready', '');
         clearTimeout(speechReadyTimer);
         speechReadyTimer = undefined;
         talk.classList.remove('failed');
@@ -3224,6 +3311,10 @@ async function ensureSpeechFrame() {
       // sent again for every turn (`turn 3: samples …`) as diagnostics, so the state is only taken
       // from `starting` and `off`; the turn-shaped detail lines leave it alone.
       if (data.type === 'listening') {
+        // Every milestone the app reports, kept for the report and dropped otherwise: `detail` is
+        // the only place it says which step it reached ("loading models", "opening the
+        // microphone"), and the page used to read `state` and throw that away.
+        recordTalkEvent('listening', data.detail ? `${data.state}: ${data.detail}` : data.state);
         if (data.state === 'starting') setMicState('off');
         else if (data.state === 'off') setMicState('off');
         // A bare `on` with no turn detail is the device being opened: that is the waiting state.
@@ -3263,6 +3354,16 @@ async function ensureSpeechFrame() {
       if (data.type === 'clip-start') {
         // Minted by the app at speech detection, before either stream can refer to it.
         pendingClipId = String(data.clipId ?? '');
+        recordTalkEvent('clip-start', data.clipId);
+        return;
+      }
+      // The audio for a turn that already happened failed to encode. The words went; the evidence
+      // did not. Nothing the reader can act on, so no red icon -- but exactly the silence this
+      // report channel exists to end, because otherwise it is indistinguishable from "no audio was
+      // recorded at all", which is what a detector failure should look like.
+      if (data.type === 'clip-error') {
+        reportFailure('talk-clip-error', { message: String(data.message ?? 'clip encoding failed') });
+        console.warn(`clip ${data.clipId}: ${String(data.message)}`);
         return;
       }
       // Two names for one thing. `error` is the speaking half failing; `listen-error` is the
@@ -3278,6 +3379,9 @@ async function ensureSpeechFrame() {
         talk.title = `${failing} failed: ${String(data.message ?? 'unknown error')}`;
         indicator?.classList.add('failed');
         refreshIndicatorLabel();
+        // The icon already says so; the report is what makes it findable afterwards, because a
+        // tooltip lives only until the next `ready` or a toggle.
+        reportFailure(data.type === 'listen-error' ? 'talk-listen-error' : 'talk-error', data);
         console.warn(`speech app ${data.type}:`, data.message);
       }
     });

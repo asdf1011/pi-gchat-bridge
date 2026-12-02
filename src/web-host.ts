@@ -266,6 +266,21 @@ const server = http.createServer(  serveRoutes({
               // that inherits this page's cross-origin isolation, and only same-origin frames do.
               appDirFor: (conversationId: number, app: string): string | undefined =>
                 appDirOf(path.join(artifactsDir, "conversation", String(conversationId)), app),
+              // A clip the built `/talk/` app recorded belongs to no app of this conversation, so
+              // its audio goes under the conversation itself. The directory is created on the
+              // first write, which is what keeps a conversation with no clips free of it.
+              clipsDirFor: (conversationId: number): string | undefined =>
+                conversationId <= 0
+                  ? undefined
+                  : path.join(artifactsDir, "conversation", String(conversationId), "talk"),
+              // Page reports for this conversation. Deliberately *not* an app's `reports/`: that
+              // directory is scanned by `autoSubmit` and consumed as a turn, and a page report is
+              // stored for a person or an agent to read. Two kinds of file must not share a
+              // listing, or a talk failure would silently spend turns it was never meant to.
+              reportsDirFor: (conversationId: number): string | undefined =>
+                conversationId <= 0
+                  ? undefined
+                  : path.join(artifactsDir, "conversation", String(conversationId), "reports"),
               appFileFor: (conversationId: number, app: string, relative: string): string | undefined => {
                 const dir = appDirOf(path.join(artifactsDir, "conversation", String(conversationId)), app);
                 return dir === undefined ? undefined : resolveAppFile(dir, relative);
