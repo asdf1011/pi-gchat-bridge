@@ -20,9 +20,13 @@
   The status bar and the splash background: a chrome colour, not an accent.
 
   This was the cherry crust red, chosen to match the icon — and on a phone it painted a ~90px
-  red band across the top of the installed app. It sat above a header that already names the
-  conversation, so the first thing on screen was two title bars and a band of somebody else's
-  colour. Light and dark are the page's own chrome colours; the icon keeps its crust red.
+  red band across the top of the installed app, because whether that band exists at all is a
+  property of the browser and the manifest, not of this page. It sat above a header that is
+  already the name of the conversation, so the first thing on screen was two title bars and a
+  band of somebody else's colour.
+
+  Light and dark are the bubble-free page colours: the band is chrome, and chrome should look
+  like the page it belongs to. The icon keeps its crust red; that is where the accent belongs.
 -->
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1b1c1f" media="(prefers-color-scheme: dark)">
@@ -91,6 +95,11 @@
          /* Installed on Android the page paints under the status bar and the gesture
             bar, so the column has to keep its content out from under both. Zero in a
             browser tab, where the browser already did this. */
+         /* The bottom inset is the app's, not the composer's: the composer is the last thing in
+            the column, so if the page does not reserve the gesture bar's height here, the Send
+            button sits under the home indicator. The composer also adds it itself (see
+            `form`), because a page that does not paint full-bleed gets no inset at all and the
+            composer still needs its breathing room. */
          padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
                   env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
          /* Antialiased so the modern faces don't read as chunky on macOS. */
@@ -108,9 +117,10 @@
   #app[hidden] { display: none; }
   /* Header, log and composer share one column so the title sits over the
      conversation rather than off at the edge of a wide window. */
-  /* Sticky at the top: the header names the conversation, so it should not scroll away, and a
-     document that moves under the reader (keyboard open, toolbar collapsing) must not take it
-     with it. The header and the composer are the two fixed edges; the log between them scrolls. */
+  /* Sticky at the top for the same reason the composer is sticky at the bottom: the header
+     names the conversation, so it should not scroll away, and a document that moves under the
+     reader (keyboard open, toolbar collapsing) must not take it with it. The header and the
+     composer are the two fixed edges; the log between them is the only thing that scrolls. */
   #conv-header { display: flex; align-items: center; gap: .5rem; flex: none;
     position: sticky; top: 0; z-index: 3; background: Canvas;
     padding: .35rem max(.6rem, calc((100% - var(--content)) / 2));
@@ -195,8 +205,10 @@
     --control: #dfe8fb; --control-ink: #16244a; --control-hover: #cfdcf9;
     --radius-control: 1.5rem;   /* a pill: the composer's shape */
     --radius-inner: .5rem;      /* the notch on the trailing edge */
-    /* The status row's live dot: "this is running" is what green means everywhere else, and it
-       is the only signal on the line that a tool is live — the line says what, never that. */
+    /* The status row's live dot. Green because "this is happening" is what green means
+       everywhere else, and it is the only signal on the line that a tool is *running* — the
+       line says what, never that. Both schemes get a green light enough to read on the
+       bubble they sit on, rather than one value that goes muddy in the dark. */
     --live: #17a673;
     /* The row's control height. A starting value only: `matchControlHeight()`
        overwrites it with the box's measured resting height on first paint, so the
@@ -268,11 +280,18 @@
      cancels that, so its first character sits in the same column as the text above it. */
   #log .bubble .status { font: .82em var(--mono);
     padding-left: .06em; opacity: .75; white-space: pre-wrap; word-break: break-word; }
-  /* A tool that is running, marked by a dot rather than by the word: green while the call is
-     live, gone when it ends, and pulsing so the signal does not depend on colour alone. */
+  /* A tool that is running, marked by a dot rather than by the word.
+     The line has always *said* what is running; saying *that* something is running was left to a
+     `Running:` prefix on every turn, which is a sentence repeating a piece of state. The dot is
+     that state, drawn once: green while the call is live, gone when it ends — a finished command
+     must not look live, and the row is removed rather than drawn grey for exactly that reason.
+     Not colour alone, either: it pulses (below), so the signal still arrives where green does not
+     read — a colour-blind eye, a dimmed phone in the sun. */
   #log .bubble .status.tool::before { content: ''; display: inline-block;
     width: .5em; height: .5em; margin-right: .55em; border-radius: 50%;
     background: var(--live); vertical-align: baseline; }
+  /* The halo is the dot's own colour at low alpha, so it reads as motion on the dot rather than as
+     a ring around it, and `transform` keeps the animation off the layout. */
   @media (prefers-reduced-motion: no-preference) {
     #log .bubble .status.tool::before { animation: live 1.4s ease-in-out infinite; }
   }
@@ -322,8 +341,13 @@
   #tool { padding: .25rem 1rem; font: 12px var(--mono); opacity: .7; min-height: 1.6em; }
   /* The button sits on the baseline of the box, not stretched to its full
      height, so a grown textarea does not drag it into a tall slab. */
-  /* `flex: none` so the composer keeps its height and the log gives up space instead; sticky for
-     the same reason as the header. Opaque, so content scrolling under it does not show through. */
+  /* `flex: none` so the composer keeps its own height and the log gives up space instead:
+     without it a long message shrinks the row and the Send button moves under the reader's
+     thumb. `position: sticky; bottom: 0` is belt and braces on top of that — a page that is
+     scrolled by the browser (a short viewport plus an open keyboard, iOS Safari's toolbar
+     collapsing) can still move the column, and the composer has to be the thing that does not
+     move. Opaque background for the same reason: content scrolling under it must not show
+     through the row. */
   form { display: flex; gap: .5rem; border-top: 1px solid #8883; align-items: flex-end;
     flex: none; position: sticky; bottom: 0; z-index: 3; background: Canvas;
     padding: .75rem max(.75rem, calc((100% - var(--content)) / 2));
@@ -362,13 +386,22 @@
     color: inherit; background: var(--bubble-me); border: 0; border-radius: 1rem;
     border-top-right-radius: .3rem; cursor: pointer; }
   button:hover { filter: brightness(.96); }
-  /* The field is the box and whatever acts on it. */
+  /* The field is the box and whatever acts on it. `position: relative` is what lets the attach
+     button sit in the box's own corner; `flex: 1; min-width: 0` so a long word in the textarea
+     cannot push the Send group off the row. */
   #field { position: relative; flex: 1; min-width: 0; display: flex; }
   #field textarea { flex: 1; min-width: 0; }
+  /* The box reserves the icon's lane on the trailing edge, so the end of a long message wraps
+     before it rather than running under the paperclip. Same reason the box has its own
+     `padding-right` on the inline rule: one value, in one place. */
   #text { padding-right: 3.4rem; }
-  /* Attach: inside the box, centred against the first line rather than pinned to the foot —
-     bottom-anchored it drifted away from the text as the box grew. `top` is the box's own
-     padding plus half a line, so it tracks the line height instead of a guessed constant. */
+  /* Attach: inside the box, centred against the *first* line rather than pinned to the foot.
+     Bottom-anchored it drifted down as the box grew, so in a two-line message the paperclip
+     sat under the last line, away from the text it acts on and below the thumb's resting
+     place. Centred on the first line it stays where the eye already is and where a thumb
+     lands on a one-line box — which is the box 95% of the time.
+     `top` is measured from the box's own top padding plus half a line, so it tracks the line
+     height instead of a guessed constant, and `transform` centres the button on that point. */
   #attach { position: absolute; right: .35rem; top: calc(.7rem + .75em); transform: translateY(-50%);
     width: 2.6rem; height: 2.6rem;
     display: flex; align-items: center; justify-content: center;
@@ -786,8 +819,6 @@
     padding: .3rem .35rem; border-radius: .4rem; border: 1px solid #8884;
     background: Canvas; color: inherit; }
 
-    #send-primary.speaking .talk-waves { opacity: 1; }
-  }
   @media (prefers-reduced-motion: reduce) {
     #picker .talk.speaking .talk-waves path,
     #picker .talk.speaking .talk-mic { animation: none; }
@@ -1054,7 +1085,10 @@
     textarea { padding: .6rem .8rem; }
     button { padding: .55rem .85rem; }
     #attachments img { height: 3.2rem; }
-    /* Thumb-sized even though the box is narrower here; the icon shrinks, the button does not. */
+    /* Thumb-sized, not row-sized: the button is inside the box now, so it scales with the
+       field rather than with a control row that no longer has anything else in it. */
+    /* Kept comfortably above the 44px tap target even though the box is narrower here; the
+       icon shrinks a little, the button does not. */
     #attach { width: 2.6rem; height: 2.6rem; }
     #attach svg { width: 1.4rem; height: 1.4rem; }
     /* The picker becomes a sheet: full width, up from the bottom edge, tall
@@ -1176,9 +1210,10 @@
     <p id="attach-notice" hidden role="status" aria-live="polite"></p>
     <form id="send">
       <!-- The field: the box, and the one control that acts on the box rather than on the
-           message. The attach button sits inside it, trailing edge, because attaching is
+           message. The attach button sits *inside* it, bottom-right, because attaching is
            something you do to the message you are writing — beside the box it was a third pill
-           competing with Send for a row with no width to spare. -->
+           competing with Send for a row that has no width to spare, and on a phone it read as a
+           sibling of Send rather than as part of the message. -->
       <div id="field">
         <textarea id="text" placeholder="Message…" aria-label="Message this conversation"></textarea>
         <!-- The file picker behind the attach button: hidden, but still focusable
@@ -1186,8 +1221,9 @@
              lost. `accept` filters the dialog; the type is checked again on the
              way in, because a picker's filter is a hint, not a guarantee. -->
         <input id="attach-input" type="file" accept="image/*" multiple hidden>
-        <!-- A stroke icon, not the 📎 emoji: the emoji cannot take the box's ink colour, renders
-             differently on every platform, and at this size reads as a smudge. -->
+        <!-- A stroke icon, not the 📎 emoji: the emoji cannot take the box's ink colour (it is a
+             colour font), renders a different picture on every platform, and at this size reads as
+             a smudge. Drawn at 1em so it follows the button's own size. -->
         <button id="attach" type="button" title="Attach an image" aria-label="Attach an image">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path d="M20.5 11.5 12 20a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.5 17.9a1.7 1.7 0 0 1-2.4-2.4l8-8"
@@ -2236,7 +2272,9 @@ function paint() {
     // `applyView` clears — whichever of the two frames arrives last, the pane cannot
     // show a dead command.
     const running = statusLine && !turnEnded ? statusLine : '';
-    // `tool` is the dot: it marks the live call, so it belongs only on the line that *is* a call.
+    // `tool` is the dot (see the CSS): it marks the live call, so it belongs only on the line that
+    // *is* a call. "thinking…" is not one — nothing is running — and would otherwise get a green
+    // light saying it was.
     if (running) status.classList.add('tool');
     status.textContent = running || (busy && !liveText ? 'thinking…' : '');
     if (status.textContent) bubble.append(status);
@@ -3117,6 +3155,10 @@ async function relayClip(data) {
         mic: data.mic,
         ref: data.ref,
         encoding: data.encoding,
+        // The rate the app recorded at, passed through rather than assumed by the route. Both
+        // channels share it, so one field is enough and `clip.json` says 16000 because that is
+        // what the audio is, not because a constant in the server said so.
+        rate: data.rate,
         delayMs: data.delayMs,
         delayLocked: data.delayLocked,
       }),

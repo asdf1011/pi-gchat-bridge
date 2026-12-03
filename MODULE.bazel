@@ -5,3 +5,20 @@ module(name = "pi_gchat_bridge", version = "0")
 node_deps = use_repo_rule("//bazel:deps.bzl", "node_modules")
 
 node_deps(name = "npm")
+
+# The talking-mode app, built from its own repository at a pinned revision. A dependency rather
+# than a directory the operator points at: the app's version is a property of this build, the
+# same on every machine and for every deployment, instead of whichever checkout happened to have
+# been built by hand.
+#
+# Bumping `commit` is how the app is upgraded. That line is the whole record of "this bridge now
+# serves a different app", which is what a directory could never say. The wasm bundles and the
+# 270 MB of model weights are in the shared --disk_cache, so bumping it refetches the source and
+# reuses everything the cache already holds.
+talk_app = use_repo_rule("//bazel:talk.bzl", "talk_app")
+
+talk_app(
+    name = "talk",
+    remote = "/workspace/webtalk.git",
+    commit = "1187915b1b05638d40f0da8da6b9393621f90df5",
+)

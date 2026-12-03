@@ -227,7 +227,7 @@ need a `start…() → taskId` shape before they cross anything.
 
 ## Migration steps
 
-Each step is independently shippable and leaves `npm test` green. The `BridgeHost` methods stay in
+Each step is independently shippable and leaves `bazel test //...` green. The `BridgeHost` methods stay in
 place until the last adapter is ported; the seam is additive.
 
 - **S0 — the seam exists.** `src/session-host/api.ts` (types only) and `src/session-host/inprocess.ts`

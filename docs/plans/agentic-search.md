@@ -264,7 +264,7 @@ scrolled at random". Brief highlight, cleared on scroll or after a few seconds.
 
 ## Commit steps
 
-Each step leaves the tree green (`npm run typecheck`, `npm test`) and has a reason to
+Each step leaves the tree green (`npm run typecheck`, `bazel test //...`) and has a reason to
 exist on its own. Step 0 is the CLI rename, 1–3 are UI, 4–5 are CLI features, 6 is documentation.
 
 ### Step 0 — Name the CLI properly — **done**
