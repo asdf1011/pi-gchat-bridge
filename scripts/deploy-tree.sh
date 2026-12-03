@@ -27,11 +27,15 @@
 #   scripts/deploy-tree.sh --from-worktree    # deploy the working copy, uncommitted edits included
 #   scripts/deploy-tree.sh --check            # say what would happen, change nothing
 #
+# A named revision must be reachable from a branch on the remote. Deploying one that is not
+# makes this directory the only copy of it, and the next deploy deletes it.
+#
 # Options:
 #   --dir <path>     deploy directory (default /workspace/deploy/pi-gchat-bridge)
 #   --source <path>  the repository to take the revision from (default: this checkout)
 #   --no-build       extract and install, but do not compile
 #   --keep-old       keep the previous tree as <dir>.previous instead of deleting it
+#   --allow-unpushed deploy a revision that is on no remote branch (recorded; see below)
 #
 # What it does *not* do: it does not restart anything, and it does not touch runtime
 # state. State lives outside the deploy directory on purpose -- see STATE below.
@@ -46,6 +50,9 @@ MODE=rev          # rev | worktree
 CHECK=0
 BUILD=1
 KEEP_OLD=0
+# Set by --allow-unpushed: a person has decided a revision that is on no remote branch may be
+# deployed anyway. There is no way for an agent to reach for this without being asked.
+ALLOW_UNPUSHED=0
 
 say() { echo "deploy-tree: $*"; }
 # Exit codes: 2 for a usage error (the caller asked for something wrong, nothing was touched),
@@ -59,6 +66,7 @@ while [ $# -gt 0 ]; do
     --check) CHECK=1 ;;
     --no-build) BUILD=0 ;;
     --keep-old) KEEP_OLD=1 ;;
+    --allow-unpushed) ALLOW_UNPUSHED=1 ;;
     --dir) shift; [ $# -gt 0 ] || usage "--dir needs a path"; DEPLOY_DIR="$1" ;;
     --source) shift; [ $# -gt 0 ] || usage "--source needs a path"; SOURCE_DIR="$1" ;;
     -h | --help) sed -n '2,40p' "$SELF" | sed 's/^# \{0,1\}//' | sed '/^set -u$/d'; exit 0 ;;
@@ -80,24 +88,152 @@ if [ "$MODE" = "worktree" ]; then
   REV_LABEL="working copy of $SOURCE_DIR (uncommitted edits included)"
   REV_SHA="$(git -C "$SOURCE_DIR" rev-parse HEAD 2>/dev/null || echo worktree)"
 else
-  [ -n "$REV" ] || REV="origin/main"
+  # `origin/main` where there is a remote, `main` where there is not. A bare repository *is*
+  # the origin and has no remote-tracking branch of its own, so a script that only looked for
+  # `origin/main` could not be pointed at it -- which is where deploys actually take their
+  # revision from now.
+  if [ -z "$REV" ]; then
+    if git -C "$SOURCE_DIR" rev-parse --verify -q origin/main >/dev/null 2>&1; then
+      REV="origin/main"
+    else
+      REV="main"
+    fi
+  fi
   REV_SHA="$(git -C "$SOURCE_DIR" rev-parse --verify "$REV^{commit}" 2>/dev/null)" ||
     die "cannot resolve revision '$REV' in $SOURCE_DIR"
   REV_LABEL="$(git -C "$SOURCE_DIR" log -1 --format='%h %s' "$REV_SHA")"
+fi
+
+# --- A deploy must be a revision somebody else can see ------------------------
+#
+# On 2026-11-30 this tree was deployed from a revision that had never been pushed. Its
+# `.deployed-rev` named a commit no repository contained, it was edited afterwards, and the
+# only surviving copy of that work was this directory -- which the next deploy deletes. A
+# deploy tree that is the sole record of a revision is not a deployment, it is a filing
+# system nobody knows they are using.
+#
+# So: the revision has to be reachable from a branch that is on the remote. Not "equal to
+# origin/main", because deploying a landed series tip before main moves is ordinary. The
+# check is that a future reader could still find the commit after this tree is replaced.
+#
+# `--from-worktree` is exempt because it is already the declared exception, and because the
+# point of it is a fix that does not exist anywhere yet.
+if [ "$MODE" = "rev" ] && [ "$ALLOW_UNPUSHED" = "1" ]; then
+  # An overriding deploy is a decision a person made, and the failure it lets through is the one
+  # this check exists to prevent. Write it down where the deploy tree keeps its own record, so
+  # "this tree was deployed from nowhere" is findable afterwards rather than inferred later.
+  mkdir -p "$DATA_ROOT" 2>/dev/null
+  {
+    printf '%s  deploy-tree: deployed %s from %s, which is on no remote branch\n' \
+      "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$REV_SHA" "$SOURCE_DIR"
+    printf '             by %s (--allow-unpushed)\n' "${USER:-person}"
+  } >> "$DATA_ROOT/unpushed-deploys.log" 2>/dev/null ||
+    say "WARNING: could not record the override in $DATA_ROOT/unpushed-deploys.log"
+  say "OVERRIDE: deploying $REV_SHA, which is on no remote branch (recorded)"
+elif [ "$MODE" = "rev" ]; then
+  # The branch that "landed" means differs by repository: a clone has `origin/main`, while a
+  # bare repository is the origin and has plain `main`. Compare against whichever exists.
+  if git -C "$SOURCE_DIR" rev-parse --verify -q origin/main >/dev/null 2>&1; then
+    MAIN_REF="origin/main"
+  elif git -C "$SOURCE_DIR" rev-parse --verify -q main >/dev/null 2>&1; then
+    MAIN_REF="main"
+  else
+    MAIN_REF=""
+  fi
+  if [ -z "$MAIN_REF" ]; then
+    say "WARNING: $SOURCE_DIR has no main or origin/main; cannot tell whether $REV_SHA is pushed"
+  elif ! git -C "$SOURCE_DIR" merge-base --is-ancestor "$REV_SHA" "$MAIN_REF" 2>/dev/null; then
+    # Ancestry of any remote-tracking branch also counts: a series tip that has been pushed
+    # under its own bookmark is recoverable, which is all this check is about.
+    FOUND=""
+    # Every branch a future reader could find the commit from: remote-tracking refs in a clone,
+    # local branches in a bare repository (which is where they are the pushed ones).
+    for ref in $(git -C "$SOURCE_DIR" for-each-ref \
+                   --format='%(refname:short)' refs/remotes/origin refs/heads); do
+      if git -C "$SOURCE_DIR" merge-base --is-ancestor "$REV_SHA" "$ref" 2>/dev/null; then
+        FOUND="$ref"
+        break
+      fi
+    done
+    if [ -z "$FOUND" ]; then
+      echo "deploy-tree: $REV_SHA is on no branch that exists on the remote." >&2
+      echo "deploy-tree: push it first. A deploy tree holding the only copy of a revision is" >&2
+      echo "deploy-tree: how the work of 2026-11-30 was nearly lost." >&2
+      echo "deploy-tree: a person may override with --allow-unpushed, which is recorded." >&2
+      die "refusing to deploy an unpushed revision"
+    fi
+    say "note: $REV_SHA is reachable from $FOUND (pushed, not on $MAIN_REF)"
+  fi
 fi
 
 say "revision: $REV_LABEL"
 say "deploy:   $DEPLOY_DIR"
 say "data:     $DATA_ROOT"
 
+# --- Is the tree still what .deployed-rev says it is? ------------------------
+#
+# `.deployed-rev` is written once, when the tree is extracted. Nothing re-checks it afterwards,
+# so an edit made in the live tree is invisible: the file goes on naming the revision the tree
+# passed through while the content moves on. That is exactly what had happened by 2026-12-02 --
+# the recorded commit had been edited over, and the discrepancy only surfaced days later by
+# comparing files by hand.
+#
+# The comparison is content, not the label: hash every tracked file in the live tree and compare
+# the resulting tree object with the recorded revision's own tree. A build output, a `data/`
+# symlink or an untracked scratch file is not part of either, so it correctly does not count as
+# drift -- only an edit to a *tracked* file does.
+tree_of_deployed() {
+  local rev="$1" idx mode type path hash
+  idx="$(mktemp -u "${TMPDIR:-/tmp}/deployed-idx.XXXXXX")" || return 2
+  # The mode comes from the revision's own tree rather than a guess: 57 of this repository's
+  # 274 files are 100755, and forcing 100644 made every clean deploy compare as drifted. A
+  # check that reports drift when there is none is worse than no check, because the next real
+  # drift looks like the same noise.
+  GIT_INDEX_FILE="$idx" git -C "$SOURCE_DIR" ls-tree -r "$rev" 2>/dev/null |
+    while IFS=$'\t' read -r meta path; do
+      mode="${meta%% *}"; type="$(printf '%s' "$meta" | awk '{print $2}')"
+      [ "$type" = "blob" ] || continue
+      [ -f "$DEPLOY_DIR/$path" ] || continue
+      # `-w`, because `write-tree` needs the blob to *exist* in the object database: an edited
+      # file hashes to a blob the repository has never seen, and without `-w` the tree cannot be
+      # written at all -- which is what made every comparison silently report "cannot compare".
+      hash="$(git -C "$SOURCE_DIR" hash-object -w -- "$DEPLOY_DIR/$path" 2>/dev/null)" || continue
+      GIT_INDEX_FILE="$idx" git -C "$SOURCE_DIR" update-index --add \
+        --cacheinfo "$mode,$hash,$path" 2>/dev/null
+    done
+  GIT_INDEX_FILE="$idx" git -C "$SOURCE_DIR" write-tree 2>/dev/null
+  rm -f "$idx"
+}
+
+# Empty output means "cannot tell", which is reported as such rather than as agreement.
+tree_drift() {
+  local recorded="$1" want got
+  want="$(git -C "$SOURCE_DIR" rev-parse -q --verify "${recorded}^{tree}" 2>/dev/null)" || return 0
+  got="$(tree_of_deployed "$recorded")"
+  [ -n "$got" ] || return 0
+  [ "$want" = "$got" ] && return 1 || return 2
+}
+
 if [ "$CHECK" = "1" ]; then
   say "would extract $REV_LABEL"
   say "would install dependencies and$([ "$BUILD" = "1" ] || echo " NOT") build"
-  if [ -f "$DEPLOY_DIR/.deployed-rev" ]; then
-    say "currently deployed: $(cat "$DEPLOY_DIR/.deployed-rev")"
-  else
+  if [ ! -f "$DEPLOY_DIR/.deployed-rev" ]; then
     say "currently deployed: nothing ($DEPLOY_DIR has no .deployed-rev)"
+    exit 0
   fi
+  RECORDED="$(sed -n '2p' "$DEPLOY_DIR/.deployed-rev")"
+  say "currently deployed: $(head -1 "$DEPLOY_DIR/.deployed-rev")"
+  drift=0
+  tree_drift "$RECORDED"; drift=$?
+  case "$drift" in
+    0) say "drift: cannot compare — $RECORDED is not in $SOURCE_DIR" ;;
+    1) say "drift: none — the tree still matches $RECORDED" ;;
+    *)
+      say "drift: THE TREE HAS BEEN EDITED since it was deployed"
+      say "drift: $RECORDED does not describe what is in $DEPLOY_DIR now"
+      say "drift: commit the changes to a clone, then deploy that revision"
+      ;;
+  esac
   exit 0
 fi
 
