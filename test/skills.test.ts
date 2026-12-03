@@ -32,6 +32,42 @@ function skillsDir(skills: [name: string, description: string | null][]): string
   return agentDir;
 }
 
+/** A bare directory holding the given skills, the shape a deployment's own skills dir has. */
+function extraDir(skills: [name: string, description: string | null][]): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "extra-skills-"));
+  for (const [name, description] of skills) {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir, { recursive: true });
+    const frontmatter = description === null ? `name: ${name}` : `name: ${name}\ndescription: ${description}`;
+    fs.writeFileSync(path.join(dir, "SKILL.md"), `---\n${frontmatter}\n---\n\n# ${name}\n\nDo the thing.\n`);
+  }
+  return root;
+}
+
+test("an explicit skill path adds to the defaults rather than replacing them", () => {
+  // The deployment's durable location is /workspace/skills (the bind mount); pi's own
+  // ~/.pi/agent/skills (the writable layer) must keep working, because existing skills
+  // live there and a container recreate is not a reason to lose them.
+  const agentDir = skillsDir([["from-config-dir", "In the writable layer."]]);
+  const extra = extraDir([["from-workspace", "On the bind mount."]]);
+  const { skills } = loadSkillSources({ cwd: os.tmpdir(), agentDir, skillPaths: [extra] });
+  const names = skills.map((skill) => skill.name);
+
+  assert.ok(names.includes("from-config-dir"), `expected the default location to still load, got ${names}`);
+  assert.ok(names.includes("from-workspace"), `expected the explicit path to load, got ${names}`);
+});
+
+test("a skill path that does not exist is silent, not a diagnostic", () => {
+  // A fresh checkout has no /workspace/skills. Passing the path through unconditionally
+  // made the loader report it on every start, which reads like a fault.
+  const agentDir = skillsDir([["only", "Just this one."]]);
+  const missing = path.join(os.tmpdir(), "definitely-not-here-skills");
+  const { skills, diagnostics } = loadSkillSources({ cwd: os.tmpdir(), agentDir, skillPaths: [missing] });
+
+  assert.deepEqual(skills.map((skill) => skill.name), ["only"]);
+  assert.deepEqual(diagnostics, []);
+});
+
 test("skill bodies are not in the prompt, only their names, descriptions and paths", () => {
   // The whole point of the format: advertising costs a line, reading costs a tool call.
   const agentDir = skillsDir([["deploy", "Ship the service. Use when deploying."]]);

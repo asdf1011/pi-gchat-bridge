@@ -175,6 +175,11 @@ export interface BridgeHostOptions {
    * `config` and the two must agree, or a file the tool accepts is one the viewer refuses.
    */
   artifactRoots?: readonly string[];
+  /**
+   * Extra skill directories, in addition to pi's own. Defaults to none, which is what a test
+   * wants: what a deployment installs is not something a test should assert on.
+   */
+  skillsDirs?: readonly string[];
 }
 
 /** A created conversation plus the binding that records it. */
@@ -258,7 +263,11 @@ export class BridgeHost {
     // is an instruction the model may choose to read, and reading its body is the `read`
     // tool it already has.
     registry.install(
-      skillGuidance({ cwd: options.cwd, agentDir: getAgentDir() }).extension,
+      skillGuidance({
+        cwd: options.cwd,
+        agentDir: getAgentDir(),
+        skillPaths: options.skillsDirs,
+      }).extension,
     );
     // Where to put files worth reviewing. Skipped entirely when artifacts are not
     // tracked, so the model is never told about a directory nothing commits.

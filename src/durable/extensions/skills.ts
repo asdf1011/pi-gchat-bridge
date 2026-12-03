@@ -21,6 +21,8 @@
  *   - **The section renders once.** It changes only when a skill file does, so the prompt
  *     cache stays warm; pi-durable sends only what changed between requests.
  */
+import { existsSync } from "node:fs";
+
 import { defineExtension, section } from "@earendil-works/pi-durable";
 import {
   formatSkillsForPrompt,
@@ -34,6 +36,15 @@ export interface SkillSources {
   cwd: string;
   /** Defaults to pi's own config directory (`~/.pi/agent`). */
   agentDir?: string;
+  /**
+   * Extra directories to read skills from, ahead of the default locations.
+   *
+   * Why this exists: `~/.pi/agent` is the container's writable layer, not a bind mount, so
+   * a skill written there does not survive a recreate unless the container was committed
+   * first. `/workspace` is the bind mount, so a skills directory inside it is the durable
+   * place to keep one — while the defaults stay, so nothing already there stops working.
+   */
+  skillPaths?: readonly string[];
 }
 
 export interface LoadedSkills {
@@ -47,16 +58,17 @@ export interface LoadedSkills {
 /**
  * Load skills exactly as the TUI would.
  *
- * `includeDefaults` is what brings in `~/.pi/agent/skills` and `<cwd>/.pi/skills`;
- * `skillPaths` stays empty because the agent-level and project-level locations are the whole
- * of what this deployment configures. Exported so a test can assert the list without
- * standing up a host.
+ * `includeDefaults` is what brings in `~/.pi/agent/skills` and `<cwd>/.pi/skills`, and
+ * `skillPaths` adds the deployment's own durable location on top. Only paths that exist are
+ * passed through: the loader reports a missing path as a diagnostic, and a fresh checkout
+ * with no `/workspace/skills` should be silent rather than noisy. Exported so a test can
+ * assert the list without standing up a host.
  */
 export function loadSkillSources(sources: SkillSources): LoadedSkills {
   const result = loadSkills({
     cwd: sources.cwd,
     agentDir: sources.agentDir ?? getAgentDir(),
-    skillPaths: [],
+    skillPaths: (sources.skillPaths ?? []).filter((dir) => existsSync(dir)),
     includeDefaults: true,
   });
   return {

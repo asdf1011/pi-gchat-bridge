@@ -81,6 +81,7 @@ async function main(): Promise<void> {
     secrets,
     artifactsDir: config.artifactsDir,
     skipRoots: config.artifactSkipRoots,
+    skillsDirs: config.skillsDirs,
   }).catch((error: unknown) => {
     if (error instanceof BridgeLockedError) {
       // Not a crash: the owner is serving Chat right now. Exiting non-zero-and-

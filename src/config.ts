@@ -57,6 +57,16 @@ export interface Config {
    * last wrote one.
    */
   talkDir: string;
+  /**
+   * Extra skill directories, read in addition to pi's own (`~/.pi/agent/skills`).
+   *
+   * `<repo>/published/<name>` by default -- the read-only view `bin/publish-code.sh` writes from
+   * a landed revision. Skills are developed in a clone under `/workspace/artifacts/conversation`
+   * and reach this tree only by being published, so a half-finished edit cannot become what
+   * every other conversation is reading. The container's own config directory is worse still: it
+   * is the writable layer, so a skill written there is lost on a recreate.
+   */
+  skillsDirs: string[];
   stateFile: string;
   /** Steer: how long to wait for an in-flight tool call before aborting to redirect (ms). */
   steerWaitMs: number;
@@ -239,6 +249,18 @@ export function loadConfig(): Config {
   // to have written it, at whatever version, with `ready` and `listen` agreeing only by luck.
   const talkDir = (process.env.BRIDGE_TALK_DIR ?? "").trim();
 
+  // Where else to look for skills. `BRIDGE_SKILLS_DIR` takes a colon-separated list, so a
+  // deployment can add a directory without a code change; unset means the default below.
+  // The list is passed through as given: the loader drops a directory that is not there.
+  //
+  // `/workspace/readonly/` is the published view, not a checkout. A default that pointed at a
+  // working copy is what let an agent's in-progress edit reach every other conversation.
+  const skillsDirs = (process.env.BRIDGE_SKILLS_DIR ?? "/workspace/readonly/skills/head")
+    .split(":")
+    .map((dir) => dir.trim())
+    .filter((dir) => dir !== "")
+    .map((dir) => path.resolve(dir));
+
   return {
     serviceAccountPath,
     pubsubSubscription: process.env.PUBSUB_SUBSCRIPTION ?? "",
@@ -249,6 +271,7 @@ export function loadConfig(): Config {
     artifactsDir: artifactsDir === "" ? "" : path.resolve(artifactsDir),
     artifactSkipRoots: artifactSkipRootsFor(cwd, artifactsDir === "" ? "" : path.resolve(artifactsDir)),
     talkDir: talkDir === "" ? "" : path.resolve(talkDir),
+    skillsDirs,
     stateFile,
     steerWaitMs: Number(process.env.BRIDGE_STEER_WAIT_MS ?? 10_000),
     allowedSpaces: listEnv("ALLOWED_SPACES"),
