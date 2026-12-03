@@ -18,6 +18,8 @@ import path from "node:path";
 
 const SCRIPT = path.resolve(import.meta.dirname, "../scripts/deploy-tree.sh");
 const REPO = path.resolve(import.meta.dirname, "..");
+/** The deploy's data root, which is where `.env`, `.env.durable` and the store live. */
+const DATA_ROOT = "/workspace/deploy/data";
 
 function run(args: string[]): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
@@ -112,6 +114,19 @@ test("the extracted tree is the revision: no .git, no dist, no runtime state", a
     const dataEntry = path.join(target, "data");
     if (fs.existsSync(dataEntry)) {
       assert.ok(fs.lstatSync(dataEntry).isSymbolicLink(), "data is linked to the real one, never copied");
+    }
+
+    // `.env` carries GOOGLE_SERVICE_ACCOUNT_JSON, which the durable engine requires, and
+    // `dist/config.js` reads it with dotenv from the tree's cwd. A deploy without it produces a
+    // tree that looks complete and dies on the first start -- that was 2026-12-03, for eight
+    // hours. Asserted only when this machine has the real data root, since that is where the
+    // file lives now; a checkout without one cannot produce it either.
+    const envInDataRoot = path.join(DATA_ROOT, ".env");
+    if (fs.existsSync(envInDataRoot)) {
+      const linked = path.join(target, ".env");
+      assert.ok(fs.existsSync(linked), "the deploy tree must carry .env or the bridge cannot start");
+      assert.ok(fs.lstatSync(linked).isSymbolicLink(), ".env is linked, not copied: the secret stays in the data root");
+      assert.equal(fs.realpathSync(linked), fs.realpathSync(envInDataRoot));
     }
 
     // The sources that matter are present — a tree that extracted nothing would pass the

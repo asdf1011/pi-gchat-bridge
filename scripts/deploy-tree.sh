@@ -311,11 +311,23 @@ link_state data "$DATA_ROOT" "$SOURCE_DIR/data"
 link_state sessions "$DATA_ROOT/sessions" "$SOURCE_DIR/sessions"
 link_state .env.durable "$SOURCE_DIR/.env.durable" "$DATA_ROOT/.env.durable"
 link_state .env.durable.keys "$SOURCE_DIR/.env.durable.keys"
-say "linked state (data -> $([ -L "$STAGING/data" ] && readlink "$STAGING/data" || echo none))"
 
-# `.env` is read by the legacy SDK engine only; link it when it is there so a rollback
-# with BRIDGE_ENGINE=sdk still works.
-[ -f "$SOURCE_DIR/.env" ] && ln -sfn "$SOURCE_DIR/.env" "$STAGING/.env"
+# `.env` is NOT legacy-only, and it is not optional: `dist/config.js` starts with
+# `import "dotenv/config"`, so *both* engines read it from the deploy tree's cwd, and the
+# durable engine's required `GOOGLE_SERVICE_ACCOUNT_JSON` lives here (the `.env.durable` the
+# supervisor sources carries the subscription and the database, not this). The comment that
+# used to stand here said the opposite, so the link was made only "when it is there" in the
+# *source* checkout -- and the source checkout after `move-state-out.sh` is
+# `/workspace/deploy-source`, which has no `.env` at all: the file lives in the data root.
+# The 2026-12-03 09:14 deploy therefore produced a tree with no `.env`, and the bridge came
+# back up without it and died on `Missing required env var GOOGLE_SERVICE_ACCOUNT_JSON` at every
+# restart for eight hours. Link it from the data root first, like the other state, and treat
+# "neither candidate exists" as worth saying out loud rather than skipping quietly.
+link_state .env "$DATA_ROOT/.env" "$SOURCE_DIR/.env"
+[ -e "$STAGING/.env" ] || say "WARNING: no .env in $DATA_ROOT or $SOURCE_DIR -- the durable engine will fail to start (GOOGLE_SERVICE_ACCOUNT_JSON)"
+
+say "linked state (data -> $([ -L "$STAGING/data" ] && readlink "$STAGING/data" || echo none))"
+say "linked .env ($([ -L "$STAGING/.env" ] && readlink "$STAGING/.env" || echo missing))"
 
 # --- Dependencies and build -------------------------------------------------
 cd "$STAGING" || die "cannot enter $STAGING"
