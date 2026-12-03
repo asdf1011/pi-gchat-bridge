@@ -1,13 +1,13 @@
 # The bridge's Bazel configuration: the same shape as the talk repository's.
 #
-# One shared, content-addressed cache for every checkout, so a clean clone does not repeat a
-# build somebody already ran. The path is per project -- they never collide, and one
-# `du -sh /var/cache/pi-bridge` answers "how much is cached" for this repository.
-
-# The TypeScript build is the expensive thing here: a cold `tsc` over this tree is about
-# thirty seconds, most of it instantiating types from the pi-* dependencies. Caching the
-# result is worth more than caching anything else in this repository.
-build --disk_cache=/var/cache/pi-bridge/bazel
+# **The cache path is not named here.** Where a cache lives is a fact about the machine, not
+# about this repository, so it is in `/root/.bazelrc` -- published at container start from the
+# skills repo, and the file that wins over this one. Naming a path here would pin every
+# checkout, and CI, to this deployment's directory layout.
+#
+# What was here was also unsafe: `/var/cache` is the container's writable layer and is emptied
+# on reprovision, so the "shared cache for every checkout" was shared only with containers as
+# old as itself.
 
 # No remote execution, and no need for a server per checkout's worth of memory.
 startup --host_jvm_args=-Xmx1g

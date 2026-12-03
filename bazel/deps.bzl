@@ -25,13 +25,17 @@ def _node_modules_impl(rctx):
     # and nothing this repository builds needs one to have run. `esbuild`'s script fetches a
     # platform binary that is already present as an optional dependency in the lock, and
     # `fsevents` is macOS-only and unused here.
+    # `npm_config_cache` is set only when the attribute names a directory: an empty value would
+    # otherwise tell npm to cache in "" and fail. Built here as a plain dict because Starlark
+    # will not unpack a conditional into a literal.
+    env = {"npm_config_update_notifier": "false"}
+    if rctx.attr.npm_cache:
+        env["npm_config_cache"] = rctx.attr.npm_cache
+
     result = rctx.execute(
         ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
         timeout = 1200,
-        environment = {
-            "npm_config_cache": rctx.attr.npm_cache,
-            "npm_config_update_notifier": "false",
-        },
+        environment = env,
         quiet = True,
     )
     if result.return_code != 0:
@@ -108,7 +112,10 @@ node_modules = repository_rule(
     implementation = _node_modules_impl,
     attrs = {
         "lockfile_dir": attr.label(default = "//:package.json"),
-        "npm_cache": attr.string(default = "/var/cache/pi-bridge/npm"),
+        # Empty means npm's own default. A path here would pin the cache to this deployment's
+        # layout, and npm's default already honours `npm_config_cache` -- so a machine that
+        # wants one sets it, and a machine that does not is not given this one.
+        "npm_cache": attr.string(default = ""),
     },
     doc = """The `node_modules` tree for this repository, from `npm ci`.
 
