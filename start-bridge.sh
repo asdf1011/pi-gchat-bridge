@@ -268,6 +268,28 @@ load_durable_env() {
 
 load_durable_env
 
+# The talking-mode toolchain, if this machine recorded one.
+#
+# `docker/provision.sh` writes it because a build needs to know where emsdk and the emscripten
+# cache live, and "the environment of the process that provisioned" does not outlive that
+# process. Nothing read the file, so a build started from here — or by an agent, or by
+# `presubmit.sh` — looked for `emcmake` at the app's documented fallback `/tmp/emsdk` and failed
+# with `command not found` on a machine that had the toolchain somewhere else entirely.
+#
+# Sourced after `.env.durable` and not into it: it is not part of the bridge's own configuration,
+# it is a fact about the machine, and it belongs to whatever builds the app rather than to the
+# process that serves Chat.
+TALK_TOOLCHAIN="$DATA_DIR/talk-toolchain.env"
+if [ -f "$TALK_TOOLCHAIN" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$TALK_TOOLCHAIN"
+  set +a
+  log "talking-mode toolchain: TALK_EMSDK=${TALK_EMSDK:-unset}"
+else
+  log "talking-mode toolchain: no $TALK_TOOLCHAIN — a build will need TALK_EMSDK set by hand"
+fi
+
 # Refuse to start when the durable engine has no subscription: it would pull
 # nothing and look healthy while answering no one.
 if [ "$ENGINE" = "durable" ] && [ -z "${PUBSUB_SUBSCRIPTION:-}" ]; then

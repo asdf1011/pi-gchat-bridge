@@ -102,10 +102,25 @@ def _talk_app_impl(rctx):
     # `TALK_PUBLISH_DIR` rather than copying the tree: the publish list is the app's own
     # statement of what a host may load, and it is the one that gets updated when a module is
     # added. A copy would be a second list, wrong in a way nothing checks.
+    # The nested build's environment. `TALK_PUBLISH_DIR` is how `build.sh` learns where to
+    # publish -- it has no default, so the rule must say -- and the toolchain paths are carried
+    # through because the app's own Bazel build reads them from the environment
+    # (`--action_env=TALK_EMSDK` in its `.bazelrc`, with a fallback to `/tmp/emsdk` that does not
+    # exist on most machines). Passing only the publish directory was the bug: the app's build
+    # then looked for `emcmake` at `/tmp/emsdk` and failed with `command not found`, even where a
+    # toolchain was installed and recorded.
+    #
+    # An empty value is passed as an empty string rather than dropped: `build.sh` and the rules
+    # underneath treat unset and empty the same way, and a key that is sometimes absent is a
+    # repository rule that sometimes behaves differently.
     result = rctx.execute(
         ["bash", str(build_sh)],
         working_directory = str(source),
-        environment = {"TALK_PUBLISH_DIR": str(out)},
+        environment = {
+            "TALK_PUBLISH_DIR": str(out),
+            "TALK_EMSDK": rctx.os.environ.get("TALK_EMSDK", ""),
+            "TALK_EM_CACHE": rctx.os.environ.get("TALK_EM_CACHE", ""),
+        },
         # Cold, this is two bundles at 20-35 minutes each plus a 270 MB weight fetch. The cache
         # is what makes it ordinary; the timeout is what stops a fetch that has wedged from
         # holding the build for ever with no message.
@@ -148,6 +163,10 @@ filegroup(
 
 talk_app = repository_rule(
     implementation = _talk_app_impl,
+    # Declared so Bazel re-fetches when either changes: a build that found a toolchain and one
+    # that did not are different builds, and a cache that hid the difference would serve an app
+    # built against the wrong one.
+    environ = ["TALK_EMSDK", "TALK_EM_CACHE"],
     attrs = {
         "remote": attr.string(
             mandatory = True,
