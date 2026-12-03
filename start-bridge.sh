@@ -246,7 +246,13 @@ load_durable_env() {
     return 0
   fi
   log "loading .env.durable"
-  local keys="$PROJECT_DIR/.env.durable.keys"
+  # Beside the state, not in the tree. The tree is replaced wholesale on every deploy, so a
+  # keys file written there was reset each time -- and its whole job is to remember what the
+  # *previous* file defined so a deleted key can be unset. Reset, it forgets, and a key
+  # somebody removed comes back from this shell's inherited environment on the next start,
+  # which is exactly the operation the file exists to make work (turn a feature off by
+  # deleting its line, restart).
+  local keys="$DATA_DIR/.env.durable.keys"
   if [ -f "$keys" ]; then
     while read -r key; do
       [ -n "$key" ] || continue

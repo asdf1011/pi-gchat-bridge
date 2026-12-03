@@ -21,9 +21,12 @@ const REPO = path.resolve(import.meta.dirname, "..");
 /** The deploy's data root, which is where `.env`, `.env.durable` and the store live. */
 const DATA_ROOT = "/workspace/deploy/data";
 
-function run(args: string[]): Promise<{ code: number; out: string }> {
+function run(
+  args: string[],
+  extraEnv: Record<string, string> = {},
+): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
-    execFile("bash", [SCRIPT, ...args], { cwd: REPO }, (error, stdout, stderr) => {
+    execFile("bash", [SCRIPT, ...args], { cwd: REPO, env: { ...process.env, ...extraEnv } }, (error, stdout, stderr) => {
       resolve({ code: error === null ? 0 : ((error.code as number | undefined) ?? 1), out: `${stdout}${stderr}` });
     });
   });
@@ -135,9 +138,45 @@ test("the extracted tree is the revision: no .git, no dist, no runtime state", a
     assert.ok(fs.existsSync(path.join(target, "src", "web", "page.html")));
     assert.ok(fs.existsSync(path.join(target, ".restart-when-idle.sh")), "deploy.sh is unusable without it");
 
+    // The keys file is state too, and for a specific reason: `start-bridge.sh` reads it to
+    // learn which variables the *previous* config defined, so a key someone deleted can be
+    // unset rather than surviving in the inherited environment. A deploy that reset it would
+    // make "delete the line and restart" silently do nothing. When the data root has one, the
+    // tree must point at it rather than carry a copy that the next deploy discards.
+    const keysInDataRoot = path.join(DATA_ROOT, ".env.durable.keys");
+    if (fs.existsSync(keysInDataRoot)) {
+      const linkedKeys = path.join(target, ".env.durable.keys");
+      assert.ok(fs.existsSync(linkedKeys), ".env.durable.keys must be reachable from the tree");
+      assert.equal(fs.realpathSync(linkedKeys), fs.realpathSync(keysInDataRoot));
+    }
+
     // What is running has to be answerable from the tree itself.
     const rev = fs.readFileSync(path.join(target, ".deployed-rev"), "utf8");
     assert.match(rev, /^[0-9a-f]{40}$/m, "it records the commit it was made from");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a tree that cannot start is refused before the swap, not deployed", async (t) => {
+  if (!hasGit()) {
+    t.skip("no git history in this checkout");
+    return;
+  }
+  const dir = tempDir();
+  const target = path.join(dir, "deploy", "pi-gchat-bridge");
+  // A data root with no `.env` reproduces 2026-12-03: the tree extracts and builds fine and
+  // then dies on `Missing required env var GOOGLE_SERVICE_ACCOUNT_JSON`. The deploy must say
+  // so and leave the running tree alone, because "deployed, then crash-loops" looks exactly
+  // like "deployed" from the outside.
+  const dataRoot = path.join(dir, "data");
+  fs.mkdirSync(dataRoot, { recursive: true });
+  try {
+    const { code, out } = await run(["--dir", target, "--no-build", "HEAD"], { BRIDGE_DATA_ROOT: dataRoot });
+    assert.notEqual(code, 0, "the deploy must fail rather than produce a tree that cannot start");
+    assert.match(out, /REFUSING/, "it says why, before the swap");
+    assert.match(out, /\.env/, "and names what is missing");
+    assert.equal(fs.existsSync(target), false, "nothing was installed: the running tree is untouched");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

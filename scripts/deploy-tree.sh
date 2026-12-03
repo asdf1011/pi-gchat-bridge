@@ -44,7 +44,10 @@ set -u
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 SOURCE_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
 DEPLOY_DIR="/workspace/deploy/pi-gchat-bridge"
-DATA_ROOT="/workspace/deploy/data"
+# Overridable so a test can point it at a scratch root: the deploy's most important
+# behaviours are about what happens when this directory is missing something, and that cannot
+# be tested against the real one without removing a file the bridge is using.
+DATA_ROOT="${BRIDGE_DATA_ROOT:-/workspace/deploy/data}"
 REV=""
 MODE=rev          # rev | worktree
 CHECK=0
@@ -310,7 +313,11 @@ link_state() {
 link_state data "$DATA_ROOT" "$SOURCE_DIR/data"
 link_state sessions "$DATA_ROOT/sessions" "$SOURCE_DIR/sessions"
 link_state .env.durable "$SOURCE_DIR/.env.durable" "$DATA_ROOT/.env.durable"
-link_state .env.durable.keys "$SOURCE_DIR/.env.durable.keys"
+# The keys file is state, like the env file it describes: `start-bridge.sh` reads and rewrites
+# it, and a deploy that reset it would forget which variables the previous config defined --
+# so a deleted key would survive in the inherited environment instead of being unset. It lives
+# in the data root now; the checkout is the fallback for a tree that predates the move.
+link_state .env.durable.keys "$DATA_ROOT/.env.durable.keys" "$SOURCE_DIR/.env.durable.keys"
 
 # `.env` is NOT legacy-only, and it is not optional: `dist/config.js` starts with
 # `import "dotenv/config"`, so *both* engines read it from the deploy tree's cwd, and the
@@ -358,6 +365,35 @@ if [ "$BUILD" = "1" ]; then
   # Deliberately *not* pruned afterwards. `npm run deploy` re-runs `tsc` on every deploy,
   # so a pruned tree makes the documented next step fail with "sh: 1: tsc: not found" --
   # found by running it. The compiler has to stay for the deploy path to work at all.
+fi
+
+# --- Would this tree start? --------------------------------------------------
+#
+# Checked here, *before* the swap, because the alternative is discovering it afterwards. On
+# 2026-12-03 a deploy produced a tree with no `.env`; it swapped in fine, reported success,
+# and the bridge then crash-looped for eight hours on `Missing required env var
+# GOOGLE_SERVICE_ACCOUNT_JSON`. The deploy never said anything was wrong, because nothing it
+# checked was wrong: the tree was the right revision, the build had succeeded, and the file
+# it could not start without was simply not in the list of things anybody looked at.
+#
+# These are the conditions the engine itself fails on, checked from outside so the failure
+# arrives in the deploy's output rather than in a log nobody is reading. Not exhaustive --
+# it cannot be, without starting the thing -- but each line here is one that has actually
+# taken the bridge down.
+missing=""
+[ -f "$STAGING/.env" ] || missing="$missing .env"
+[ -x "$STAGING/start-bridge.sh" ] || missing="$missing start-bridge.sh"
+# The durable engine reads `.env` through dotenv and requires this one variable from it.
+if [ -f "$STAGING/.env" ] && ! grep -qE '^[[:space:]]*(export[[:space:]]+)?GOOGLE_SERVICE_ACCOUNT_JSON=' "$STAGING/.env"; then
+  missing="$missing GOOGLE_SERVICE_ACCOUNT_JSON"
+fi
+if [ -n "$missing" ]; then
+  # `die` leaves the running tree alone: the point is to refuse, not to half-deploy and then
+  # apologise. Naming what is missing is the whole value: "deploy failed" sends the next
+  # person to the build, which is not where the problem is.
+  say "REFUSING to deploy ${REV_SHA:0:7}: the tree cannot start without:$missing"
+  say "  (the running tree at $DEPLOY_DIR is untouched)"
+  die "deploy refused"
 fi
 
 # Record what this tree is, so "what is running" is answerable without reading a git log.
