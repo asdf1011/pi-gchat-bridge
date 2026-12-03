@@ -28,9 +28,10 @@ def _node_modules_impl(rctx):
     # `npm_config_cache` is set only when the attribute names a directory: an empty value would
     # otherwise tell npm to cache in "" and fail. Built here as a plain dict because Starlark
     # will not unpack a conditional into a literal.
+    cache_dir = rctx.attr.npm_cache or rctx.os.environ.get("NPM_CACHE", "")
     env = {"npm_config_update_notifier": "false"}
-    if rctx.attr.npm_cache:
-        env["npm_config_cache"] = rctx.attr.npm_cache
+    if cache_dir:
+        env["npm_config_cache"] = cache_dir
 
     result = rctx.execute(
         ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
@@ -110,11 +111,14 @@ dir_artifact = rule(
 
 node_modules = repository_rule(
     implementation = _node_modules_impl,
+    # Declared so the rule may read it: Starlark's `os.environ` sees only what a rule names,
+    # which is what makes a rule's inputs visible to Bazel in the first place.
+    environ = ["NPM_CACHE"],
     attrs = {
         "lockfile_dir": attr.label(default = "//:package.json"),
-        # Empty means npm's own default. A path here would pin the cache to this deployment's
-        # layout, and npm's default already honours `npm_config_cache` -- so a machine that
-        # wants one sets it, and a machine that does not is not given this one.
+        # Empty means `NPM_CACHE`, then npm's own default. Read from the environment rather
+        # than defaulted to a path: where npm caches is a property of the machine, and a path
+        # written here would pin every checkout to this deployment's layout.
         "npm_cache": attr.string(default = ""),
     },
     doc = """The `node_modules` tree for this repository, from `npm ci`.
