@@ -3794,7 +3794,9 @@ test("sending clears the box and shows the message as unsettled, before the requ
     box.value = "hello there";
     box.dispatchEvent(new h.dom.window.Event("input", { bubbles: true }));
 
-    doc.getElementById("send")!.requestSubmit();
+    // `requestSubmit` is on `HTMLFormElement`, and `getElementById` gives `HTMLElement`. The
+    // element is the form; the cast says so rather than the test reaching for a different API.
+    (doc.getElementById("send") as HTMLFormElement).requestSubmit();
     await h.settle();
     // The box is cleared at submit rather than on the answer, which is the part that stops a second
     // press of Enter sending the same words again.
@@ -3820,7 +3822,7 @@ test("a send that fails keeps the message, marked, with a retry", async () => {
     box.value = "unsendable words";
     box.dispatchEvent(new h.dom.window.Event("input", { bubbles: true }));
 
-    doc.getElementById("send")!.requestSubmit();
+    (doc.getElementById("send") as HTMLFormElement).requestSubmit();
     await h.settle();
     await new Promise((resolve) => setTimeout(resolve, 50));
 

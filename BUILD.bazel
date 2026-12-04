@@ -13,7 +13,7 @@ against declarations it had to be told about -- reimplementing the compiler to c
 
 load("//bazel:deps.bzl", "dir_artifact")
 load("//bazel:test.bzl", "node_test", "RUNTIME_FILES")
-load("//bazel:tsc.bzl", "tsc_build")
+load("//bazel:tsc.bzl", "tsc_build", "tsc_check")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -109,6 +109,44 @@ filegroup(
 # own imports, the same way the modules' are.
 
 load("//bazel:test.bzl", "node_test")
+
+# Typecheck the layers Bazel does not compile.
+#
+# `src` is checked 93 times over by its module targets, and `dist.tar` compiles it for real. But
+# `test/**/*.ts` and `e2e/**/*.ts` were checked by nothing in this graph: the tests run through
+# `tsx`, which strips types, and the e2e specs are not in the build at all. An npm script covered
+# them, which meant a change to a shared type was caught by whoever ran it rather than by the
+# gate — and a script outside the graph cannot be cached or required.
+#
+# Both are build targets rather than test rules: there is no one test to run, the output is
+# "these files typecheck", and `tsc` doing the checking is the same thing whether or not a test
+# harness is watching.
+tsc_check(
+    name = "typecheck-test",
+    # `src` too, and by filegroup rather than by module deps: `tsconfig.test.json` includes
+    # `src/**/*.ts`, and the tests import across the whole tree — listing sixty modules here
+    # would restate the config's `include` in a second place that can drift from it. What this
+    # target proves is "the config is satisfied", so what it is given is the config's inputs.
+    srcs = glob(["test/**/*.ts"]) + ["//src:all_sources", "//src/chat:all_sources",
+        "//src/commands:all_sources", "//src/durable:all_sources",
+        "//src/durable/extensions:all_sources", "//src/scripts:all_sources",
+        "//src/session-host:all_sources", "//src/shared:all_sources",
+        "//src/web:all_sources"],
+
+    tsconfig = "tsconfig.test.json",
+    package_json = "package.json",
+    node_modules = ":node_modules",
+)
+
+tsc_check(
+    name = "typecheck-e2e",
+    srcs = glob(["e2e/**/*.ts"]) + ["playwright.config.ts"],
+    # The specs import `../src/web/artifacts-server.js`; `tsc` follows it from there.
+    deps = ["//src/web:artifacts-server"],
+    tsconfig = "tsconfig.e2e.json",
+    package_json = "package.json",
+    node_modules = ":node_modules",
+)
 
 filegroup(
     name = "fixtures",

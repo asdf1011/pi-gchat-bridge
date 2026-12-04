@@ -18,7 +18,16 @@ import { MAX_WEB_IMAGES } from "../src/web/sink.js";
 import type { NamedConversation, SessionHost } from "../src/session-host/api.js";
 import type { ProjectedView } from "../src/session-host/projection.js";
 
-const view: ProjectedView = { liveText: "", turnText: "", busy: false, lastAssistantText: "", tools: [] };
+const view: ProjectedView = {
+  liveText: "",
+  turnText: "",
+  busy: false,
+  lastAssistantText: "",
+  tools: [],
+  // Required, and the reason this config exists: a field added to `ProjectedView` that fixtures
+  // do not carry is a compile error rather than a silently stale shape.
+  states: [],
+};
 
 const submitted: unknown[] = [];
 /** The chat key of each conversation the fixture was asked to create, in order. */
@@ -332,6 +341,7 @@ test("the live state is available as one answer, for a page that reconnects", as
     busy: true,
     lastAssistantText: "",
     tools: [],
+    states: [],
   };
   const seam = { ...fakeSeam(), snapshot: async (id: number) => (id === 1 ? busyView : undefined) } as unknown as SessionHost;
   const served = await serve(seam);
