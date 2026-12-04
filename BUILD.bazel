@@ -46,6 +46,12 @@ dir_artifact(
     subdir = "node_modules",
 )
 
+# The compiled tree, for the deploy and for `//:secret-get`.
+#
+# Unchanged in what it produces, and still one `tsc` run over `src` — `declaration` checking of
+# the emitted output is a different question from the per-module graph, and the deploy needs the
+# compiled JavaScript rather than a proof of its types. The 93 `//src/...` targets are where a
+# type error is caught, and they catch it per module.
 tsc_build(
     name = "dist.tar",
     src = ":src",
