@@ -54,19 +54,21 @@ ts_module(
     ],
 )
 
-ts_module(
-    name = "link-contract",
-    src = "link-contract.ts",
-    npm = ["typebox"],
-)
-
+# The wire schemas live in `link.ts` rather than a file of their own.
+#
+# `TS2742` fires on *exported* values whose type cannot be named in a declaration, and the two
+# chord contracts are exactly that: `remote()`/`hostNamed()` infer types anchored in
+# `@earendil-works/chord/dist/contract.js`. As a separate file they had to be exported for
+# `link.ts` to import, which forced a declaration that cannot exist. Nothing outside this file
+# used them, so they are private here and `link.ts`'s own exports — which touch none of it —
+# emit cleanly.
 ts_module(
     name = "link",
     src = "link.ts",
+    npm = ["typebox"],
     deps = [
         "//src/durable:artifacts",
         "//src/session-host:api",
-        "//src/session-host:link-contract",
         "//src/session-host:projection",
     ],
 )
