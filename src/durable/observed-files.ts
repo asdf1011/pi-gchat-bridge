@@ -72,14 +72,23 @@ const SKIP_NAMES = new Set([
  *
  * Compared on resolved prefixes rather than substrings: `/workspace/deploy/pi-gchat-bridge`
  * skips that tree and everything under it, and not `/workspace/deploy-notes`.
+ *
+ * `allow` carves exceptions back out of a skip. The artifacts root is skipped wholesale —
+ * a deploy or another conversation's turn would otherwise fill this list — but a
+ * conversation's *own* directory lives under it, and a file the turn put there by `bash`
+ * (a clone, a `sed -i`, a generated screenshot) is exactly what the drawer should show.
+ * Without the exception the skip is all-or-nothing, and every such file is invisible: the
+ * 2026-12-04 investigation found a clone that was on disk, committed, and unlisted for
+ * that reason. Checked first, so the exception wins over the skip it sits inside.
  */
-function isSkippedPath(full: string, skips: readonly string[]): boolean {
-  if (skips.length === 0) return false;
+function isSkippedPath(full: string, skips: readonly string[], allow: readonly string[] = []): boolean {
   const resolved = path.resolve(full);
-  return skips.some((skip) => {
-    const base = path.resolve(skip);
-    return resolved === base || resolved.startsWith(base + path.sep);
-  });
+  const under = (base: string): boolean => {
+    const resolvedBase = path.resolve(base);
+    return resolved === resolvedBase || resolved.startsWith(resolvedBase + path.sep);
+  };
+  if (allow.some(under)) return false;
+  return skips.some(under);
 }
 
 /** Directories the walk refuses to descend into, by base name. */
@@ -110,7 +119,7 @@ const STAT_CONCURRENCY = 64;
 export async function filesChangedSince(
   roots: readonly string[],
   since: number,
-  options: { max?: number; skip?: readonly string[] } = {},
+  options: { max?: number; skip?: readonly string[]; allow?: readonly string[] } = {},
 ): Promise<ObservedFile[]> {
   // A cap on the *input*, not on the answer: past this many files touched in one turn, the
   // turn is a checkout or a build and the list is noise either way. It is a guard against
@@ -119,6 +128,7 @@ export async function filesChangedSince(
   // directories in listing order.
   const max = options.max ?? OBSERVED_MAX_PER_SCAN;
   const skips = options.skip ?? [];
+  const allow = options.allow ?? [];
   const found: ObservedFile[] = [];
   let frontier = roots.map((root) => path.resolve(root));
 
@@ -140,7 +150,7 @@ export async function filesChangedSince(
       for (const entry of entries) {
         if (skipped(entry.name)) continue;
         const full = path.join(dir, entry.name);
-        if (isSkippedPath(full, skips)) continue;
+        if (isSkippedPath(full, skips, allow)) continue;
         if (entry.isDirectory()) next.push(full);
         else if (entry.isFile()) candidates.push(full);
       }

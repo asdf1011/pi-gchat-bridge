@@ -154,10 +154,12 @@ async function main(): Promise<void> {
         // written there are unservable and the comment feature has nothing to
         // point at.
         artifactRoots(config.cwd, getAgentDir(), [config.artifactsDir]),
-    // The bridge's own churn is not an artifact: the deploy tree, the database's
-    // directory and the per-conversation artifact directories are skipped by the
-    // end-of-turn walk. Without this a deploy turned 169 files nobody wrote into one
-    // conversation's artifacts.
+    // The bridge's own churn is not an artifact: the deploy tree and the database's
+    // directory are skipped by the end-of-turn walk. Without this a deploy turned 169
+    // files nobody wrote into one conversation's artifacts. The artifacts directory is
+    // skipped too, except for the conversation's *own* subdirectory: `inprocess.ts`
+    // passes that back as an exception, because a file a turn puts there with `bash`
+    // is one the drawer should show.
     skipRoots: config.artifactSkipRoots,
     artifactRepoFor,
     ...(config.artifactsDir === ""

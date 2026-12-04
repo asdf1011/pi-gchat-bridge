@@ -126,6 +126,31 @@ test("a directory the caller excludes is not walked", async () => {
   assert.equal(all.length, 2);
 });
 
+test("a conversation's own directory is walked even when the artifacts root is skipped", async () => {
+  // A file a turn makes with `bash` (a clone, a `sed -i`, a generated screenshot) lands in
+  // the conversation's own artifact directory, which sits under the skipped artifacts root.
+  // Skipping the root wholesale hid every one of them — a file on disk, committed, and not
+  // in the drawer. `allow` carves this conversation back out; another conversation's dir and
+  // the rest of the root stay out.
+  const now = Date.now();
+  const mine = write("carve/mine", "kept.txt", now);
+  write("carve/mine/sub", "app.js", now);
+  write("carve/another", "not-mine.txt", now);
+  const root = path.join(scratch, "carve");
+  const own = path.join(root, "mine");
+  const found = await filesChangedSince([root], now - 1000, { skip: [root], allow: [own] });
+  const paths = found.map((file) => file.path).sort();
+  // Everything under this conversation's own directory is back, including subdirectories;
+  // the sibling conversation's file stays out.
+  assert.deepEqual(paths, [mine, path.join(own, "sub", "app.js")].sort());
+  assert.ok(!paths.some((p) => p.includes("another")));
+
+  // Without the exception the whole root is skipped, which is the behaviour that made the
+  // clone invisible; this pins the reason the option exists.
+  const skipped = await filesChangedSince([root], now - 1000, { skip: [root] });
+  assert.deepEqual(skipped, []);
+});
+
 test("mergeObserved deduplicates on path, keeps the newest time, and caps", () => {
   const merged = mergeObserved(
     [{ path: "/a", at: 10 }, { path: "/b", at: 40 }],

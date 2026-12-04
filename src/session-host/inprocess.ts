@@ -425,7 +425,17 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       // The walk runs first, deliberately. `commitTurn` writes into `.jj/`, which
       // the walk already skips, but ordering it this way means no harness write
       // can ever be picked up as a file the turn produced.
-      const changed = await filesChangedSince(options.roots, startedAt, { skip: options.skipRoots ?? [] });
+      //
+      // This conversation's own artifact directory is carved back out of the skip
+      // list: it sits under the (skipped) artifacts root, and a file the turn made
+      // there with `bash` — a clone, a `sed -i`, a generated screenshot — is a file
+      // the drawer should show. Nothing else under that root is allowed through, so
+      // another conversation's turn and a deploy stay out.
+      const ownRepo = options.artifactRepoFor?.(conversationId);
+      const changed = await filesChangedSince(options.roots, startedAt, {
+        skip: options.skipRoots ?? [],
+        allow: ownRepo === undefined ? [] : [ownRepo],
+      });
       await host.recordObservedFiles(conversationId, changed);
     } catch (error) {
       // A missing artifact list is a small loss; a crashed host is not.
