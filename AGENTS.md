@@ -6,9 +6,9 @@ no merges, and no undo. That covers every repo; this file is what is true of *th
 
 Two specifics that belong here rather than in the skill:
 
-- **`scripts/presubmit.sh` is the gate.** It runs `bazel/audit.py`, `npm run typecheck` and
-  `bazel test //...`, and exits 0/1/2 (1 = a check failed, 2 = could not run, which is not a
-  pass). Read `docs/coding-principles.md` before arguing with a review.
+- **`scripts/presubmit.sh` is the gate.** It runs `bazel/audit.py` and `bazel test //...`, and
+  exits 0/1/2 (1 = a check failed, 2 = could not run, which is not a pass). Read
+  `docs/coding-principles.md` before arguing with a review.
 - **Releasing** is the `bridge-dev` skill: `deploy-tree.sh` then `npm run deploy`, and the
   traps that go with it.
 
@@ -104,12 +104,12 @@ npx tsx --test test/deploy-tree.test.ts          # the one that cannot run under
 - **The sandbox is part of the test.** These tests touch temp directories, ports and SQLite. A
   pass outside the sandbox and a failure inside it usually means the test depends on something
   in the shell's state, which is worth knowing.
-- **This checkout cannot currently `bazel build //:dist.tar`** (measured 2026-11-30): the action
-  fails with `Cannot find module '../lib/tsc.js'` — the staged `node_modules/.bin/tsc` has no
-  `typescript` package beside it. That is this checkout's node_modules layout, not the change
-  under test; `bazel test //...` is unaffected, because each test target runs `tsx` directly. Use
-  `npx tsc --noEmit` (or `npm run typecheck`) for a compile check until that is fixed, and do not
-  read the failure as a broken change.
+- **`bazel build //:dist.tar` builds** (measured 2026-12-03: 78s, 1.9 MB). It previously failed
+  with `Cannot find module '../lib/tsc.js'`, which was this checkout's `node_modules` layout
+  rather than a broken change; that is fixed.
+- **There is no `npm run typecheck`.** Type checking is three Bazel targets: the 93 `//src/...`
+  modules, `//:typecheck-test` for `test/` and `//:typecheck-e2e` for `e2e/`. `tsx` strips types
+  without checking them, which is why the last two exist — `bazel test //...` builds all of them.
 - **`bazel/audit.py` checks the module graph.** The per-module `deps` are hand-listed from each
   file's imports; the audit reports an import with no dep and a dep with no import. Run it after
   adding an import:

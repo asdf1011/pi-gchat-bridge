@@ -9,7 +9,6 @@
     "bridge-cli": "tsx src/scripts/bridge-cli.ts",
     "transcript": "tsx src/scripts/transcript.ts",
     "dev": "tsx watch src/durable/main.ts",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.e2e.json",
     "build": "tsc",
     "test": "bazel test //... --test_output=errors",
     "test:changed": "node scripts/changed-tests.mjs",
