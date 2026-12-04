@@ -24,13 +24,11 @@
  *
  * It also says that a **drawer** exists, and that the drawer is inferred rather than
  * declared. That is the part the model cannot work out for itself: the list is derived
- * from `write`/`edit` calls plus a filesystem walk that skips the artifacts directory
- * (see `observed-files.ts`), so a file produced by `bash` — a clone, a `sed -i`, a
- * screenshot copied into place — is on disk, is committed, and is simply not in the
- * list. Nothing about that failure is visible from inside a turn: no error, no missing
- * file, just an entry that is not there. Left unsaid, the only way to notice is to
- * suspect it, and the `artifact_list` tool then looks like a tool for some other
- * conversation's problem.
+ * from `write`/`edit` calls plus a filesystem walk (see `observed-files.ts`), so a file
+ * produced by `bash` can be on disk, committed, and simply not in the list. Nothing about
+ * that failure is visible from inside a turn: no error, no missing file, just an entry
+ * that is not there. Left unsaid, the only way to notice is to suspect it, and the
+ * `artifact_list` tool then looks like a tool for some other conversation's problem.
  *
  * Narrow still: it names the drawer and the one tool that repairs it, and leaves the
  * derivation rules to `artifact-list-tools.ts` where a curious reader will find them.
@@ -65,7 +63,7 @@ export function artifactGuidance(root: string) {
           "- The harness also commits at the end of each turn, as a backstop for anything left in the working copy; replying to a review comment commits first, automatically.",
           "Write scratch scripts, generated data, and anything worth keeping there; keep throwaway logs and one-off probes in `/tmp`.",
           "",
-          "The artifacts drawer is **inferred**, not declared: it lists the paths your `write` and `edit` calls named, plus files a walk saw change around each turn. The walk deliberately skips this directory, so a file made by `bash` — a clone, a `sed -i`, a generated image — can exist, be committed, and still not be listed. If a file you made is missing from the drawer, add it with `artifact_list` (`action: \"add\"`, absolute path); use `remove` for something that should not be there.",
+          "The artifacts drawer is **inferred**, not declared: it lists the paths your `write` and `edit` calls named, plus files a walk saw change around each turn. The walk only covers files it sees change, so a file made by `bash` — a clone, a `sed -i`, a generated image — can exist and be committed without reaching the list. If a file you made is missing from the drawer, add it with `artifact_list` (`action: \"add\"`, absolute path); use `remove` for something that should not be there.",
         ].join("\n");
       }),
     ],
