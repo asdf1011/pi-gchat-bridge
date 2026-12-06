@@ -57,14 +57,21 @@ python3 bazel/audit.py || fail "audit"
 
 # --- 2. Types, under every config the build and the deploy use ---------------
 #
-# `npm run typecheck` is three `tsc --noEmit` runs and needs a `node_modules`, which a fresh
-# clone does not have. Skipping it there is honest; reporting it as a failure would train
-# people to ignore the one line that matters.
-step "typecheck: src, test, e2e"
-if [ -x node_modules/.bin/tsc ]; then
-  npm run --silent typecheck || fail "typecheck"
-else
-  printf 'skipped: no node_modules (run npm ci to typecheck)\n'
+# Types are the build graph's job now: every `//src/...` module typechecks alone as it is
+# compiled, and `//:typecheck-test` and `//:typecheck-e2e` cover the two configs Bazel does not
+# otherwise compile. There is no `npm run typecheck` to call — it typechecked all of `src` a
+# second time, outside the cache and outside the gate — so `--quick` builds those two targets
+# and the full run gets them anyway through `bazel test //...`.
+#
+# Skipping it is honest when there is no `node_modules` (a fresh clone has none); reporting it as
+# a failure would train people to ignore the one line that matters.
+step "typecheck: test and e2e"
+if [ "$MODE" = "quick" ]; then
+  if [ -d node_modules ]; then
+    bazel build //:typecheck-test //:typecheck-e2e || fail "typecheck"
+  else
+    printf 'skipped: no node_modules (run npm ci to typecheck)\n'
+  fi
 fi
 
 if [ "$MODE" != "quick" ]; then
