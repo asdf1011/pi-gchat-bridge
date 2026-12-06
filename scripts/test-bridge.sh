@@ -15,7 +15,7 @@
 #   scripts/test-bridge.sh up      [--repo <path>]   # build, unpack, start, wait for health
 #   scripts/test-bridge.sh status
 #   scripts/test-bridge.sh down
-#   scripts/test-bridge.sh reset                     # down, then delete the database
+#   scripts/test-bridge.sh reset [--yes]             # down, then DELETE the database and everything in it
 #   scripts/test-bridge.sh logs
 #
 # Ports (deliberately in the 18000s, so they cannot collide with the deployment's 8080s).
@@ -27,6 +27,7 @@ WEB_PORT=$((PORT + 2))
 CHAT_PORT=$((PORT + 3))
 ARTIFACTS_PORT=$((PORT + 1))
 REPO=""
+ASSUME_YES=0
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'test-bridge: %s\n' "$*" >&2; exit 1; }
@@ -34,8 +35,9 @@ die() { printf 'test-bridge: %s\n' "$*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) shift; REPO="${1:-}" ;;
+    --yes) ASSUME_YES=1 ;;
     up | down | status | reset | logs) COMMAND="$1" ;;
-    -h | --help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument $1" ;;
   esac
   shift
@@ -84,6 +86,16 @@ case "$COMMAND" in
     ;;
   reset)
     stop
+    # Deleting a database is not something to do by accident, so it says what is there first and
+    # needs `--yes` to go ahead. The count is the point: "3 conversations" is a different decision
+    # from "0 conversations".
+    conversations="$(sqlite3 "$DIR/bridge.sqlite" "select count(*) from documents" 2>/dev/null || echo "?")"
+    say "about to delete $DIR"
+    say "  this holds $conversations stored documents, and every conversation and transcript in them"
+    if [ "$ASSUME_YES" != "1" ]; then
+      say "  re-run with --yes to do it"
+      exit 1
+    fi
     rm -rf "$DIR"
     say "test bridge reset — $DIR is gone"
     exit 0
@@ -108,7 +120,13 @@ stop
 say "building"
 ( cd "$REPO" && bazel build //:dist.tar ) || die "build failed — the bridge's own test suite is the authority on that"
 
-rm -rf "$DIR"
+# **`up` does not delete anything.** It used to `rm -rf "$DIR"`, which took the database with it:
+# every conversation, every transcript, every review a reviewer had left — gone because somebody
+# restarted the bridge. Losing that silently is the worst possible behaviour for a *test* bridge,
+# whose whole value is being able to look at what a run did afterwards.
+#
+# So the two are separate commands with separate names: `reset` deletes, and says that it does.
+# `up` is idempotent — it unpacks the build over whatever is there and leaves the data alone.
 mkdir -p "$DIR/workspace" "$DIR/artifacts"
 
 # The default model, per test bridge.
@@ -137,6 +155,8 @@ ln -s /root/.pi/agent/auth.json "$DIR/agent/auth.json" 2>/dev/null
 ln -s /root/.pi/agent/models.json "$DIR/agent/models.json" 2>/dev/null
 
 say "unpacking"
+# Over the top of the previous build, not into a fresh directory: the database is beside it and
+# must survive, and program files are replaced wholesale anyway.
 tar xf "$REPO/bazel-bin/dist.tar" -C "$DIR" || die "could not unpack dist.tar"
 # The web page and its client scripts are read at runtime by path, not imported, so they are
 # not in the tarball: `dist/web/client-scripts.js` looks beside itself and then at `src/web/`.
