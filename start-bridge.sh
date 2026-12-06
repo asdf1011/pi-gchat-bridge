@@ -108,8 +108,15 @@ fi
 NODE_PID=""
 TUNNEL_PID=""
 
+# Everything the supervisor says goes to the log file -- so if the log file cannot be
+# opened, everything it says disappears. That is not a thing to find out afterwards:
+# it is what the 2026-12-06 outage looked like from outside (a bridge that had been
+# down for nine hours and a supervisor log with no entries in it). Fall back to stderr,
+# which is the container's `docker logs`, rather than failing silently.
 log() {
-  echo "$(date '+%F %T') [start] $*" >> "$LOG_FILE"
+  local line
+  line="$(date '+%F %T') [start] $*"
+  printf '%s\n' "$line" >> "$LOG_FILE" 2>/dev/null || printf '%s (log file %s not writable)\n' "$line" "$LOG_FILE" >&2
 }
 
 shutdown() {
@@ -388,6 +395,18 @@ BACKOFF_MAX=300
 HEALTHY_AFTER=60
 backoff=$BACKOFF_MIN
 while true; do
+  # Re-create the log/state directory before anything in this pass writes to it, for
+  # the same reason the cwd is re-anchored below: it may be *inside the tree that was
+  # just swapped away*. `mkdir` at the top of this file runs once, at startup, so a
+  # directory that disappears later stays gone.
+  #
+  # Missing it is not a small failure. The spawn below opens "$LOG_FILE" for append in
+  # the child: when that redirect cannot be opened the child dies before node runs, so
+  # the bridge never starts, `wait` returns at once, and the backoff climbs to its
+  # five-minute ceiling. That is what took Chat and /web down on 2026-12-06 -- the
+  # deploy stopped putting `data/` in the tree, the supervisor's DATA_DIR was inside the
+  # tree, and every respawn after the swap failed at the redirection.
+  mkdir -p "$DATA_DIR" 2>/dev/null || log "WARNING: cannot create $DATA_DIR — the spawn below will fail at the log redirection"
   # Re-read `.env.durable` every time the bridge is re-executed, so a bridge
   # restart applies an environment change without restarting the container.
   load_durable_env

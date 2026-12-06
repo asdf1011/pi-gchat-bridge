@@ -100,7 +100,7 @@ filegroup(
         "//src/web:icon-maskable-512.png",
         # `client-scripts.ts` loads these by name from disk, the same way it loads the page.
         "//src/web:client_files",
-    ] + glob(["scripts/**"]) + [".restart-when-idle.sh"],
+    ] + glob(["scripts/**"]) + [".restart-when-idle.sh", "start-bridge.sh"],
 )
 #
 # One target per test file, and each names only the modules it imports. That is the point of
@@ -711,6 +711,20 @@ node_test(
 node_test(
     name = "scripts",
     test = "test/scripts.test.ts",
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)
+
+# Named `start-bridge-sh`, not `start-bridge`: a `node_test`'s runner script is
+# `<target name>.sh`, and a target named `start-bridge` puts that runner at
+# `start-bridge.sh` in the runfiles -- the same path as the script under test, which
+# `runtime_files` also stages there. The runner wins, so the test spawns itself and
+# fails with node's "run() is being called recursively" and nothing else.
+node_test(
+    name = "start-bridge-sh",
+    test = "test/start-bridge.test.ts",
     fixtures = ":fixtures",
     runtime_files = ":runtime_files",
     node_modules = ":node_modules",
