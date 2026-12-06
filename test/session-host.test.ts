@@ -552,6 +552,19 @@ test("a comment with no position at all is about the whole file", async () => {
     const blank = await seam.addComment(1, { file: "notes.md", selection: { quote: "   " }, text: "still the file" });
     assert.ok("comment" in blank);
     assert.deepEqual(blank.comment.anchors, []);
+
+    // **Both reached the record.** This branch built the comment and returned it without
+    // calling `host.addComment`, so a whole-file note was acknowledged to the caller and then
+    // vanished — the one shape with no anchors was the one that was never stored. Returning a
+    // comment is not storing it: the seam stores what it returns, and does not store again.
+    assert.equal(added.length, 2, `expected both whole-file comments stored, got ${added.length}`);
+    const texts = added.map((comment) => (comment as { text: string }).text);
+    assert.deepEqual(texts, ["this whole document is out of date", "still the file"]);
+    assert.deepEqual(
+      added.map((comment) => (comment as { anchors: unknown[] }).anchors),
+      [[], []],
+      "stored as whole-file comments: still no anchors",
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
