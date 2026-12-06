@@ -106,6 +106,12 @@ test("the extracted tree is the revision: no .git, no dist, no runtime state", a
   const data = path.join(dir, "data");
   fs.mkdirSync(data, { recursive: true });
   fs.writeFileSync(path.join(data, ".env.durable"), "BRIDGE_DB=/somewhere/else/bridge.sqlite\nALLOWED_SPACES=\n");
+  // `.env` is copied into the tree, not linked: `dotenv/config` reads it from the tree's cwd,
+  // and the deploy refuses a tree without it. A real data root always has one.
+  fs.writeFileSync(
+    path.join(data, ".env"),
+    "GOOGLE_SERVICE_ACCOUNT_JSON=/etc/chat-bot-key.json\n",
+  );
   try {
     // `--no-build` keeps this to the extract-and-link step; installing dependencies is minutes
     // and is not what this is asserting.
@@ -120,9 +126,13 @@ test("the extracted tree is the revision: no .git, no dist, no runtime state", a
     //
     // Nothing in the tree points at the store. A symlink here would be a path that `rm -rf`
     // follows — deleting a deploy tree recursively would be one `-rf` away from the database —
-    // so the tree carries no `data`, no `sessions`, and no link to either. What it carries is
-    // its own `.env.durable`, written with the paths resolved.
-    for (const name of ["data", "sessions", ".env", ".env.durable.keys"]) {
+    // so the tree carries no `data`, no `sessions`, and no `.env.durable.keys`, and no link to
+    // any of them. What it carries is its own `.env.durable`, written with the paths resolved.
+    //
+    // `.env` is the exception, and is a *copy*: `dist/config.js` reads it through dotenv from
+    // the tree's cwd, so a tree without it cannot start at all. `.env` being absent here was
+    // 72da8ea's own claim, and its own code comment contradicted it — see the assertions below.
+    for (const name of ["data", "sessions", ".env.durable.keys"]) {
       assert.equal(fs.existsSync(path.join(target, name)), false, `${name} must not be in the tree`);
     }
     const envPath = path.join(target, ".env.durable");
@@ -137,12 +147,20 @@ test("the extracted tree is the revision: no .git, no dist, no runtime state", a
     // tree that looks complete and dies on the first start -- that was 2026-12-03, for eight
     // hours. Asserted only when this machine has the real data root, since that is where the
     // file lives now; a checkout without one cannot produce it either.
-    const envInDataRoot = path.join(DATA_ROOT, ".env");
+    //
+    // It is copied rather than linked because a link is a path that outlives the tree it belongs
+    // to, which is the same reason `.env.durable` is written. (It *was* linked, and the tests
+    // here asserted the link; 72da8ea removed links from the tree and left the assertion.)
+    const envInDataRoot = path.join(data, ".env");
     if (fs.existsSync(envInDataRoot)) {
-      const linked = path.join(target, ".env");
-      assert.ok(fs.existsSync(linked), "the deploy tree must carry .env or the bridge cannot start");
-      assert.ok(fs.lstatSync(linked).isSymbolicLink(), ".env is linked, not copied: the secret stays in the data root");
-      assert.equal(fs.realpathSync(linked), fs.realpathSync(envInDataRoot));
+      const copied = path.join(target, ".env");
+      assert.ok(fs.existsSync(copied), "the deploy tree must carry .env or the bridge cannot start");
+      assert.equal(fs.lstatSync(copied).isSymbolicLink(), false, ".env is copied, not linked");
+      assert.equal(
+        fs.readFileSync(copied, "utf8"),
+        fs.readFileSync(envInDataRoot, "utf8"),
+        "and it is the data root's, byte for byte",
+      );
     }
 
     // The sources that matter are present — a tree that extracted nothing would pass the
@@ -156,11 +174,15 @@ test("the extracted tree is the revision: no .git, no dist, no runtime state", a
     // unset rather than surviving in the inherited environment. A deploy that reset it would
     // make "delete the line and restart" silently do nothing. When the data root has one, the
     // tree must point at it rather than carry a copy that the next deploy discards.
+    // It is not linked either: the tree holds no runtime state at all, and the supervisor reads
+    // this file from the data root.
     const keysInDataRoot = path.join(DATA_ROOT, ".env.durable.keys");
     if (fs.existsSync(keysInDataRoot)) {
-      const linkedKeys = path.join(target, ".env.durable.keys");
-      assert.ok(fs.existsSync(linkedKeys), ".env.durable.keys must be reachable from the tree");
-      assert.equal(fs.realpathSync(linkedKeys), fs.realpathSync(keysInDataRoot));
+      assert.equal(
+        fs.existsSync(path.join(target, ".env.durable.keys")),
+        false,
+        ".env.durable.keys stays in the data root, not in the tree",
+      );
     }
 
     // What is running has to be answerable from the tree itself.
@@ -184,6 +206,9 @@ test("a tree that cannot start is refused before the swap, not deployed", async 
   // like "deployed" from the outside.
   const dataRoot = path.join(dir, "data");
   fs.mkdirSync(dataRoot, { recursive: true });
+  // The environment is present and fine; it is `.env` that is missing. Without this the run
+  // stops earlier, at `no .env.durable`, and never reaches the refusal this is about.
+  fs.writeFileSync(path.join(dataRoot, ".env.durable"), "BRIDGE_DB=/somewhere/else/bridge.sqlite\n");
   try {
     const { code, out } = await run(["--dir", target, "--no-build", "HEAD"], { BRIDGE_DATA_ROOT: dataRoot });
     assert.notEqual(code, 0, "the deploy must fail rather than produce a tree that cannot start");

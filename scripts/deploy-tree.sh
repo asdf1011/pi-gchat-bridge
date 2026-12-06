@@ -332,31 +332,36 @@ write_env() {
   } >> "$out"
   say "wrote .env.durable (BRIDGE_DB=$DATA_ROOT/bridge.sqlite)"
 }
-link_state data "$DATA_ROOT" "$SOURCE_DIR/data"
-link_state sessions "$DATA_ROOT/sessions" "$SOURCE_DIR/sessions"
-link_state .env.durable "$SOURCE_DIR/.env.durable" "$DATA_ROOT/.env.durable"
-# The keys file is state, like the env file it describes: `start-bridge.sh` reads and rewrites
-# it, and a deploy that reset it would forget which variables the previous config defined --
-# so a deleted key would survive in the inherited environment instead of being unset. It lives
-# in the data root now; the checkout is the fallback for a tree that predates the move.
-link_state .env.durable.keys "$DATA_ROOT/.env.durable.keys" "$SOURCE_DIR/.env.durable.keys"
 
-# `.env` is NOT legacy-only, and it is not optional: `dist/config.js` starts with
-# `import "dotenv/config"`, so *both* engines read it from the deploy tree's cwd, and the
-# durable engine's required `GOOGLE_SERVICE_ACCOUNT_JSON` lives here (the `.env.durable` the
-# supervisor sources carries the subscription and the database, not this). The comment that
-# used to stand here said the opposite, so the link was made only "when it is there" in the
-# *source* checkout -- and the source checkout after `move-state-out.sh` is
-# `/workspace/deploy-source`, which has no `.env` at all: the file lives in the data root.
-# The 2026-12-03 09:14 deploy therefore produced a tree with no `.env`, and the bridge came
-# back up without it and died on `Missing required env var GOOGLE_SERVICE_ACCOUNT_JSON` at every
-# restart for eight hours. Link it from the data root first, like the other state, and treat
-# "neither candidate exists" as worth saying out loud rather than skipping quietly.
-link_state .env "$DATA_ROOT/.env" "$SOURCE_DIR/.env"
-[ -e "$STAGING/.env" ] || say "WARNING: no .env in $DATA_ROOT or $SOURCE_DIR -- the durable engine will fail to start (GOOGLE_SERVICE_ACCOUNT_JSON)"
-
-say "linked state (data -> $([ -L "$STAGING/data" ] && readlink "$STAGING/data" || echo none))"
-say "linked .env ($([ -L "$STAGING/.env" ] && readlink "$STAGING/.env" || echo missing))"
+# `.env` is NOT optional: `dist/config.js` starts with `import "dotenv/config"`, so *both*
+# engines read it from the deploy tree's cwd, and the durable engine's required
+# `GOOGLE_SERVICE_ACCOUNT_JSON` lives here (the `.env.durable` the supervisor sources carries
+# the subscription and the database, not this).
+#
+# It is **copied, not linked**, for the same reason `.env.durable` is written: a link is a path
+# that outlives the tree it belongs to. It was a link, and 72da8ea ("no symlinks into the store
+# from the tree") replaced the `link_state` helper with `write_env()` but left the five calls
+# that followed it, so every deploy from that revision on called a function that no longer
+# existed, produced a tree with no `.env`, and died on `Missing required env var
+# GOOGLE_SERVICE_ACCOUNT_JSON` at every restart. The refusal further down caught it, which is
+# the only reason it was not a second eight-hour outage like the 2026-12-03 09:14 one.
+#
+# The data root first, the checkout second: after `move-state-out.sh` the checkout
+# (`/workspace/deploy-source`) has no `.env` at all. "Neither candidate exists" is worth saying
+# out loud rather than skipping quietly.
+link_env() {
+  local src
+  for src in "$DATA_ROOT/.env" "$SOURCE_DIR/.env"; do
+    [ -f "$src" ] || continue
+    cp "$src" "$STAGING/.env" || die "could not copy $src into the tree"
+    chmod 600 "$STAGING/.env"
+    say "copied .env from $src"
+    return 0
+  done
+  say "WARNING: no .env in $DATA_ROOT or $SOURCE_DIR -- the durable engine will fail to start (GOOGLE_SERVICE_ACCOUNT_JSON)"
+  return 0
+}
+link_env
 
 # --- Dependencies and build -------------------------------------------------
 cd "$STAGING" || die "cannot enter $STAGING"
