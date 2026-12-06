@@ -1,7 +1,7 @@
 # The session-host seam: `SessionHostApi`
 
 Status: **built.** The seam is `src/session-host/` (`api.ts` is the contract, `inprocess.ts` the host
-side, `link.ts` + `link-contract.ts` the same interface over a chord link). What follows is the
+side, `link.ts` the same interface over a chord link). What follows is the
 proposal as it was written; where the implementation differs, `docs/architecture.md` and the module
 comments are the present tense.
 
@@ -304,7 +304,8 @@ place until the last adapter is ported; the seam is additive.
     adapter observes (`{status, answerId, text}`), which is what the `settled` cell in this spike
     already demonstrates.
 
-  **First increment landed** (`src/session-host/link.ts` + `link-contract.ts`): an in-process
+  **First increment landed** (`src/session-host/link.ts`, which also holds the wire schemas
+  that were `link-contract.ts`): an in-process
   `SessionHost` is published as two chord objects (session, conversation) and a second
   `SessionHost` is implemented over a client host. `test/session-host-link.test.ts` runs `getOrCreate`,
   `list`, `resolve`, `attach` (snapshot then a real frame), `submit` (including the "no such

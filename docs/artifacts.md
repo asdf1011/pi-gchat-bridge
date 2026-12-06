@@ -383,7 +383,7 @@ the part of a picture a person drew is the one fact here that cannot be re-deriv
   then the identical page-image path) but it needs a browser process per render, so it
   is a separate decision rather than a missing branch.
 - **`BRIDGE_WEB_ENGINE=link`** publishes the comment operations over the chord
-  link (see `link-contract.ts`); the other adapter-side operations still do not.
+  link (see `link.ts`); the other adapter-side operations still do not.
 - **One action at a time on a picture.** Pressing the button arms the document; there is
   no per-page or per-element arming, so a swipe to the next artifact disarms.
 - **Replying has no idempotency key.** A double-click on "Reply" can start two

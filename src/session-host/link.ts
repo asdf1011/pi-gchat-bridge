@@ -66,7 +66,7 @@ import type {
 import type { ArtifactFile } from "../durable/artifacts.js";
 import type { ProjectedView } from "./projection.js";
 
-/** The chord host name every contract in `link-contract.ts` points at. */
+/** The chord host name every contract in this file points at. */
 export const SESSION_HOST_NAME = "session-host";
 
 /**
