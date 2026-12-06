@@ -18,6 +18,7 @@
  *   - `content` parts that name a file are read *here*, at submit time, so a
  *     multi-megabyte image never has to travel across the seam as bytes.
  */
+import fs from "node:fs/promises";
 import path from "node:path";
 
 import type { Context } from "@earendil-works/chord";
@@ -155,6 +156,14 @@ export interface InProcessOptions {
    * leaves the mtime walk as the only witness — which is the status quo.
    */
   artifactRepoFor?: (conversationId: number) => string | undefined;
+  /**
+   * Where the per-conversation repositories live, when artifacts are version controlled.
+   *
+   * Needed beside `artifactRepoFor` because a conversation can have *no* repository of its own
+   * — a reviewer produces no files — and still needs to find its siblings'. Deriving the parent
+   * from a path that does not exist is not possible, so the deployment states it.
+   */
+  conversationReposDir?: string;
 }
 
 /** `"provider/modelId"` → `{provider, modelId}`, splitting on the FIRST slash. */
@@ -194,10 +203,51 @@ function toUserInput(content: MessageContent): UserInput {
  * written against — and each is resolved by asking jj. That order matters: `jj root` is
  * what finds the repository, wherever the root happens to sit relative to it.
  */
+/**
+ * The other conversations' artifact directories, beside this one.
+ *
+ * A reviewer is asked to comment on somebody else's work, and that work is a clone in *their*
+ * conversation's directory — so a comment has to be able to resolve a file there, not only in
+ * this conversation's own repository.
+ *
+ * **This is the whole boundary, and it is deliberately a wide one.** Anything under
+ * `artifacts/conversation/` is reachable by any conversation: a single-tenant deployment where
+ * every conversation belongs to the same person, which is what this bridge is for. Two people
+ * sharing a bridge would want an allowlist here instead — a reviewer may only reach the
+ * conversation that asked it — and that is the change to make if this ever stops being one
+ * person's bridge.
+ */
+async function siblingConversationDirs(parent: string | undefined, repo: string | undefined): Promise<string[]> {
+  // The parent directory, whether or not this conversation has an entry in it yet. Deriving it
+  // from `repo` alone made a conversation with no artifacts of its own unable to see anybody
+  // else's — which is every reviewer, because a reviewer produces no files.
+  const dir = parent ?? (repo === undefined ? undefined : path.dirname(path.resolve(repo)));
+  if (dir === undefined) return [];
+  let names: string[];
+  try {
+    names = await fs.readdir(dir);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const name of names) {
+    const candidate = path.join(dir, name);
+    if (repo !== undefined && path.resolve(candidate) === path.resolve(repo)) continue;
+    try {
+      if (!(await fs.stat(candidate)).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    out.push(candidate);
+  }
+  return out;
+}
+
 async function locateInHistory(
   key: string,
   repo: string,
   roots: readonly string[],
+  siblings: readonly string[] = [],
 ): Promise<{ repo: string; path: string } | undefined> {
   if (key === "") return undefined;
   // Longest root first: a file under the artifacts directory is inside `PI_CWD` too,
@@ -211,7 +261,11 @@ async function locateInHistory(
   // The conversation's own repository is tried first: it is the one the viewer meant
   // when it holds the file, and every other answer is only interesting when it does not.
   const tried = new Set<string>();
-  for (const dir of [repo, ...absolutes.map((absolute) => path.dirname(absolute))]) {
+  for (const dir of [
+    repo,
+    ...siblings,
+    ...absolutes.map((absolute) => path.dirname(absolute)),
+  ]) {
     if (tried.has(path.resolve(dir))) continue;
     tried.add(path.resolve(dir));
     for (const absolute of absolutes) {
@@ -580,12 +634,23 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       const annotated = new Map<string, readonly AnnotatedLine[]>();
       const located = new Map<string, { repo: string; path: string }>();
       if (repo !== undefined) {
+        const siblings = await siblingConversationDirs(options.conversationReposDir, repo);
+        const byFile = new Map(stored.map((comment) => [comment.file, comment]));
         for (const file of new Set(stored.map((comment) => comment.file))) {
           try {
-            const found = await locateInHistory(file, repo, options.roots);
+            const found = await locateInHistory(file, repo, options.roots, siblings);
             if (found === undefined) continue; // outside every repository: no position
             located.set(file, found);
-            annotated.set(file, await annotate(found.repo, "@", found.path));
+            // **At the comment's own revision, not `@`.** A finding is about a line in the
+            // revision it was written against; annotating the working copy re-pins it whenever
+            // the author commits, so a thread would silently drift onto different code. `@`
+            // stays the fallback for a comment that named no revision — a person pointing at
+            // what they are looking at.
+            const revision = byFile.get(file)?.atRevision;
+            annotated.set(
+              file,
+              await annotate(found.repo, revision === undefined || revision === "" ? "@" : revision, found.path),
+            );
           } catch {
             // Orphaned: the anchor is still recorded, the position is not.
           }
@@ -630,10 +695,14 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         return { error: `comment is longer than ${MAX_COMMENT_CHARS} characters` };
       }
       const repo = options.artifactRepoFor?.(conversationId);
-      if (repo === undefined) {
-        // The deployment chose not to version artifacts, so there is nothing to
-        // anchor to. Saying so is better than anchoring to a line that will mean
-        // something else tomorrow.
+      // A conversation with no repository of its own can still comment, if the file lives in
+      // another conversation's: a reviewer is given no artifacts of its own, and refusing here
+      // was the whole reason a reviewer could never anchor a finding. What is *not* possible is
+      // a deployment with no version control at all — that is the case this refusal is for, and
+      // the check is whether the artifacts directory is configured rather than whether this
+      // conversation has an entry in it yet.
+      const siblings = await siblingConversationDirs(options.conversationReposDir, repo);
+      if (repo === undefined && siblings.length === 0) {
         return { error: "artifacts are not version controlled in this deployment" };
       }
       const conversation = await conversationOf(conversationId);
@@ -652,9 +721,12 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           return { error: "that selection is not a rectangle inside the picture; drag across part of it and try again" };
         }
         const id = newCommentId();
-        const atRevision = await revisionFor(repo, input.revision).catch(() => undefined);
+        // A region comment has no line to anchor, so it belongs to no file and no repository: it
+        // is recorded against the conversation, and the revision facts come from whichever repo
+        // this conversation owns (possibly none).
+        const atRevision = repo === undefined ? undefined : await revisionFor(repo, input.revision).catch(() => undefined);
         // What the change's *content* is now, so a later round can tell whether it moved.
-        const atFingerprint = atRevision === undefined
+        const atFingerprint = atRevision === undefined || repo === undefined
           ? undefined
           : await contentFingerprint(repo, atRevision).catch(() => undefined);
         const stored = {
@@ -680,7 +752,6 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         // existed twice, one copy of each kind, with nothing saying which was which. The seam
         // stores what it returns, and the caller does not store again.
         await host.addComment(conversationId, stored);
-        await host.addComment(conversationId, stored);
         return { comment: { ...stored, state: "visible", positions: [] } };
       }
 
@@ -701,9 +772,11 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         (input.selection.quote === undefined || input.selection.quote.trim() === "")
       ) {
         const id = newCommentId();
-        const atRevision = await revisionFor(repo, input.revision).catch(() => undefined);
+        // A whole-file note has no line, so no file was located for it: the revision facts come
+        // from this conversation's own repository, when it has one.
+        const atRevision = repo === undefined ? undefined : await revisionFor(repo, input.revision).catch(() => undefined);
         // What the change's *content* is now, so a later round can tell whether it moved.
-        const atFingerprint = atRevision === undefined
+        const atFingerprint = atRevision === undefined || repo === undefined
           ? undefined
           : await contentFingerprint(repo, atRevision).catch(() => undefined);
         const stored = {
@@ -720,6 +793,10 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           ...(atRevision === undefined ? {} : { atRevision }),
           ...(atFingerprint === undefined ? {} : { atFingerprint }),
         };
+        // Stored, like the other two branches. It was built and returned un-stored, so a
+        // whole-file note was acknowledged and then vanished — the one shape of comment with no
+        // anchors was also the one that never reached the record.
+        await host.addComment(conversationId, stored);
         return { comment: { ...stored, state: "visible", positions: [] } };
       }
 
@@ -731,13 +808,24 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       // and the key a viewer sends is not the path jj wants, so the conversion can
       // refuse. That refusal is the comment being wrong, and it says so, rather
       // than annotating a path that happens to exist somewhere else.
-      const found = await locateInHistory(input.file, repo, options.roots);
+      const found = await locateInHistory(
+        input.file,
+        repo ?? "",
+        options.roots,
+        await siblingConversationDirs(options.conversationReposDir, repo),
+      );
       if (found === undefined) {
         return { error: `cannot annotate ${input.file}: it is not a file in any repository this conversation can see` };
       }
+      // **Anchor against the revision asked for, not the working copy.** A review covers a
+      // revision — often not the tip, because a series is a stack — and the line numbers in the
+      // request are that revision's. Annotating `@` made every finding land wherever the working
+      // copy's edit put that number: a review of commit 3 in a seven-commit series anchored its
+      // findings onto whatever line 51 meant *now*. `@` stays the default for a comment with no
+      // revision, which is a person pointing at what they are looking at.
       let lines: AnnotatedLine[];
       try {
-        lines = await annotate(found.repo, "@", found.path);
+        lines = await annotate(found.repo, input.revision === undefined || input.revision === "" ? "@" : input.revision, found.path);
       } catch (error) {
         return { error: `cannot annotate ${input.file}: ${(error as Error).message}` };
       }
@@ -774,9 +862,11 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       // The revision this comment is written *against*, recorded now: it is the one
       // fact that lets a later edit be mapped instead of guessed at. Best-effort —
       // a repository that cannot answer is a lost mapping, not a lost comment.
-      const atRevision = await revisionFor(repo, input.revision);
+      // The repository this file was *found* in, which may be another conversation's: a finding
+      // about a reviewer's subject belongs to the author's history, not the reviewer's.
+      const atRevision = await revisionFor(found.repo, input.revision).catch(() => undefined);
       const atFingerprint =
-        atRevision === undefined ? undefined : await contentFingerprint(repo, atRevision).catch(() => undefined);
+        atRevision === undefined ? undefined : await contentFingerprint(found.repo, atRevision).catch(() => undefined);
       const stored = {
         id,
         file: input.file,

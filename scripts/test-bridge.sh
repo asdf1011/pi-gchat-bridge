@@ -111,6 +111,31 @@ say "building"
 rm -rf "$DIR"
 mkdir -p "$DIR/workspace" "$DIR/artifacts"
 
+# The default model, per test bridge.
+#
+# Not a `.pi/settings.json` in the workspace: `defaultSettings()` reads project settings with
+# `projectTrusted: false`, so a repo-supplied file is deliberately ignored — a test bridge cannot
+# opt in that way, and should not want to.
+#
+# What it does instead is give the bridge its own *global* settings directory, via
+# `PI_CODING_AGENT_DIR`. Without one the bridge inherits `~/.pi/agent`, whose default is
+# `deepseek` — a provider this container has no key for, so every conversation a fresh test bridge
+# creates fails to start with "No API key found", and the failure looks like the bridge being
+# broken rather than the model being unreachable.
+mkdir -p "$DIR/agent"
+python3 - "$DIR/agent/settings.json" "${BRIDGE_TEST_PROVIDER:-zai}" "${BRIDGE_TEST_MODEL:-glm-5-turbo}" <<'PY_SETTINGS'
+import json, sys
+
+path, provider, model = sys.argv[1], sys.argv[2], sys.argv[3]
+settings = {"defaultProvider": provider, "defaultModel": model, "defaultThinkingLevel": "medium"}
+with open(path, "w") as handle:
+    json.dump(settings, handle, indent=1)
+PY_SETTINGS
+# The credentials live in the machine's global directory, so link the one file that carries them
+# rather than copying a secret into a throwaway tree.
+ln -s /root/.pi/agent/auth.json "$DIR/agent/auth.json" 2>/dev/null
+ln -s /root/.pi/agent/models.json "$DIR/agent/models.json" 2>/dev/null
+
 say "unpacking"
 tar xf "$REPO/bazel-bin/dist.tar" -C "$DIR" || die "could not unpack dist.tar"
 # The web page and its client scripts are read at runtime by path, not imported, so they are
@@ -148,6 +173,7 @@ BRIDGE_ARTIFACTS_PORT=$ARTIFACTS_PORT
 BRIDGE_ARTIFACTS_DIR=$DIR/artifacts
 BRIDGE_STATE_FILE=$DIR/state.json
 PI_CWD=$DIR/workspace
+PI_CODING_AGENT_DIR=$DIR/agent
 BRIDGE_WEB_ORIGIN=http://127.0.0.1:$WEB_PORT
 # No second web adapter: its default port is the deployment's, so a test bridge without this
 # fights the real one for 8085 and crash-loops its own dev adapter.

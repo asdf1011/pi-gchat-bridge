@@ -169,7 +169,15 @@ export async function review(
   // first version of this waited twenty minutes on thirteen conversations that had never started
   // a turn. `GET /v1/submissions/{id}` answers both, and its `wait` holds the request open
   // server-side so the client is not the thing doing the polling.
-  const deadline = Date.now() + (options.deadlineMs ?? 30 * 60_000);
+  // A deadline of zero (or one already passed) means "submit and go": the caller wants the ask
+  // made, not the answer followed. Without this the loop below is entered once and then sits on
+  // `wait=10` against the server, which is the opposite of what was asked for.
+  const waitMs = options.deadlineMs ?? 30 * 60_000;
+  if (waitMs <= 0) {
+    out("asked; not waiting for the answer");
+    return 0;
+  }
+  const deadline = Date.now() + waitMs;
   const interval = options.intervalMs ?? 2_000;
   const submissionId = asked.submissionId;
   let last: { status?: string; text?: string; reason?: string } = {};
@@ -475,7 +483,7 @@ const USAGE = [
   "  send-message --conversation <id> [--now] <words…>",
   "                                            message another conversation; waits by default",
   "  ensure --address <a> [--model <p/i>]      create or reuse the conversation at that address",
-  "  review --address <a> --brief <file> [--model <p/i>]",
+  "  review --address <a> --brief <file> [--model <p/i>] [--wait <seconds>]",
   "                                            ask for a review of a change and wait for the answer",
   "",
   "env: BRIDGE_URL (default http://127.0.0.1:8081), BRIDGE_WEB_TOKEN,",
@@ -490,7 +498,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   const conversationId = conversationAt === -1 ? undefined : Number(rest[conversationAt + 1]);
   // Every flag here takes a value, and none of them are words to submit: `say` joins the
   // positionals, so a flag left in would put its own name in the message.
-  const VALUE_FLAGS = ["--conversation", "--address", "--brief", "--model"];
+  const VALUE_FLAGS = ["--conversation", "--address", "--brief", "--model", "--wait"];
   const flagValues = new Set<number>();
   for (const flag of VALUE_FLAGS) {
     const at = rest.indexOf(flag);
@@ -575,7 +583,23 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
         out("review needs --address <address> and --brief <file>");
         return 2;
       }
-      return await review(deps, { address, briefFile, ...(model === undefined ? {} : { model }) });
+      // `--wait` is the deadline in seconds, and it is what makes a fire-and-forget ask possible:
+      // `--wait 0` submits and returns without watching the turn. Without this the flag was fed in
+      // by `request-review.sh --no-wait` and silently ignored, so every "ask, don't follow" call
+      // sat for the thirty-minute default instead — which is how a gate asking for seven reviews
+      // ran for hours and looked like a broken counter.
+      const waitAt = rest.indexOf("--wait");
+      const waitSeconds = waitAt === -1 ? undefined : Number(rest[waitAt + 1] ?? "");
+      if (waitSeconds !== undefined && !Number.isFinite(waitSeconds)) {
+        out("--wait needs a number of seconds");
+        return 2;
+      }
+      return await review(deps, {
+        address,
+        briefFile,
+        ...(model === undefined ? {} : { model }),
+        ...(waitSeconds === undefined ? {} : { deadlineMs: Math.max(0, waitSeconds) * 1000 }),
+      });
     }
     case "say": {
       if (conversationId === undefined || !Number.isFinite(conversationId)) {

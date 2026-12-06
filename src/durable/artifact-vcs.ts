@@ -65,6 +65,15 @@ export async function repoRoot(dir: string): Promise<string | undefined> {
   } catch {
     root = undefined; // not a repository yet, or jj is not installed
   }
+  // **A "no repository" answer is cached, but briefly.** A directory that is not a repository
+  // can become one — the bridge creates a conversation's artifact directory empty, and something
+  // else may then put a checkout there — and a permanent cache of `undefined` made every file in
+  // it invisible for the life of the process. That is what stopped a reviewer commenting on an
+  // author's clone: the answer was correct when asked and wrong a second later. The repository does
+  // not move *out* of being a repository, so a positive answer is cached for good.
+  if (root === undefined) {
+    setTimeout(() => roots.delete(key), 5_000).unref?.();
+  }
   roots.set(key, root);
   return root;
 }

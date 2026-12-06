@@ -160,6 +160,9 @@ async function main(): Promise<void> {
     // conversation's artifacts.
     skipRoots: config.artifactSkipRoots,
     artifactRepoFor,
+    ...(config.artifactsDir === ""
+      ? {}
+      : { conversationReposDir: path.join(config.artifactsDir, "conversation") }),
     // The overlay's paths are checked against the same roots the viewer resolves keys
     // under: a file the tool accepts but the viewer refuses would be a file that appears
     // in the drawer and then answers 404.
