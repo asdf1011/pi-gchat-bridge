@@ -89,6 +89,23 @@ async function stop(child: ChildProcess): Promise<void> {
   if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
 }
 
+/**
+ * A throwaway project the supervisor can start from: the entrypoint exists (so no build is
+ * attempted), the environment names a subscription (or the script exits at its refusal), and
+ * `cron/` exists beside it so it does not fall back to `/workspace` for its siblings.
+ */
+function makeProject(root: string, env: string[]): string {
+  const project = path.join(root, "proj");
+  fs.mkdirSync(path.join(project, "dist", "durable"), { recursive: true });
+  fs.mkdirSync(path.join(root, "cron"), { recursive: true });
+  fs.copyFileSync(SCRIPT, path.join(project, "start-bridge.sh"));
+  fs.writeFileSync(path.join(project, ".env.durable"), env.join("\n") + "\n");
+  // Stands in for the bridge: stays up long enough to count as healthy, so the retry
+  // that follows a kill is the immediate one rather than the escalated backoff.
+  fs.writeFileSync(path.join(project, "dist", "durable", "main.js"), "setTimeout(() => {}, 120000);\n");
+  return project;
+}
+
 test("the restart loop recreates a data directory that disappeared under it", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "start-bridge-test-"));
   const project = path.join(root, "proj");
@@ -99,23 +116,8 @@ test("the restart loop recreates a data directory that disappeared under it", as
   let output = "";
 
   try {
-    // A project that can start: the entrypoint exists (so no build is attempted), the
-    // environment names a subscription (or the script exits at the refusal), and `cron/`
-    // exists beside it so it does not fall back to `/workspace` for its siblings.
-    fs.mkdirSync(path.join(project, "dist", "durable"), { recursive: true });
-    fs.mkdirSync(path.join(root, "cron"), { recursive: true });
+    makeProject(root, ["PUBSUB_SUBSCRIPTION=projects/p/subscriptions/s"]);
     const supervisorScript = path.join(project, "start-bridge.sh");
-    fs.copyFileSync(SCRIPT, supervisorScript);
-    fs.writeFileSync(
-      path.join(project, ".env.durable"),
-      "PUBSUB_SUBSCRIPTION=projects/p/subscriptions/s\n",
-    );
-    // Stands in for the bridge: stays up long enough to count as healthy, so the retry
-    // that follows a kill is the immediate one rather than the escalated backoff.
-    fs.writeFileSync(
-      path.join(project, "dist", "durable", "main.js"),
-      "setTimeout(() => {}, 120000);\n",
-    );
 
     supervisor = spawn("bash", [supervisorScript], {
       cwd: root,
@@ -161,6 +163,68 @@ test("the restart loop recreates a data directory that disappeared under it", as
     if (supervisor?.pid) {
       for (const pid of childrenOf(supervisor.pid)) decoys.push(pid);
     }
+    if (supervisor) await stop(supervisor);
+    for (const pid of decoys) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Already exited: the supervisor's own shutdown killed it.
+      }
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/**
+ * The log directory has to survive a deploy, which means it cannot be a default inside the
+ * tree: `deploy-tree.sh` extracts the revision with `git archive` and puts no `data/` in
+ * what it builds, so a directory the supervisor created there is deleted by the next
+ * deploy -- taking the log, and `.env.durable.keys`, with it.
+ *
+ * The tree's `.env.durable` says where the state lives (`deploy-tree.sh` copies it from the
+ * data root), and the supervisor has to believe it rather than the environment it happened
+ * to be started with. On 2026-12-06 the environment did not carry `BRIDGE_DATA_DIR` at all.
+ */
+test("the state directory is the one .env.durable names, not one inside the tree", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "start-bridge-test-"));
+  const state = path.join(root, "state");
+  const logFile = path.join(state, "bridge-durable.log");
+  const decoys: number[] = [];
+  let supervisor: ChildProcess | undefined;
+  let output = "";
+
+  try {
+    const project = path.join(root, "proj");
+    makeProject(root, [
+      "PUBSUB_SUBSCRIPTION=projects/p/subscriptions/s",
+      `BRIDGE_DATA_DIR=${state}`,
+    ]);
+
+    // No BRIDGE_DATA_DIR in the environment -- the container's supervisor on the day.
+    supervisor = spawn("bash", [path.join(project, "start-bridge.sh")], {
+      cwd: root,
+      env: cleanEnv({ BRIDGE_ROOT: root }),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    supervisor.stdout?.on("data", (chunk: Buffer) => (output += chunk.toString()));
+    supervisor.stderr?.on("data", (chunk: Buffer) => (output += chunk.toString()));
+
+    await waitFor("the log to appear where .env.durable says the state is", 30000, () =>
+      fs.existsSync(logFile) && fs.readFileSync(logFile, "utf8").includes("engine=durable"),
+    );
+
+    assert.equal(
+      fs.existsSync(path.join(project, "data")),
+      false,
+      "the supervisor put its state inside the tree, where the next deploy deletes it",
+    );
+
+    decoys.push(...childrenOf(supervisor.pid!));
+  } catch (error) {
+    const log = fs.existsSync(logFile) ? fs.readFileSync(logFile, "utf8") : "(no log file)";
+    throw new Error(`${(error as Error).message}\nsupervisor output:\n${output}\n${logFile}:\n${log}`);
+  } finally {
+    if (supervisor?.pid) decoys.push(...childrenOf(supervisor.pid));
     if (supervisor) await stop(supervisor);
     for (const pid of decoys) {
       try {

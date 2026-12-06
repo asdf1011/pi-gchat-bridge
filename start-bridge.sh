@@ -88,7 +88,30 @@ esac
 # The move happens on the restart that picks this file up (bash parses it once, so an edit
 # is inert until then): anything already written to the old path is moved across first, so
 # a restart does not look like the log was wiped.
-DATA_DIR="${BRIDGE_DATA_DIR:-$PROJECT_DIR/data}"
+#
+# Where that directory is can be said in two places: the environment the supervisor is
+# started with, and the tree's `.env.durable` -- which is where the deployment says it,
+# because `deploy-tree.sh` copies the operator's file into every tree it builds. The
+# environment alone is not enough. On 2026-12-06 it did not carry the variable, the default
+# below pointed at `$PROJECT_DIR/data`, and the deploy that replaced this tree deleted it:
+# the log, its keys file and every log line the supervisor wrote from then on went with it.
+# Reading the file in full is `load_durable_env`, further down -- it logs while it does it,
+# so it cannot be the first thing that runs; the one line is read here instead.
+data_dir_from_env_file() {
+  local file="$PROJECT_DIR/.env.durable" line
+  [ -f "$file" ] || return 0
+  line="$(grep -E '^[[:space:]]*(export[[:space:]]+)?BRIDGE_DATA_DIR=' "$file" | tail -1)" || return 0
+  [ -n "$line" ] || return 0
+  line="${line#*=}"
+  # One layer of matching quotes: the file is shell, and a path may be written quoted.
+  case "$line" in
+    \"*\") line="${line#\"}"; line="${line%\"}" ;;
+    \'*\') line="${line#\'}"; line="${line%\'}" ;;
+  esac
+  printf '%s' "$line"
+}
+DATA_DIR="${BRIDGE_DATA_DIR:-$(data_dir_from_env_file)}"
+DATA_DIR="${DATA_DIR:-$PROJECT_DIR/data}"
 mkdir -p "$DATA_DIR"
 if [ "$ENGINE" = "durable" ]; then
   LOG_FILE="${BRIDGE_LOG_FILE:-$DATA_DIR/bridge-durable.log}"
