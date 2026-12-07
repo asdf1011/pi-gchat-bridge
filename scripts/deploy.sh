@@ -35,6 +35,19 @@ PROJECT_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
 cd "$PROJECT_DIR"
 
 RESTART="$PROJECT_DIR/.restart-when-idle.sh"
+
+# Where the state lives, and so where the restart's log goes. Read from `.env.durable` when the
+# environment does not say, because `npm run deploy` is run in the deployed tree, where nothing
+# has sourced that file: the fallback `data/` *inside the tree* is replaced by the next deploy,
+# so a log written there survives until exactly the moment somebody wants to read it.
+data_dir() {
+  local configured="${BRIDGE_DATA_DIR:-}"
+  if [ -z "$configured" ] && [ -f "$PROJECT_DIR/.env.durable" ]; then
+    configured=$(sed -n 's/^BRIDGE_DATA_DIR=//p' "$PROJECT_DIR/.env.durable" | tail -1)
+  fi
+  echo "${configured:-$PROJECT_DIR/data}"
+}
+
 QUIET=30
 MAXWAIT=900
 MODE=arm
@@ -122,7 +135,7 @@ case "$MODE" in
     # turn that asked for the deploy would keep the bridge busy and the gate would never open.
     # The restart script keeps its own log and its own permissions; appending to a second one
     # here only produced two files where one is read. Say where its log is instead.
-    RESTART_LOG="${BRIDGE_DATA_DIR:-$PROJECT_DIR/data}/bridge-restart.log"
+    RESTART_LOG="$(data_dir)/bridge-restart.log"
     mkdir -p "$(dirname "$RESTART_LOG")"
     setsid nohup bash "$RESTART" "${CONTAINER[@]}" "$QUIET" "$MAXWAIT" >>"$RESTART_LOG" 2>&1 &
     WATCHER=$!

@@ -50,10 +50,24 @@ set -u
 # Resolved through `cd`/`pwd` so the lock, `.env.durable` and `data/` are all read through
 # one real path even when the caller used a symlinked one. Overridable for a scratch copy.
 PROJECT="${BRIDGE_PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
-# Logs go where the state goes (`data/`), with the bridge's own log. See start-bridge.sh: the
-# move happens on the restart that picks that file up, and this script is started fresh each
-# time, so it can follow immediately.
-DATA_DIR="${BRIDGE_DATA_DIR:-$PROJECT/data}"
+# Logs go where the state goes, with the bridge's own log. See start-bridge.sh: the move
+# happens on the restart that picks that file up, and this script is started fresh each time,
+# so it can follow immediately.
+#
+# Resolved the way `db_path` resolves the store, and for the same reason: this runs as its own
+# process, without the deployment's environment in scope. The fallback is the historical
+# `data/` *inside the tree*, which is the one answer that is always wrong for a deployed
+# tree -- the next deploy replaces that directory and the log goes with it (2026-12-07: the
+# restart history of a manual arming, deleted by the deploy it was waiting for). A tree that
+# carries `.env.durable` is one `deploy-tree.sh` wrote, and that file names the data root.
+data_dir() {
+  local configured="${BRIDGE_DATA_DIR:-}"
+  if [ -z "$configured" ] && [ -f "$PROJECT/.env.durable" ]; then
+    configured=$(sed -n 's/^BRIDGE_DATA_DIR=//p' "$PROJECT/.env.durable" | tail -1)
+  fi
+  echo "${configured:-$PROJECT/data}"
+}
+DATA_DIR="$(data_dir)"
 mkdir -p "$DATA_DIR"
 LOG="$DATA_DIR/bridge-restart.log"
 [ -f "$PROJECT/bridge-restart.log" ] && [ ! -f "$LOG" ] && mv "$PROJECT/bridge-restart.log" "$LOG"
