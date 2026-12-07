@@ -243,7 +243,28 @@ else
 fi
 if [ "$NEEDS_BUILD" = "1" ]; then
   log "$ENTRYPOINT missing or stale — building..."
-  npm run build >> "$LOG_FILE" 2>&1 || log "ERROR: build failed (see $LOG_FILE)"
+  # A tree deployed with `--no-build` was installed with `--omit=dev`, and `tsc` is a
+  # devDependency, so there is no compiler here and retrying the build can only ever fail.
+  # That is what 2026-12-07 looked like from the inside: `sh: 1: tsc: not found`, then
+  # `ERROR: build failed`, every five minutes from 20:30 until somebody installed by hand at
+  # 21:06. The install is the missing step, so perform it rather than reporting on it — and
+  # if a compiler still cannot be had, say which deploy flag produced a tree like this.
+  if [ ! -x node_modules/.bin/tsc ] && [ -f package-lock.json ]; then
+    log "no compiler in this tree — installing the full dependency tree before building"
+    npm ci --no-audit --no-fund >> "$LOG_FILE" 2>&1 || log "ERROR: npm ci failed (see $LOG_FILE)"
+  fi
+  if [ ! -x node_modules/.bin/tsc ]; then
+    log "ERROR: no compiler (tsc) and none to install — this tree was deployed with --no-build;"
+    log "       deploy it with a build: scripts/deploy-tree.sh <rev>"
+  else
+    npm run build >> "$LOG_FILE" 2>&1 || log "ERROR: build failed (see $LOG_FILE)"
+  fi
+  # Say it here, where the cause is known, instead of letting node fail on the path with
+  # MODULE_NOT_FOUND — an error that names the symptom and not the deploy that made it.
+  if [ ! -f "$ENTRYPOINT" ]; then
+    log "ERROR: $ENTRYPOINT still missing after the build attempt; not starting"
+    exit 1
+  fi
 fi
 
 # Load the durable engine's own environment. Called at startup AND before every

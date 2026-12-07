@@ -94,7 +94,7 @@ test("--check reports and changes nothing", async () => {
   }
 });
 
-test("the extracted tree is the revision: no .git, no dist, no runtime state", async (t) => {
+test("the extracted tree is the revision: no .git, no runtime state, and a build of its own", async (t) => {
   if (!hasGit()) {
     t.skip("no git history in this checkout");
     return;
@@ -113,16 +113,22 @@ test("the extracted tree is the revision: no .git, no dist, no runtime state", a
     "GOOGLE_SERVICE_ACCOUNT_JSON=/etc/chat-bot-key.json\n",
   );
   try {
-    // `--no-build` keeps this to the extract-and-link step; installing dependencies is minutes
-    // and is not what this is asserting.
-    const { code, out } = await run(["--dir", target, "--data-root", data, "--no-build", "HEAD"]);
+    // The build is minutes and is not what this is asserting, but it is no longer optional:
+    // `--no-build` installs without a compiler, so the tree it produced could never be
+    // started, and refusing that tree is what 2026-12-07's crash loop bought. The extraction
+    // and the environment are the subject here; the build is the price of a tree at all.
+    const { code, out } = await run(["--dir", target, "--data-root", data, "HEAD"]);
     assert.equal(code, 0, out);
 
     assert.equal(fs.existsSync(path.join(target, ".git")), false, "a deploy is not a clone");
-    assert.equal(fs.existsSync(path.join(target, "dist")), false, "dist is built, not deployed");
-    // `node_modules` is expected: `--no-build` skips the compiler but still installs, so the
-    // tree is runnable. What must not be there is a *copy* of the source tree's 233M, which is
-    // what an `rsync`-style deploy would carry across.
+    // `dist/` is the deploy's own build, not a stale copy of the checkout's: the archive has
+    // none, and the tree is only swapped in once that build has produced the entrypoint.
+    assert.ok(
+      fs.existsSync(path.join(target, "dist/durable/main.js")),
+      "the tree can start what it deployed",
+    );
+    // `node_modules` is expected: the deploy installs its own. What must not be there is a
+    // *copy* of the source tree's 233M, which is what an `rsync`-style deploy would carry.
     //
     // Nothing in the tree points at the store. A symlink here would be a path that `rm -rf`
     // follows — deleting a deploy tree recursively would be one `-rf` away from the database —
@@ -188,6 +194,35 @@ test("the extracted tree is the revision: no .git, no dist, no runtime state", a
     // What is running has to be answerable from the tree itself.
     const rev = fs.readFileSync(path.join(target, ".deployed-rev"), "utf8");
     assert.match(rev, /^[0-9a-f]{40}$/m, "it records the commit it was made from");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a lean install is refused: --no-build produces a tree with no compiler and no entrypoint", async (t) => {
+  if (!hasGit()) {
+    t.skip("no git history in this checkout");
+    return;
+  }
+  const dir = tempDir();
+  const target = path.join(dir, "deploy", "pi-gchat-bridge");
+  // Everything else a deploy checks is in order here: an environment that can start, a data
+  // root with a store, a revision that resolves. What is missing is the entrypoint, and the
+  // reason it is missing is the flag -- `--no-build` installs without `tsc`, so nothing in
+  // the tree can ever produce it. 2026-12-07: a `--no-build` deploy at 16:48 swapped in this
+  // exact tree, recorded itself as deployed, and the bridge crash-looped until someone built
+  // it by hand. The refusal is the whole fix, so the assertion is on the refusal.
+  const dataRoot = path.join(dir, "data");
+  fs.mkdirSync(dataRoot, { recursive: true });
+  fs.writeFileSync(path.join(dataRoot, ".env"), "GOOGLE_SERVICE_ACCOUNT_JSON=/tmp/not-read.json\n");
+  fs.writeFileSync(path.join(dataRoot, ".env.durable"), "BRIDGE_DB=/somewhere/else/bridge.sqlite\n");
+  try {
+    const { code, out } = await run(["--dir", target, "--no-build", "HEAD"], { BRIDGE_DATA_ROOT: dataRoot });
+    assert.notEqual(code, 0, "it must fail rather than deploy a tree that cannot start");
+    assert.match(out, /REFUSING/, "it says so before the swap");
+    assert.match(out, /dist\/durable\/main\.js/, "and names the entrypoint nothing here can produce");
+    assert.match(out, /--no-build/, "and the flag that made the tree, so the fix is obvious");
+    assert.equal(fs.existsSync(target), false, "the running tree is untouched");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

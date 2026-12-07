@@ -412,6 +412,15 @@ fi
 missing=""
 [ -f "$STAGING/.env" ] || missing="$missing .env"
 [ -x "$STAGING/start-bridge.sh" ] || missing="$missing start-bridge.sh"
+# `--no-build` installs production dependencies only, and `tsc` is a devDependency: nothing in
+# such a tree can produce the entrypoint, and the archive it came from has no `dist/` either.
+# Found on 2026-12-07 -- a `--no-build` deploy at 16:48 swapped in a tree with no `dist/`,
+# wrote `.deployed-rev` saying it was deployed, and the bridge crash-looped for four hours
+# until somebody built it by hand. The install being lean is what makes this permanent, so it
+# is checked here rather than discovered by the next restart.
+if [ "$BUILD" = "0" ] && [ ! -f "$STAGING/dist/durable/main.js" ]; then
+  missing="$missing dist/durable/main.js (--no-build installs no compiler to make it)"
+fi
 # The durable engine reads `.env` through dotenv and requires this one variable from it.
 if [ -f "$STAGING/.env" ] && ! grep -qE '^[[:space:]]*(export[[:space:]]+)?GOOGLE_SERVICE_ACCOUNT_JSON=' "$STAGING/.env"; then
   missing="$missing GOOGLE_SERVICE_ACCOUNT_JSON"
