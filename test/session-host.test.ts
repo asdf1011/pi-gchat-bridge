@@ -362,6 +362,7 @@ test("a comment on part of a picture is stored as a rectangle, with no anchors",
     });
 
     const created = await seam.addComment(1, {
+      repo: fs.realpathSync(root),
       file: "shot.png",
       selection: { region: { x: 4, y: 8, width: 16, height: 12, imageWidth: 48, imageHeight: 32 } },
       text: "this button is in the wrong place",
@@ -403,6 +404,7 @@ test("a rectangle that is not one is refused, rather than stored as an unactiona
 
     // A tap: zero-sized, which is a click rather than a selection.
     const tapped = await seam.addComment(1, {
+      repo: fs.realpathSync(root),
       file: "shot.png",
       selection: { region: { x: 4, y: 8, width: 0, height: 0, imageWidth: 48, imageHeight: 32 } },
       text: "here",
@@ -537,6 +539,7 @@ test("a comment with no position at all is about the whole file", async () => {
     });
 
     const created = await seam.addComment(1, {
+      repo: fs.realpathSync(root),
       file: "notes.md",
       selection: {},
       text: "this whole document is out of date",
@@ -549,7 +552,12 @@ test("a comment with no position at all is about the whole file", async () => {
 
     // And it is not confused with a selection that failed to parse: a quote that is only
     // whitespace is still a whole-file comment, not an error.
-    const blank = await seam.addComment(1, { file: "notes.md", selection: { quote: "   " }, text: "still the file" });
+    const blank = await seam.addComment(1, {
+      repo: fs.realpathSync(root),
+      file: "notes.md",
+      selection: { quote: "   " },
+      text: "still the file",
+    });
     assert.ok("comment" in blank);
     assert.deepEqual(blank.comment.anchors, []);
 

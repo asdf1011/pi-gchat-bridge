@@ -104,9 +104,10 @@ async function deployment(): Promise<{
 }
 
 test("a comment on a file in the checkout is accepted and anchors to a real line", { skip }, async () => {
-  const { seam, conversationId } = await deployment();
+  const { seam, conversationId, repo } = await deployment();
 
   const created = await seam.addComment(conversationId, {
+    repo,
     file: "docs/planning/plan.md",
     selection: { line: 3 },
     text: "who is this for?",
@@ -123,6 +124,7 @@ test("a comment on a file in the checkout is accepted and anchors to a real line
   // A quote instead of a line number has to land in the same place: a rendered
   // document reports text, and the host is what turns it into an address.
   const quoted = await seam.addComment(conversationId, {
+    repo,
     file: "docs/planning/plan.md",
     selection: { quote: "The job." },
     text: "and this heading?",
@@ -132,9 +134,10 @@ test("a comment on a file in the checkout is accepted and anchors to a real line
 });
 
 test("a comment on the conversation's own file still works", { skip }, async () => {
-  const { seam, conversationId } = await deployment();
+  const { seam, conversationId, repo } = await deployment();
   const created = await seam.addComment(conversationId, {
-    file: "conversation/7/a.sh",
+    repo,
+    file: "artifacts/conversation/7/a.sh",
     selection: { line: 1 },
     text: "is this the right script?",
   });
@@ -143,8 +146,9 @@ test("a comment on the conversation's own file still works", { skip }, async () 
 });
 
 test("a comment on a file no repository holds is refused with a reason", { skip }, async () => {
-  const { seam, conversationId } = await deployment();
+  const { seam, conversationId, repo } = await deployment();
   const created = await seam.addComment(conversationId, {
+    repo,
     file: "docs/planning/not-a-file.md",
     selection: { line: 1 },
     text: "nothing here",
@@ -159,10 +163,11 @@ test("a key written against a non-repository parent still resolves", { skip }, a
   // checkout and is not itself a repository. Asking the parent for the file answers
   // "not a repository"; asking the conversation's repo answers "no such path". The
   // key has to be turned into a path first, and the repository found from there.
-  const { seam, conversationId } = await deployment();
+  const { seam, conversationId, repo } = await deployment();
 
   const created = await seam.addComment(conversationId, {
-    file: "checkout/docs/planning/plan.md",
+    repo,
+    file: "docs/planning/plan.md",
     selection: { line: 3 },
     text: "keyed against the parent",
   });

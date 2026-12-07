@@ -30,7 +30,8 @@ import { modelText, shortId } from "../src/durable/comments.js";
 function comment(id: string, overrides: Partial<StoredComment> = {}): StoredComment {
   return {
     id,
-    file: "conversation/7/static.md",
+    repo: "/workspace/artifacts/conversation/7",
+    file: "static.md",
     anchors: [{ changeId: "aaa", originalLine: 3, content: "the kitten was a stowaway" }],
     text: "instead of crumbs, mutant mice?",
     at: 1,
@@ -111,7 +112,18 @@ test("resolving is silent: it touches neither the transcript nor the model", () 
   assert.equal(comments[0]!.resolved, true);
   // The stored shape has nowhere to record a message: resolving cannot post, and
   // nothing in `comments-doc.ts` writes an entry.
-  assert.deepEqual(Object.keys(comments[0]!).sort(), ["anchors", "at", "author", "file", "id", "resolved", "text"]);
+  // `repo` is part of a stored comment now: it is what lets the read find the file's
+  // repository without searching for it.
+  assert.deepEqual(Object.keys(comments[0]!).sort(), [
+    "anchors",
+    "at",
+    "author",
+    "file",
+    "id",
+    "repo",
+    "resolved",
+    "text",
+  ]);
 });
 
 test("the message carries a short id, which is what the agent replies to", () => {

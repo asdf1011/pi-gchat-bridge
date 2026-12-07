@@ -328,7 +328,7 @@ test("a conversation is never told about its own words", async () => {
   const solo = (await host.createNamed("threads/solo", { model: { provider: "p", modelId: "m" } })).conversationId;
   await host.addComment(
     solo,
-    { id: "c0000002-bbbb", file: "a.md", anchors: [], text: "note", at: 1, author: "agent" },
+    { id: "c0000002-bbbb", repo: "/workspace/artifacts/conversation/7", file: "a.md", anchors: [], text: "note", at: 1, author: "agent" },
     solo,
   );
   const reply = await host.addCommentReply(solo, "c0000002", "answering myself", "agent", solo);
