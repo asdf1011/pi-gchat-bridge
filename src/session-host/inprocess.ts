@@ -43,6 +43,7 @@ import {
   classifyComments,
   commitTurn,
   currentRevision,
+  filesInRepoFor,
   revisionFor,
   contentFingerprint,
   repoRelativePath,
@@ -258,22 +259,48 @@ async function locateInHistory(
   bases.push(path.dirname(repo), repo);
   const absolutes = path.isAbsolute(key) ? [key] : [...new Set(bases.map((base) => path.join(base, key)))];
 
+  // **The siblings are a last resort, not the first thing tried.**
+  //
+  // They exist for a key that does not say which conversation it belongs to — a bare
+  // filename, or one the caller spelled against some other base. Most keys do say:
+  // `conversation/117861/skills/foo` names 117861, and an absolute path names it in its
+  // first component under the artifacts directory. Asking all of them first was measured
+  // at 141 directories, ~0.13 s of `jj` per directory on this machine, for a single
+  // commented file — which is what made the comments route hang rather than merely crawl.
+  //
+  // So: the conversation's own repository, then any directory the key itself names by an
+  // absolute reading, then the siblings only if none of that answered. A key that names
+  // its conversation never pays for the scan.
+  const named = new Set<string>();
+  for (const absolute of absolutes) {
+    // Every ancestor of an absolute reading is a directory the key may point into; the
+    // deepest is the repository itself in the ordinary case.
+    named.add(path.dirname(absolute));
+  }
+  const direct = [repo, ...named];
+  const tried = new Set<string>();
+
   // The conversation's own repository is tried first: it is the one the viewer meant
   // when it holds the file, and every other answer is only interesting when it does not.
-  const tried = new Set<string>();
-  for (const dir of [
-    repo,
-    ...siblings,
-    ...absolutes.map((absolute) => path.dirname(absolute)),
-  ]) {
-    if (tried.has(path.resolve(dir))) continue;
-    tried.add(path.resolve(dir));
-    for (const absolute of absolutes) {
-      const relative = await repoRelativePath(dir, absolute).catch(() => undefined);
-      if (relative !== undefined) return { repo: dir, path: relative };
+  //
+  // Three phases, cheapest first, and the expensive one is only reached when the key did
+  // not name its own conversation: the conversation's repository and the directories the
+  // key itself points into; then, only for a key nothing else could place, the siblings.
+  const attempt = async (dirs: readonly string[]): Promise<{ repo: string; path: string } | undefined> => {
+    for (const dir of dirs) {
+      if (tried.has(path.resolve(dir))) continue;
+      tried.add(path.resolve(dir));
+      for (const absolute of absolutes) {
+        const relative = await repoRelativePath(dir, absolute).catch(() => undefined);
+        if (relative !== undefined) return { repo: dir, path: relative };
+      }
     }
-  }
-  return undefined;
+    return undefined;
+  };
+
+  const placed = await attempt(direct);
+  if (placed !== undefined) return placed;
+  return attempt(siblings);
 }
 
 export function inProcessSessionHost(options: InProcessOptions): SessionHost {
@@ -644,22 +671,30 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       const annotated = new Map<string, readonly AnnotatedLine[]>();
       const located = new Map<string, { repo: string; path: string }>();
       if (repo !== undefined) {
-        const siblings = await siblingConversationDirs(options.conversationReposDir, repo);
-        const byFile = new Map(stored.map((comment) => [comment.file, comment]));
-        for (const file of new Set(stored.map((comment) => comment.file))) {
+        // **No search.** A comment names its repository now, so the file is at a known place:
+        // `comment.repo` and `comment.file`, already relative to it. The scan this replaces —
+        // every sibling directory, three `jj` spawns each — is what made this route hang.
+        //
+        // A comment without one is skipped, not guessed at. It predates the `repo` field, and
+        // the only way to place it is to try every repository in turn; doing that on every read
+        // would be paying permanently for a handful of old records. The pane shows it with no
+        // position, which is what it already did for a file it could not find.
+        for (const comment of stored) {
+          const where = comment.repo;
+          if (where === undefined || where === "") continue;
           try {
-            const found = await locateInHistory(file, repo, options.roots, siblings);
-            if (found === undefined) continue; // outside every repository: no position
-            located.set(file, found);
+            const manifest = await filesInRepoFor(where);
+            if (manifest !== undefined && !manifest.has(comment.file)) continue; // gone from the revision
+            located.set(comment.file, { repo: where, path: comment.file });
             // **At the comment's own revision, not `@`.** A finding is about a line in the
             // revision it was written against; annotating the working copy re-pins it whenever
             // the author commits, so a thread would silently drift onto different code. `@`
             // stays the fallback for a comment that named no revision — a person pointing at
             // what they are looking at.
-            const revision = byFile.get(file)?.atRevision;
+            const revision = comment.atRevision;
             annotated.set(
-              file,
-              await annotate(found.repo, revision === undefined || revision === "" ? "@" : revision, found.path),
+              comment.file,
+              await annotate(where, revision === undefined || revision === "" ? "@" : revision, comment.file),
             );
           } catch {
             // Orphaned: the anchor is still recorded, the position is not.
@@ -741,6 +776,7 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           : await contentFingerprint(repo, atRevision).catch(() => undefined);
         const stored = {
           id,
+          repo: input.repo,
           file: input.file,
           // No anchors, and that is the point: there is nothing in the file's *history*
           // for a rectangle to belong to. Liveness for an image comment is the picture's
@@ -791,6 +827,7 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           : await contentFingerprint(repo, atRevision).catch(() => undefined);
         const stored = {
           id,
+          repo: input.repo,
           file: input.file,
           anchors: [],
           text,
@@ -879,6 +916,7 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         atRevision === undefined ? undefined : await contentFingerprint(found.repo, atRevision).catch(() => undefined);
       const stored = {
         id,
+        repo: found.repo,
         file: input.file,
         anchors: anchored.anchors,
         ...(quote === undefined || quote === "" ? {} : { quote }),

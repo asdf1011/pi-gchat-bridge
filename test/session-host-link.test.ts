@@ -462,7 +462,8 @@ test("a region comment crosses the link with its rectangle intact", async () => 
   };
 
   const created2 = await linked.addComment(created.conversationId, {
-    file: "conversation/1/shot.png",
+    repo: "/workspace/artifacts/conversation/1",
+    file: "shot.png",
     selection: {
       region: { x: 4, y: 8, width: 16, height: 12, imageWidth: 48, imageHeight: 32, page: 2 },
     },

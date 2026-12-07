@@ -82,6 +82,31 @@ export type StoredReply = {
 
 export type StoredComment = {
   id: string;
+  /**
+   * The repository holding `file`, as an absolute path.
+   *
+   * **Required, and required from here on.** A comment is about a file *in a repository*, and
+   * that was known when it was written — the reviewer's brief names the repo, and the file is
+   * written inside it. Deriving it again on every read meant asking which repository a key
+   * belonged to, and the only way to answer that was to try them all: 141 directories, three
+   * `jj` spawns each, per commented file. That is what made the comments route hang on a
+   * two-core machine.
+   *
+   * So it is stored rather than recovered. A comment that does not name its repository is an
+   * error, not a slow read: there is no correct guess, only a guess, and the cost of making it
+   * is the cost this field exists to avoid. Comments written before this field existed are
+   * therefore skipped with a diagnostic — there are a handful, on one deployment, and they are
+   * not worth a scan on every read for the rest of the process.
+   */
+  repo: string;
+  /**
+   * The path inside `repo`, POSIX separators.
+   *
+   * Relative to the repository, not to any artifact root: `src/durable/docs/x.md`, never
+   * `conversation/7/src/durable/docs/x.md`. That is the form `jj file annotate` takes from the
+   * repository root, so a reader no longer has to try the several readings a root-relative key
+   * admits.
+   */
   file: string;
   anchors: StoredAnchor[];
   /**

@@ -103,7 +103,7 @@ import { createImageRegionTools } from "./extensions/image-region.js";
 import { createReviewAgent } from "./extensions/review-agent.js";
 import { commitTurn, contentFingerprint, initArtifactRepo } from "./artifact-vcs.js";
 import { cropRegion } from "../web/crop.js";
-import { additionRefusal, applyOverrides, imageTypeOf, type ArtifactFile } from "./artifacts.js";
+import { additionRefusal, applyOverrides, canonicalPath, imageTypeOf, type ArtifactFile } from "./artifacts.js";
 import {
   ArtifactOverridesDoc,
   MAX_ADDED,
@@ -225,6 +225,8 @@ export class BridgeHost {
     addComment(
       conversationId: number,
       input: {
+        /** The repository holding `file`, absolute. Required; see `StoredComment.repo`. */
+        repo: string;
         file: string;
         selection: { line: number; endLine?: number };
         text: string;
@@ -681,6 +683,47 @@ export class BridgeHost {
    * removal — saying "add this" after "remove this" is a change of mind, not an error —
    * and `remove` drops a matching addition for the same reason.
    */
+  /**
+   * Why a comment cannot name this repository and file, or `undefined` when it can.
+   *
+   * The repository is now stored rather than derived, so it is the one thing a caller could get
+   * wrong in a way that matters: a path outside the roots is a file this conversation may not
+   * read, and a path that is not a repository is one nothing can be annotated in. Both are refused
+   * before anything is written, with the same reasoning `additionRefusal` uses for the artifact
+   * list — the roots are the allow-list, and an entry outside them is not servable.
+   *
+   * `file` is checked only for shape: it must be relative and must not climb out. Whether the
+   * repository actually holds it is a question for the revision the comment names, and jj answers
+   * that when the anchor is computed.
+   */
+  private artifactRefusal(repo: string, file: string): string | undefined {
+    if (!path.isAbsolute(repo)) return "the repository has to be an absolute path";
+    const resolved = canonicalPath(repo);
+    // An empty roots list is a host with no artifacts configured — a memory host in a test, or a
+    // deployment that does not version them. There is nothing to check against, and inventing a
+    // refusal here would make every comment impossible on exactly the hosts that are easiest to
+    // reason about. The check exists for a *served* deployment, where the roots are the allow-list.
+    const roots = this.artifactRootsFor ?? [];
+    if (roots.length > 0 && !roots.some((root) => resolved === root || resolved.startsWith(root + path.sep))) {
+      return `the repository is outside the directories a conversation may serve (${roots.join(", ")})`;
+    }
+    if (path.isAbsolute(file)) return "the file has to be relative to the repository";
+    const relative = path.posix.normalize(file.split(path.sep).join("/"));
+    if (relative === "" || relative === ".." || relative.startsWith("../")) {
+      return "the file has to be inside the repository";
+    }
+    // The *repository* has to exist — it is a directory, and everything downstream runs jj in it.
+    // The file need not: a finding is about a revision, and the file may be gone from the working
+    // copy while still being there in the change the comment names. The annotate is what decides
+    // that, and it is written to report an orphaned position rather than to fail the read.
+    //
+    // A test host has no filesystem to consult. When there are no roots there is nothing to serve
+    // from and nothing to refuse against, so the existence check is skipped with the roots check
+    // above rather than failing every comment on a memory host.
+    if (roots.length > 0 && !fs.existsSync(resolved)) return `no such repository: ${repo}`;
+    return undefined;
+  }
+
   async setArtifactOverride(
     conversationId: number,
     action: "add" | "remove",
@@ -778,6 +821,7 @@ export class BridgeHost {
     let quote = comment.quote;
     if (selection !== undefined) {
       const resolved = await this.seamForComments?.addComment(conversationId, {
+        repo: comment.repo,
         file: comment.file,
         selection: { line: selection.line, ...(selection.endLine === undefined ? {} : { endLine: selection.endLine }) },
         text: comment.text,
@@ -828,7 +872,22 @@ export class BridgeHost {
    */
   async addDraftComment(
     ownerConversationId: number,
-    input: { file: string; line: number; endLine?: number; text: string; author: string; revision?: string },
+    input: {
+      file: string;
+      line: number;
+      endLine?: number;
+      text: string;
+      author: string;
+      revision?: string;
+      /**
+       * The repository the file is in, absolute. **Required for new comments.**
+       *
+       * The caller knows it — a reviewer is told the repo in its brief, and the agent asking for a
+       * review wrote the file itself — so it is stated rather than rediscovered on every read.
+       * See `StoredComment.repo` for what recovering it cost.
+       */
+      repo?: string;
+    },
     wroteFrom: number,
   ): Promise<{ id: string } | { error: string }> {
     const end = input.endLine ?? input.line;
@@ -836,6 +895,23 @@ export class BridgeHost {
     if (end < input.line) return { error: "endLine is before line" };
     const text = input.text.trim();
     if (text === "") return { error: "a comment needs text" };
+    // **A comment names its repository.** Refused rather than inferred: inference means trying
+    // every repository in turn on every read, which is the cost this field exists to remove. A
+    // caller that does not know the repository does not know what it is commenting on.
+    const repo = input.repo?.trim();
+    if (repo === undefined || repo === "") {
+      return {
+        error:
+          "a comment needs the repository its file is in (--repo): without one the file cannot " +
+          "be placed without searching every repository on every read",
+      };
+    }
+    const refusal = this.artifactRefusal(repo, input.file);
+    if (refusal !== undefined) return { error: refusal };
+    // Stored relative to the repository, POSIX separators — the form `jj file annotate` takes
+    // from the repository root, so a reader never has to try the several readings a
+    // root-relative key admits.
+    const relative = path.posix.normalize(input.file.split(path.sep).join("/"));
     // The same finding twice is a mistake, and a silent one: a reviewer whose first attempt
     // confused it about whether its drafts were published wrote five copies of one note, and the
     // person reading them has no way to tell which to answer. Same file, same line, same words is
@@ -860,7 +936,8 @@ export class BridgeHost {
     // had built on top, and every finding existed twice — one copy of each kind, and the pane
     // showed both.
     const written = await this.seamForComments?.addComment(ownerConversationId, {
-      file: input.file,
+      repo,
+      file: relative,
       selection: { line: input.line, ...(input.endLine === undefined ? {} : { endLine: input.endLine }) },
       text,
       author: input.author,
@@ -871,7 +948,7 @@ export class BridgeHost {
       // rather than lost — a whole-file note is the honest reading of "nobody annotated this".
       const stored = await this.addComment(
         ownerConversationId,
-        { id: newCommentId(), file: input.file, anchors: [], text, at: Date.now(), author: input.author },
+        { id: newCommentId(), repo, file: relative, anchors: [], text, at: Date.now(), author: input.author },
         wroteFrom,
       );
       if (!stored) return { error: "could not store the comment" };

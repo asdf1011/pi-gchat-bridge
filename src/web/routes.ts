@@ -1618,8 +1618,25 @@ export async function handleWebRequest(
       ...(parsed.region === undefined ? {} : { region: parsed.region as CommentRegion }),
     };
     const speaker = (who.email ?? "someone").split("@")[0]!;
+    // **The repository is looked up here, once, and stored.** A person commenting in the viewer
+    // selects a line in a file the conversation already lists, so the list says exactly which
+    // file on disk that is — its absolute path. Passing only the key would leave a reader to
+    // work out which repository the key belonged to on every later read, which is the cost this
+    // field removes.
+    const listed = await seam.artifacts(conversationId);
+    const target = (listed ?? []).find((file) => file.key === parsed.file);
+    // A file the conversation does not list has no repository here, so there is nothing to store.
+    // It is passed through as an empty repo *rather than refused here*, so the refusal comes from
+    // the host — which is where the rule lives, and which knows whether this deployment versions
+    // artifacts at all. A route that answered 409 first would report the wrong reason for a
+    // deployment that has no artifact list because it has no version control.
     const created = await seam.addComment(conversationId, {
-      file: parsed.file,
+      repo: target === undefined ? "" : target.root,
+      // Relative to the repository, which is what the host stores and what `jj` reads from its
+      // root. The list's absolute `path` is the file; its root is the repository the viewer keys.
+      file: target === undefined
+        ? parsed.file
+        : nodePath.relative(target.root, target.path).split(nodePath.sep).join("/"),
       selection,
       text: parsed.text,
       author: speaker,

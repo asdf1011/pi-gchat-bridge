@@ -80,8 +80,20 @@ export async function repoRoot(dir: string): Promise<string | undefined> {
 
 /** Drop a cache entry, for when a directory may have become a repository. */
 export function forgetRepoRoot(dir: string): void {
-  roots.delete(path.resolve(dir));
+  const resolved = path.resolve(dir);
+  // The revision and manifest caches are keyed by *root*, and a caller invalidates by whichever
+  // directory it was working in — often a subdirectory of the repository, not its root. So the
+  // root the directory currently resolves to has to be forgotten too, or a turn that committed
+  // through the conversation directory leaves the checkout's cached revision stale. That is the
+  // case the artifact-vcs suite covers, and it is the one a reviewer hits: a comment recorded
+  // from a conversation directory, on a file in the checkout above it.
+  const known = roots.get(resolved);
+  roots.delete(resolved);
+  forgetManifests(resolved);
+  if (known !== undefined) forgetManifests(known);
 }
+
+/** Forget the manifests and revision cached under a root, without touching the root entry. */
 
 /**
  * The files the repository containing `repoDir` holds at the revision an annotate reads.
@@ -96,6 +108,58 @@ export function forgetRepoRoot(dir: string): void {
  */
 const manifests = new Map<string, ReadonlySet<string> | undefined>();
 
+/**
+ * The files a repository holds, by the repository's own root.
+ *
+ * The only lookup the comments read needs now: a comment names its repository, so the answer is
+ * `filesInRepo(repo)` and a membership test — no sibling scan, no root guessing. Exported rather
+ * than kept private because the read path lives in the session host, which holds the stored
+ * comment and not the manifest cache.
+ */
+export function filesInRepoFor(repoDir: string): Promise<ReadonlySet<string> | undefined> {
+  return filesInRepo(repoDir);
+}
+
+/**
+ * The revision a repository's manifest describes, cached per repository root.
+ *
+ * `currentRevision` is two `jj log` spawns and it ran *before* the manifest cache was
+ * consulted, so every `filesInRepo` call paid for it even when the manifest was already
+ * in memory. Under `locateInHistory` — which asks each sibling directory in turn — that
+ * was the dominant cost: 141 directories, a `jj log` in each, on a two-core machine.
+ *
+ * Keyed by root, and correct because a root's head moves only when a turn commits one of
+ * *its* files. The invalidation is therefore the same event that invalidates the
+ * manifest: `forgetRepoRoot` and `forgetManifests` below, called where a turn ends.
+ */
+const revisions = new Map<string, string>();
+
+function cachedRevision(root: string, compute: () => Promise<string | undefined>): Promise<string | undefined> {
+  const hit = revisions.get(root);
+  if (hit !== undefined) return Promise.resolve(hit);
+  // Only a *resolved* answer is kept: "no revision yet" is a repository that has not been
+  // committed to, and it becomes one on the next turn. Storing that would pin the manifest
+  // to `@` for the life of the process.
+  return compute().then((revision) => {
+    if (revision !== undefined) revisions.set(root, revision);
+    return revision;
+  });
+}
+
+/**
+ * Forget what is known about a repository, after something that could have moved it.
+ *
+ * By root: both caches are keyed by it, and a turn moves the head of one repository.
+ */
+export function forgetManifests(root: string): void {
+  const resolved = path.resolve(root);
+  revisions.delete(resolved);
+  for (const key of manifests.keys()) {
+    if (key.startsWith(`${resolved}\u0000`)) manifests.delete(key);
+  }
+}
+
+
 async function filesInRepo(repoDir: string): Promise<ReadonlySet<string> | undefined> {
   const root = await repoRoot(repoDir);
   if (root === undefined) return undefined;
@@ -108,7 +172,9 @@ async function filesInRepo(repoDir: string): Promise<ReadonlySet<string> | undef
   // repository — often the *initial* commit, with nothing in it but `.gitignore` —
   // would answer every question for the rest of the process, and every later comment
   // would be refused.
-  const revision = (await currentRevision(repoDir).catch(() => undefined)) ?? "@";
+  const revision = (await cachedRevision(root, async () =>
+    (await currentRevision(repoDir).catch(() => undefined)) ?? "@",
+  )) ?? "@";
   const key = `${root}\u0000${revision}`;
   const cached = manifests.get(key);
   if (cached !== undefined) return cached;

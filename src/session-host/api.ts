@@ -264,7 +264,16 @@ export interface CommentRegion {
 
 /** What a new comment needs. The anchors are derived host-side, never sent. */
 export interface CommentInput {
-  /** Path relative to the artifact repository root. */
+  /**
+   * The repository the file is in, absolute.
+   *
+   * Required, and stated rather than inferred: working out which repository a key belongs to
+   * means trying every repository in turn, and that is what the read path used to cost. The
+   * caller knows — a reviewer is told the repo in its brief, and the agent that asked for the
+   * review wrote the file itself.
+   */
+  repo: string;
+  /** Path relative to `repo`, POSIX separators. */
   file: string;
   selection: CommentSelection;
   text: string;

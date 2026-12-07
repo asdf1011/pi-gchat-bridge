@@ -208,8 +208,10 @@ export function serveSessionHost(seam: SessionHost): Host {
         region?: CommentRegion;
         text: string;
         author?: string;
+        repo: string;
       }) => {
         const result = await seam.addComment(conversation, {
+          repo: input.repo,
           file: input.file,
           selection: {
             ...(input.line === undefined ? {} : { line: input.line }),
@@ -373,6 +375,10 @@ export function linkSessionHost(options: LinkSessionHostOptions): SessionHost {
         const result = (await host.root((ctx) =>
           ref.addComment(
             {
+              // The repository, or the whole point of the field is lost at the process boundary:
+              // this is the same class of bug the `region` note below records, caught this time by
+              // the wire schema refusing args without it.
+              repo: input.repo,
               file: input.file,
               ...(input.selection.line === undefined ? {} : { line: input.selection.line }),
               ...(input.selection.quote === undefined ? {} : { quote: input.selection.quote }),
@@ -1008,6 +1014,9 @@ const ConversationContract = remote("pi-bridge.conversation", {
         comments: method(Type.Object({}), Type.Array(CommentViewSchema)),
         addComment: method(
           Type.Object({
+            // The repository the file is in, absolute. Required: a comment names its file and
+            // where that file lives, so no reader has to search for it.
+            repo: Type.String(),
             file: Type.String(),
             // Optional: a *rendered* document reports the selected text and the
             // host derives the line from it, so this is absent when commenting on

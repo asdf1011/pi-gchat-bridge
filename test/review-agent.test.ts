@@ -240,6 +240,7 @@ test("a comment's rectangle is found by its short id, and an image comment is wh
   const region = { x: 4, y: 8, width: 16, height: 12, imageWidth: 48, imageHeight: 32 };
   await host.addComment(id, {
     id: "2f4f5da0-aaaa-bbbb-cccc",
+    repo: "/workspace/artifacts/conversation/7",
     file: "shot.png",
     anchors: [],
     region,
@@ -249,6 +250,7 @@ test("a comment's rectangle is found by its short id, and an image comment is wh
   });
   await host.addComment(id, {
     id: "9c1e0000-dddd-eeee-ffff",
+    repo: "/workspace/artifacts/conversation/7",
     file: "notes.md",
     anchors: [{ changeId: "aaa", originalLine: 3, content: "the line" }],
     text: "and this prose",
@@ -264,6 +266,7 @@ test("a comment's rectangle is found by its short id, and an image comment is wh
   // to look at, and a guess would answer about the wrong picture.
   await host.addComment(id, {
     id: "2f4f5da0-9999",
+    repo: "/workspace/artifacts/conversation/7",
     file: "other.png",
     anchors: [],
     region,
@@ -290,7 +293,7 @@ test("a reply reaches every subscriber of the thread but the one that wrote it",
   // to the thread; the owner is always a recipient.
   const added = await host.addDraftComment(
     owner,
-    { file: "a.md", line: 1, text: "this line is wrong", author: "review" },
+    { repo: "/workspace/artifacts/conversation/7", file: "a.md", line: 1, text: "this line is wrong", author: "review" },
     reviewer,
   );
   assert.ok("id" in added, `the draft was written: ${JSON.stringify(added)}`);
@@ -344,7 +347,7 @@ test("a batch of three comments notifies each subscriber once, not three times",
   for (const line of [1, 2, 3]) {
     const added = await host.addDraftComment(
       owner,
-      { file: "a.md", line, text: `finding ${line}`, author: "review" },
+      { repo: "/workspace/artifacts/conversation/7", file: "a.md", line, text: `finding ${line}`, author: "review" },
       reviewer,
     );
     assert.ok("id" in added, `draft ${line} written: ${JSON.stringify(added)}`);
@@ -374,7 +377,7 @@ test("a thread that stops moving is capped by the stall check, not by length", a
 
   const added = await host.addDraftComment(
     owner,
-    { file: "a.md", line: 1, text: "this is wrong", author: "review" },
+    { repo: "/workspace/artifacts/conversation/7", file: "a.md", line: 1, text: "this is wrong", author: "review" },
     reviewer,
   );
   assert.ok("id" in added);
