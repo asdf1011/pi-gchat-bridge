@@ -6,9 +6,13 @@ no merges, and no undo. That covers every repo; this file is what is true of *th
 
 Two specifics that belong here rather than in the skill:
 
-- **`scripts/presubmit.sh` is the gate.** It runs `bazel/audit.py` and `bazel test //...`, and
-  exits 0/1/2 (1 = a check failed, 2 = could not run, which is not a pass). Read
-  `docs/coding-principles.md` before arguing with a review.
+- **The gate is the shared one in the skills repo**, not a script here:
+  `/workspace/readonly/skills/head/bin/presubmit.sh --repo .`. It is one script for any Bazel
+  repo — it runs this repo's `bazel/audit.py` because it finds it by name, then the suite, then
+  asks for a review of each unapproved commit, and exits 0/1/2 (1 = a check failed, 2 = could not
+  run, which is not a pass). This repo used to carry its own 92-line copy that did the first two
+  and none of the rest, so `presubmit: ok` here could never mean "reviewed" and nobody could tell
+  from the output. Read `docs/coding-principles.md` before arguing with a review.
 - **Releasing** is the `bridge-dev` skill: `npm run deploy` stages a revision, waits for idle, swaps
   it in and restarts — in that order, and the order is the point. `prepare-deploy-directory.sh` is
   the staging step and is safe to run alone (it touches nothing that is running), but it never
