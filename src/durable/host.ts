@@ -350,6 +350,11 @@ export class BridgeHost {
             target.host
               ? target.host.addDraftComment(ownerConversationId, input, wroteFrom)
               : Promise.resolve({ error: "the session host is not ready" }),
+          // The repository the *owner's* files are in, which is what `addDraftComment` needs and
+          // what a model cannot name. `ownerConversationId` is the conversation the finding goes
+          // into, and the host is where the mapping from a conversation to its repository lives.
+          repoFor: async (ownerConversationId) =>
+            target.host ? target.host.artifactRepoFor?.(ownerConversationId) : undefined,
           submit: (ownerConversationId, draftIds, wroteFrom) =>
             target.host
               ? target.host.submitCommentDrafts(ownerConversationId, draftIds, wroteFrom)
@@ -398,6 +403,12 @@ export class BridgeHost {
             target.host
               ? target.host.addDraftComment(owner, input, wroteFrom)
               : Promise.resolve({ error: "the session host is not ready" }),
+          // `owner` here is the *parent* — the conversation whose files are under review — so this
+          // is the same lookup as above, resolved against the id the tool already has. Nothing is
+          // read from the child's own record: a reviewer's own repository is an empty one it makes
+          // for itself, and anchoring a finding there would be a wrong answer instead of a refusal.
+          repoFor: async (owner: number) =>
+            target.host ? target.host.artifactRepoFor?.(owner) : undefined,
           submit: (owner, drafts, wroteFrom) =>
             target.host
               ? target.host.submitCommentDrafts(owner, drafts, wroteFrom)
@@ -918,7 +929,10 @@ export class BridgeHost {
     // the same finding — refuse it and name the one that already exists.
     const duplicate = (await this.comments(ownerConversationId)).find(
       (comment) =>
-        comment.file === input.file &&
+        // `relative`, not `input.file`. The comment is *stored* under the normalised key, so
+        // comparing the raw string never matches `./src/foo.ts` — the duplicate goes unnoticed and
+        // the same finding is written twice.
+        comment.file === relative &&
         comment.text.trim() === text &&
         (comment.anchors[0]?.originalLine ?? null) === input.line,
     );
@@ -968,7 +982,11 @@ export class BridgeHost {
       // The comment the seam just wrote is the newest one for this author and file; the draft
       // flag and the writer's subscription are this method's to set, because they are about
       // delivery rather than about anchoring.
-      const target = current.filter((c) => c.file === input.file && c.author === input.author).at(-1);
+      // Normalised, for the reason the duplicate check above gives — and this one is worse when
+      // it misses: the draft flag is what `submit` looks for, so a comment stored under the
+      // normalised key and looked for under the raw one is a "draft" that can never be published,
+      // with no error anywhere.
+      const target = current.filter((c) => c.file === relative && c.author === input.author).at(-1);
       if (target === undefined) return;
       doc.byConversation[key] = {
         comments: current.map((comment) =>

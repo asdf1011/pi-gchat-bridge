@@ -102,6 +102,14 @@ export interface ReviewAgentTarget {
   ): Promise<{ sent: number; notified: number[] } | { error: string }>;
   /** Which drafts this reviewer has not sent yet. */
   draftsFor?(ownerConversationId: number, wroteFrom: number): Promise<string[]>;
+  /**
+   * The repository the *owner's* files are in, for filling `repo` on a finding.
+   *
+   * The reviewer's own conversation is not the answer: it has an empty repository it makes for
+   * itself, and a finding anchored there is lost. The id passed here is the owner's — the
+   * conversation the comment is going into — which `comment_add` already has.
+   */
+  repoFor?(ownerConversationId: number): Promise<string | undefined>;
 }
 
 /** The child's extra extension, built once and selected by name in each child. */
@@ -113,6 +121,7 @@ function commentExtensions(target: ReviewAgentTarget): Extension {
       ...(target.submit === undefined ? {} : { submit: target.submit }),
       ...(target.draftsFor === undefined ? {} : { draftsFor: target.draftsFor }),
       ...(target.commitArtifacts === undefined ? {} : { commitArtifacts: target.commitArtifacts }),
+      ...(target.repoFor === undefined ? {} : { repoFor: target.repoFor }),
     },
     "review",
   );

@@ -217,6 +217,60 @@ test("a reply commits the artifact working copy first, so the line it comments o
   assert.deepEqual(commits, [42]);
 });
 
+test("comment_add fills the owner's repository, which the model never names", async () => {
+  // The bug: `addDraftComment` refuses a comment without a repository, and `comment_add` had no
+  // way to supply one — `CommentToolTarget.add` did not declare the field and the tool never
+  // passed it. A reviewer could not record a finding with the tools it was given, which is the
+  // path every review actually takes (the CLI fix covered a path no review used).
+  //
+  // The id is the *owner's* — the conversation the finding is going into — and the value comes
+  // from `repoFor`. A reviewer's own conversation is not the answer: it has an empty repository
+  // it makes for itself, and a finding anchored there would be silently lost.
+  const seen: { owner: number; repo?: string }[] = [];
+  const extension = createCommentTools({
+    reply: async () => ({ id: "c1", notified: [] }),
+    repoFor: async (owner) => (owner === 42 ? "/workspace/artifacts/conversation/42/bridge" : undefined),
+    add: async (owner, input) => {
+      seen.push({ owner, ...(input.repo === undefined ? {} : { repo: input.repo }) });
+      return { id: "d1" };
+    },
+  });
+
+  const tool = (extension.tools ?? []).find((candidate) => candidate.name === "comment_add");
+  assert.ok(tool !== undefined, "comment_add is installed");
+  const result = (await (tool as unknown as {
+    execute(args: { file: string; line: number; text: string }, api: never, context: never): Promise<{ isError?: boolean }>;
+  }).execute({ file: "src/foo.ts", line: 3, text: "a finding" }, {
+    conversationId: 42,
+  } as never, background() as never)) as { isError?: boolean };
+
+  assert.notEqual(result.isError, true, "the finding was accepted");
+  assert.deepEqual(
+    seen,
+    [{ owner: 42, repo: "/workspace/artifacts/conversation/42/bridge" }],
+    "the owner's repository reaches the layer that requires it, and the model named none of it",
+  );
+});
+
+test("with no repository to look up, the field is left absent rather than invented", async () => {
+  // `repoFor` is optional: a deployment that cannot say must not pass a guess. Absent stays
+  // absent so `addDraftComment` refuses with its own message, which names the field.
+  const seen: unknown[] = [];
+  const extension = createCommentTools({
+    reply: async () => ({ id: "c1", notified: [] }),
+    repoFor: async () => undefined,
+    add: async (_owner, input) => {
+      seen.push(input);
+      return { error: "a comment needs the repository its file is in (--repo)" };
+    },
+  });
+  const tool = (extension.tools ?? []).find((candidate) => candidate.name === "comment_add")!;
+  await (tool as unknown as {
+    execute(args: { file: string; line: number; text: string }, api: never, context: never): Promise<unknown>;
+  }).execute({ file: "src/foo.ts", line: 3, text: "x" }, { conversationId: 42 } as never, background() as never);
+  assert.equal("repo" in (seen[0] as object), false, "no repository was invented");
+});
+
 test("a commit failure does not cost the reply", async () => {
   const extension = createCommentTools({
     reply: async () => ({ id: "c1", notified: [] }),

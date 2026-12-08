@@ -49,9 +49,34 @@ export interface CommentToolTarget {
    */
   add?(
     ownerConversationId: number,
-    input: { file: string; line: number; endLine?: number; text: string; author: string },
+    input: {
+      file: string;
+      line: number;
+      endLine?: number;
+      text: string;
+      author: string;
+      /**
+       * The repository the file is in. Filled by the target from the **owner's** repository, never
+       * named by the model: `ownerConversationId` is the conversation the finding is going into, and
+       * the host knows which repository its files live in.
+       *
+       * Declared because without it `addDraftComment` refuses every in-process write — a reviewer's
+       * `comment_add` could not pass a flag it had no way to supply, which made the review tools
+       * unable to record a finding at all while the CLI path was being fixed.
+       */
+      repo?: string;
+    },
     wroteFrom: number,
   ): Promise<{ id: string } | { error: string }>;
+  /**
+   * The repository a conversation's files live in, for filling `repo` on an `add`.
+   *
+   * Separate from `repo` on the input because the *tool* must not choose it: the model is not told
+   * which repository it is reviewing, and a conversation's own repository is not the answer when a
+   * reviewer writes into its parent's comments. Absent means the deployment cannot say, and the
+   * comment is refused by the layer below with a message about `--repo`.
+   */
+  repoFor?(ownerConversationId: number): Promise<string | undefined>;
   /**
    * Send the drafts written since the last submit, and report who was told.
    *
@@ -149,6 +174,11 @@ export function createCommentTools(target: CommentToolTarget, role: "agent" | "r
               replay: "unsafe",
               async execute(args, api) {
                 const { owner, from } = await resolve(api.conversationId as unknown as number);
+                // The repository is the *owner's* — the conversation whose files are being
+                // reviewed — and it is resolved here rather than named by the model. `owner` is
+                // already the id that needs looking up, so the target can answer it without the
+                // tool knowing anything about where reviews keep their files.
+                const repo = target.repoFor === undefined ? undefined : await target.repoFor(owner);
                 const result = await target.add!(
                   owner,
                   {
@@ -157,6 +187,7 @@ export function createCommentTools(target: CommentToolTarget, role: "agent" | "r
                     ...(args.endLine === undefined ? {} : { endLine: args.endLine }),
                     text: args.text,
                     author,
+                    ...(repo === undefined ? {} : { repo }),
                   },
                   from,
                 );

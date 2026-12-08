@@ -52,6 +52,8 @@ let counter = 0;
  */
 async function deployment(): Promise<{
   seam: ReturnType<typeof inProcessSessionHost>;
+  /** The host itself, for the methods the seam does not expose (drafts, addDraftComment). */
+  host: BridgeHost;
   conversationId: number;
   repo: string;
   conversation: string;
@@ -100,7 +102,7 @@ async function deployment(): Promise<{
     artifactRepoFor: () => conversation,
   });
   const created = await host.createNamed("threads/A", { model: { provider: "p", modelId: "m" } });
-  return { seam, conversationId: created.conversationId, repo: checkout, conversation, parent };
+  return { seam, host, conversationId: created.conversationId, repo: checkout, conversation, parent };
 }
 
 test("a comment on a file in the checkout is accepted and anchors to a real line", { skip }, async () => {
@@ -131,6 +133,42 @@ test("a comment on a file in the checkout is accepted and anchors to a real line
   });
   assert.ok("comment" in quoted);
   assert.equal(quoted.comment.anchors[0]!.content, "The job.");
+});
+
+test("a './'-prefixed key is still a draft, and matches for the duplicate check", { skip }, async () => {
+  // `addDraftComment` stores the comment under the *normalised* key, then looked for it under the
+  // raw one to set `draft: true`. A finding typed `./docs/planning/plan.md` was therefore stored
+  // and never marked a draft — a comment that `submit` cannot find, so the batch reports success
+  // and the other side is never told. Silent, and exactly the shape of review this series is
+  // about. The duplicate check had the same comparison and merely missed the duplicate.
+  const { host, conversationId, conversation } = await deployment();
+
+  const first = await host.addDraftComment(
+    conversationId,
+    { repo: conversation, file: "./docs/planning/plan.md", line: 3, text: "who is this for?", author: "review" },
+    7,
+  );
+  assert.ok("id" in first, `expected a draft, got ${JSON.stringify(first)}`);
+
+  const drafts = await host.draftCommentIds(conversationId, 7);
+  assert.equal(drafts.length, 1, "the comment is a draft under the normalised key, so submit can find it");
+
+  // A second finding on the same file is still attributed to the same stored key — the half of
+  // the comparison this fixes. (The duplicate *refusal* additionally compares the anchored line,
+  // which needs the seam's annotation and does not fire on a host with no seam. That is a separate
+  // gap in the duplicate check, not in the key reading pinned here.)
+  await host.addDraftComment(
+    conversationId,
+    { repo: conversation, file: "./docs/planning/plan.md", line: 4, text: "a different note", author: "review" },
+    7,
+  );
+  const stored = await host.comments(conversationId);
+  assert.deepEqual(
+    stored.map((comment: { file: string }) => comment.file),
+    ["docs/planning/plan.md", "docs/planning/plan.md"],
+    "both are stored under the normalised key, not under what the caller typed",
+  );
+  assert.equal((await host.draftCommentIds(conversationId, 7)).length, 2, "and both are drafts");
 });
 
 test("a comment on the conversation's own file still works", { skip }, async () => {
