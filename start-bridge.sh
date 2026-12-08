@@ -91,7 +91,7 @@ esac
 #
 # Where that directory is can be said in two places: the environment the supervisor is
 # started with, and the tree's `.env.durable` -- which is where the deployment says it,
-# because `deploy-tree.sh` copies the operator's file into every tree it builds. The
+# because `prepare-deploy-directory.sh` copies the operator's file into every tree it builds. The
 # environment alone is not enough. On 2026-12-06 it did not carry the variable, the default
 # below pointed at `$PROJECT_DIR/data`, and the deploy that replaced this tree deleted it:
 # the log, its keys file and every log line the supervisor wrote from then on went with it.
@@ -255,7 +255,7 @@ if [ "$NEEDS_BUILD" = "1" ]; then
   fi
   if [ ! -x node_modules/.bin/tsc ]; then
     log "ERROR: no compiler (tsc) and none to install — this tree was deployed with --no-build;"
-    log "       deploy it with a build: scripts/deploy-tree.sh <rev>"
+    log "       deploy it with a build: scripts/prepare-deploy-directory.sh <rev>"
   else
     npm run build >> "$LOG_FILE" 2>&1 || log "ERROR: build failed (see $LOG_FILE)"
   fi
@@ -456,7 +456,7 @@ while true; do
   load_durable_env
   # Re-anchor the cwd and the entrypoint before every spawn.
   #
-  # This process's cwd lives *inside* the directory `deploy-tree.sh` swaps: the container
+  # This process's cwd lives *inside* the directory `prepare-deploy-directory.sh` swaps: the container
   # entrypoint is `/workspace/pi-chat-bridge/start-bridge.sh`, a symlink into the deploy
   # tree, so `cd "$PROJECT_DIR"` above put us in the tree that gets moved aside and
   # `rm -rf`'d. A running process keeps the deleted inode as its cwd, and node resolves a

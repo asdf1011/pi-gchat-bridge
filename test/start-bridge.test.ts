@@ -177,11 +177,11 @@ test("the restart loop recreates a data directory that disappeared under it", as
 
 /**
  * The log directory has to survive a deploy, which means it cannot be a default inside the
- * tree: `deploy-tree.sh` extracts the revision with `git archive` and puts no `data/` in
+ * tree: `prepare-deploy-directory.sh` extracts the revision with `git archive` and puts no `data/` in
  * what it builds, so a directory the supervisor created there is deleted by the next
  * deploy -- taking the log, and `.env.durable.keys`, with it.
  *
- * The tree's `.env.durable` says where the state lives (`deploy-tree.sh` copies it from the
+ * The tree's `.env.durable` says where the state lives (`prepare-deploy-directory.sh` copies it from the
  * data root), and the supervisor has to believe it rather than the environment it happened
  * to be started with. On 2026-12-06 the environment did not carry `BRIDGE_DATA_DIR` at all.
  */

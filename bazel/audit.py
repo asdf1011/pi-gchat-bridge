@@ -15,7 +15,7 @@ Reports, for every target:
 
 The last two are the ones that turn "run the tests under Bazel" from advice into a fact. A
 test file with no target is skipped by `bazel test //...` and passes nothing; the only way it
-gets noticed is somebody remembering, and the audit is that memory. `test/deploy-tree.test.ts`
+gets noticed is somebody remembering, and the audit is that memory. `test/prepare-deploy-directory.test.ts`
 is exempt by name, for the reason `BUILD.bazel` gives beside the other targets.
 
 Run from the repository root:
@@ -148,7 +148,7 @@ def targets():
 
 # A test file deliberately without a Bazel target. One, and the reason is in BUILD.bazel: it
 # asserts against a real `git archive HEAD`, which the test rule's staged tree does not have.
-UNTARGETED_TESTS = {"test/deploy-tree.test.ts"}
+UNTARGETED_TESTS = {"test/prepare-deploy-directory.test.ts"}
 
 
 def node_tests():

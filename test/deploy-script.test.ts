@@ -1,9 +1,13 @@
 /**
- * `scripts/deploy.sh`: the contract that matters is "a failed build never restarts".
+ * `scripts/deploy.sh`: the contract that matters is "nothing moves until the bridge is idle".
  *
- * Not a shell-script test for its own sake — the whole reason this script exists is that the
- * build and the restart were two steps nobody did together, so the one behaviour worth pinning
- * is that the second step cannot happen after the first one failed.
+ * Not a shell-script test for its own sake. The whole reason this script exists is that the steps
+ * of a deploy were spread across scripts that each half-knew the story, and the one thing that has
+ * actually gone wrong is the order: the tree was swapped out before the restart that needs idle,
+ * so a declined restart left the running process executing deleted files.
+ *
+ * So the assertions are about what does *not* happen: a staging failure never reaches the swap, and
+ * a gate that never opens leaves the live tree and its contents exactly as they were.
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -41,27 +45,72 @@ test("--quiet and --wait need numbers", async () => {
   assert.equal((await run(["--wait"])).code, 2);
 });
 
-test("a failed build stops before any restart, and says the bridge is untouched", async () => {
-  // Copied into the repo beside the real one, because the script resolves its project from its
-  // own location — a copy in /tmp would look for `.restart-when-idle.sh` somewhere that has none
-  // and fail for the wrong reason.
-  const copy = path.join(path.dirname(SCRIPT), ".deploy-failing.sh");
-  fs.writeFileSync(copy, fs.readFileSync(SCRIPT, "utf8").replace(
-    /if ! BUILD_LOG=\$\(npm run build 2>&1\); then/,
-    'if ! BUILD_LOG=$(echo "src/x.ts(1,1): error TS1005: boom" && false); then',
-  ));
+test("with nothing staged, the live tree is not touched and the next step is named", async () => {
+  // deploy.sh cannot stage for itself — the deploy tree has no `.git` to extract a revision from —
+  // so its contract starts at "somebody staged a tree". What it owes when nobody did is to stop
+  // before the swap and say which command to run, because the swap is what strands a running
+  // process.
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "deploy-nostage-"));
+  const deployDir = path.join(dir, "pi-gchat-bridge");
+  // A live tree, and something in it a swap would destroy.
+  fs.mkdirSync(path.join(deployDir, "dist", "durable"), { recursive: true });
+  fs.writeFileSync(path.join(deployDir, "dist", "durable", "main.js"), "// the running build\n");
+  fs.writeFileSync(path.join(deployDir, ".deployed-rev"), "live-one\n" + "0".repeat(40) + "\n2026-01-01T00:00:00Z\n");
+
+  const { code, out } = await new Promise<{ code: number; out: string }>((resolve) => {
+    execFile("bash", [SCRIPT, "--dir", deployDir], { env: process.env }, (error, stdout, stderr) => {
+      resolve({ code: error === null ? 0 : ((error.code as number | undefined) ?? 1), out: `${stdout}${stderr}` });
+    });
+  });
+  try {
+    assert.equal(code, 1, "non-zero, so a caller cannot ignore it");
+    assert.match(out, /no staged tree/);
+    assert.match(out, /prepare-deploy-directory\.sh/, "and it names the command that would stage one");
+    // Nothing was moved: this is the assertion the 2026-12-07 incident would have failed.
+    assert.equal(
+      fs.readFileSync(path.join(deployDir, "dist", "durable", "main.js"), "utf8"),
+      "// the running build\n",
+      "the live tree is exactly as it was",
+    );
+    assert.match(
+      fs.readFileSync(path.join(deployDir, ".deployed-rev"), "utf8"),
+      /^live-one$/m,
+      "and still says what it said",
+    );
+    assert.equal(fs.existsSync(`${deployDir}.previous`), false, "nothing was moved aside");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an unfinished staging is refused rather than swapped in", async () => {
+  // A `.staging` directory exists but has no build: half a tree from an interrupted prepare. It
+  // looks like a tree from the outside, which is why it is refused by name rather than swapped.
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "deploy-halfstage-"));
+  const deployDir = path.join(dir, "pi-gchat-bridge");
+  fs.mkdirSync(deployDir, { recursive: true });
+  fs.mkdirSync(`${deployDir}.staging`, { recursive: true });
+  fs.writeFileSync(`${deployDir}.staging/package.json`, "{}\n");
   try {
     const { code, out } = await new Promise<{ code: number; out: string }>((resolve) => {
-      execFile("bash", [copy], { env: process.env }, (error, stdout, stderr) => {
+      execFile("bash", [SCRIPT, "--dir", deployDir], { env: process.env }, (error, stdout, stderr) => {
         resolve({ code: error === null ? 0 : ((error.code as number | undefined) ?? 1), out: `${stdout}${stderr}` });
       });
     });
-    assert.equal(code, 1, "non-zero, so a caller cannot ignore it");
-    assert.match(out, /build FAILED/);
-    assert.match(out, /untouched/);
-    // The compiler's own words reach the person, not just "it failed".
-    assert.match(out, /TS1005/);
+    assert.equal(code, 1);
+    assert.match(out, /no build/);
+    assert.ok(fs.existsSync(deployDir), "the live directory is untouched");
+    assert.ok(fs.existsSync(`${deployDir}.staging`), "and the half-tree is left for inspection");
   } finally {
-    fs.rmSync(copy, { force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("--help names the order the steps happen in", async () => {
+  const { code, out } = await run(["--help"]);
+  assert.equal(code, 0);
+  // The gate is the point: a swap before it is the failure this script is arranged to prevent.
+  assert.match(out, /wait/i);
+  assert.match(out, /swap/i);
+  assert.match(out, /prepare-deploy-directory\.sh/);
 });

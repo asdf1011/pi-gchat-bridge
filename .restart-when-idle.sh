@@ -24,7 +24,14 @@
 # Usage:
 #   setsid nohup ./.restart-when-idle.sh [quietSeconds] [maxWaitSeconds] &
 #   setsid nohup ./.restart-when-idle.sh --container [quietSeconds] [maxWaitSeconds] &
-#   ./.restart-when-idle.sh --check     # say what it sees, change nothing
+#   ./.restart-when-idle.sh --check       # say what it sees, change nothing
+#   ./.restart-when-idle.sh --wait-only   # block until idle, then exit 0 — restart nothing
+#
+# `--wait-only` is the gate on its own, for a caller that has to act *before* a restart rather than
+# instead of one. `deploy.sh` uses it to put a staged tree in place: the swap is what makes the
+# running process's directory disappear, so it must not happen until the bridge is calm, and the
+# restart that follows is the ordinary one. Exits 0 when the bridge is idle (or nothing owns the
+# lock), 1 when it stayed busy past the deadline.
 #
 # `--container` kills PID 1 instead of the bridge process, which the container's restart
 # policy turns into a *container* restart. That is the only way to reload this supervisor
@@ -79,7 +86,9 @@ fi
 QUIET="${1:-60}"
 MAXWAIT="${2:-1800}"
 CHECK=0
+WAIT_ONLY=0
 [ "${1:-}" = "--check" ] && { CHECK=1; QUIET=0; MAXWAIT=0; }
+[ "${1:-}" = "--wait-only" ] && { WAIT_ONLY=1; shift; QUIET="${1:-60}"; MAXWAIT="${2:-1800}"; }
 
 log() { echo "$(date -u '+%F %T') $*" >> "$LOG"; }
 say() { [ "$CHECK" = 1 ] && echo "$*"; log "$*"; }
@@ -238,6 +247,13 @@ while [ "$waited" -lt "$MAXWAIT" ]; do
       log "no live bridge owns the database lock now — nothing to restart"
       exit 0
     fi
+    # The gate has opened. `--wait-only` stops here: the caller wanted to know when the bridge was
+    # calm, not to have it restarted. Checked after the lock ownership above, so a lock held by no
+    # live process still reports as "nothing to do" rather than blocking for the full deadline.
+    if [ "$WAIT_ONLY" = "1" ]; then
+      log "idle for ${QUIET}s — the bridge is calm (wait-only; not restarting)"
+      exit 0
+    fi
     if [ "$current" != "$BRIDGE" ]; then
       log "bridge pid changed while waiting ($BRIDGE → $current) — restarting the current one"
     fi
@@ -282,5 +298,9 @@ work=$(busy_children "$BRIDGE" | head -1)
 if [ -n "$work" ]; then
   why="${why:+$why; }work is in flight (${work:0:80})"
 fi
-log "gave up after ${MAXWAIT}s: ${why:-still busy} — NOT restarting; arm again when it is calm"
+if [ "$WAIT_ONLY" = "1" ]; then
+  log "gave up after ${MAXWAIT}s: ${why:-still busy} — the bridge is NOT idle; a swap would have stranded the running one"
+else
+  log "gave up after ${MAXWAIT}s: ${why:-still busy} — NOT restarting; arm again when it is calm"
+fi
 exit 1

@@ -1139,7 +1139,7 @@ node_test(
     package_json = "package.json",
 )
 
-# NOT a Bazel target on purpose: deploy-tree.test.ts asserts against a real
+# NOT a Bazel target on purpose: prepare-deploy-directory.test.ts asserts against a real
 # `git archive HEAD` of this repository, and the rule stages sources into a temp
 # tree with no `.git`, so the test fails at "cannot resolve revision 'HEAD'"
 # before reaching an assertion (tried 2026-11-30, 13.1s to fail). Making it pass
@@ -1147,7 +1147,7 @@ node_test(
 # rewriting the test against a synthetic repo -- which weakens the claim it was
 # written to make. It is named in `bazel/audit.py`'s exemption list so the audit does not
 # report it as untargeted, and runs by hand with:
-#     npx tsx --test test/deploy-tree.test.ts
+#     npx tsx --test test/prepare-deploy-directory.test.ts
 
 node_test(
     name = "move-state-out",

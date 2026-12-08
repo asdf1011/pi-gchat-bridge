@@ -8,7 +8,7 @@
 #
 #   - `git clean -xdf` or `jj abandon` in the checkout deletes the database;
 #   - a deploy that replaces the tree replaces the state with it, unless it is linked back
-#     (which is what `scripts/deploy-tree.sh` has to do today);
+#     (which is what `scripts/prepare-deploy-directory.sh` has to do today);
 #   - "what is running" and "what is checked out" cannot be answered separately.
 #
 # The fix is to make the data a *thing of its own*, at `$DATA_ROOT`, and point the bridge at

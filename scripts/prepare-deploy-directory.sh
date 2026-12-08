@@ -1,52 +1,60 @@
 #!/usr/bin/env bash
 #
-# Put a *checkout* at /workspace/deploy/pi-gchat-bridge, from a revision, and leave
-# the build tree out of it.
+# Stage a *checkout* at a deploy directory, ready to be swapped in — without touching what runs.
 #
-# Why: `/workspace/pi-gchat-bridge` was both the source tree and the thing that runs.
-# That is two jobs in one directory, and every symptom of the mixing has cost an hour
-# at a time:
+# Why: `/workspace/pi-gchat-bridge` was both the source tree and the thing that runs. That is two
+# jobs in one directory, and every symptom of the mixing has cost an hour at a time:
 #
-#   - the running process holds a *snapshot* of files read at startup (`page.html` and
-#     the icon go into `WEB_PAGE` once), so an edit to the tree changes nothing until a
-#     restart, and nothing in the tree says which revision is live;
-#   - `git clean -xdf` in the source tree deletes the live database, because
-#     `data/` and `bridge.sqlite` are inside it;
-#   - a `jj` operation, a branch switch or a rebase rewrites files underneath a
-#     running bridge, and the half-restarted result is neither revision;
-#   - `node_modules/` (233M) and `dist/` are in the working tree, so "what is running"
-#     is a build nobody recorded, not a content-addressed artifact.
+#   - the running process holds a *snapshot* of files read at startup (`page.html` and the icon go
+#     into `WEB_PAGE` once), so an edit to the tree changes nothing until a restart, and nothing in
+#     the tree says which revision is live;
+#   - `git clean -xdf` in the source tree deletes the live database, because `data/` and
+#     `bridge.sqlite` are inside it;
+#   - a `jj` operation, a branch switch or a rebase rewrites files underneath a running bridge, and
+#     the half-restarted result is neither revision;
+#   - `node_modules/` and `dist/` are in the working tree, so "what is running" is a build nobody
+#     recorded, not a content-addressed artifact.
 #
-# So this separates the two: a revision goes to a deploy directory, and the deploy
-# directory is what runs. `deploy.sh` still does build+restart, but now in the deploy
-# directory rather than in the checkout.
+# So this separates the two: a revision goes to a deploy directory, and the deploy directory is what
+# runs.
+#
+# **This script only prepares. It does not deploy anything.** It builds a complete tree at
+# `<dir>.staging`, checks that it would start, and stops. The live directory, the running process
+# and the old tree are all left exactly as they were. `deploy.sh` is what swaps it in, and only
+# once the idle gate says the bridge is calm.
+#
+# The ordering is not cosmetic. Swapping the tree out from under a running process is the one
+# destructive act in a deploy: the moment the old tree is moved aside and deleted, the process's
+# working directory is a deleted inode and it is executing files that no longer exist. On
+# 2026-12-07 that is precisely what happened — a swap at 23:16 with the restart declining for
+# three hours afterwards left a healthy-looking bridge serving deleted files. Nothing here can make
+# that mistake, because nothing here moves anything.
 #
 # Usage:
-#   scripts/deploy-tree.sh                    # deploy origin/main (the pushed revision)
-#   scripts/deploy-tree.sh <rev>              # deploy a named revision
-#   scripts/deploy-tree.sh --from-worktree    # deploy the working copy, uncommitted edits included
-#   scripts/deploy-tree.sh --check            # say what would happen, change nothing
+#   scripts/prepare-deploy-directory.sh                    # stage origin/main
+#   scripts/prepare-deploy-directory.sh <rev>              # stage a named revision
+#   scripts/prepare-deploy-directory.sh --from-worktree    # stage the working copy
+#   scripts/prepare-deploy-directory.sh --check            # say what would happen, change nothing
 #
-# A named revision must be reachable from a branch on the remote. Deploying one that is not
-# makes this directory the only copy of it, and the next deploy deletes it.
+# A named revision must be reachable from a branch on the remote. Staging one that is not makes
+# the staged tree the only copy of it.
 #
 # Options:
-#   --dir <path>     deploy directory (default /workspace/deploy/pi-gchat-bridge)
-#   --data-root <p>  where the store, sessions and .env.durable live (default /workspace/deploy/data)
-#   --source <path>  the repository to take the revision from (default: this checkout)
-#   --no-build       extract and install, but do not compile
-#   --keep-old       keep the previous tree as <dir>.previous instead of deleting it
-#   --allow-unpushed deploy a revision that is on no remote branch (recorded; see below)
-#   --allow-divergent  deploy even if the revision does not descend from the live one
+#   --dir <path>          deploy directory (default /workspace/deploy/pi-gchat-bridge)
+#   --data-root <p>       where the store, sessions and .env.durable live (default /workspace/deploy/data)
+#   --source <path>       the repository to take the revision from (default: this checkout)
+#   --no-build            extract and install, but do not compile
+#   --allow-unpushed      stage a revision that is on no remote branch (recorded; see below)
+#   --allow-divergent     stage even if the revision does not descend from the live one
 #
-# It refuses a revision that does not descend from the one currently deployed. A deploy
-# replaces the tree that runs, so an unrelated revision would drop whatever is live now --
-# silently, with a green build and a healthy bridge. That is the worst shape of failed
-# deploy, so it is a refusal here rather than a thing to remember. Overridable with
-# --allow-divergent when the drop is deliberate.
+# It refuses a revision that does not descend from the one currently deployed. Swapping it in
+# would drop whatever is live now -- silently, with a green build and a healthy bridge. That is the
+# worst shape of failed deploy, so it is a refusal here rather than a thing to remember.
+# Overridable with --allow-divergent when the drop is deliberate.
 #
-# What it does *not* do: it does not restart anything, and it does not touch runtime
-# state. State lives outside the deploy directory on purpose -- see STATE below.
+# What it does *not* do: it does not swap, restart, or delete anything. It stages a sibling
+# directory and names it at the end. State lives outside the deploy directory on purpose -- see
+# STATE below.
 set -u
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -60,31 +68,29 @@ REV=""
 MODE=rev          # rev | worktree
 CHECK=0
 BUILD=1
-KEEP_OLD=0
 # Set by --allow-unpushed: a person has decided a revision that is on no remote branch may be
 # deployed anyway. There is no way for an agent to reach for this without being asked.
 ALLOW_UNPUSHED=0
 # Set by --allow-divergent: a person has decided that dropping the live change is intended.
 ALLOW_DIVERGENT=0
 
-say() { echo "deploy-tree: $*"; }
+say() { echo "prepare-deploy: $*"; }
 # Exit codes: 2 for a usage error (the caller asked for something wrong, nothing was touched),
 # 1 for a refusal or a failure. `deploy.sh` uses the same split.
-usage() { echo "deploy-tree: $*" >&2; exit 2; }
-die() { echo "deploy-tree: $*" >&2; exit 1; }
+usage() { echo "prepare-deploy: $*" >&2; exit 2; }
+die() { echo "prepare-deploy: $*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --from-worktree) MODE=worktree ;;
     --check) CHECK=1 ;;
     --no-build) BUILD=0 ;;
-    --keep-old) KEEP_OLD=1 ;;
     --allow-unpushed) ALLOW_UNPUSHED=1 ;;
     --allow-divergent) ALLOW_DIVERGENT=1 ;;
     --dir) shift; [ $# -gt 0 ] || usage "--dir needs a path"; DEPLOY_DIR="$1" ;;
     --data-root) shift; [ $# -gt 0 ] || usage "--data-root needs a path"; DATA_ROOT="$1" ;;
     --source) shift; [ $# -gt 0 ] || usage "--source needs a path"; SOURCE_DIR="$1" ;;
-    -h | --help) sed -n '2,40p' "$SELF" | sed 's/^# \{0,1\}//' | sed '/^set -u$/d'; exit 0 ;;
+    -h | --help) sed -n '2,57p' "$SELF" | sed 's/^# \{0,1\}//' | sed '/^set -u$/d'; exit 0 ;;
     -*) usage "unknown option $1 (try --help)" ;;
     *) REV="$1" ;;
   esac
@@ -139,7 +145,7 @@ if [ "$MODE" = "rev" ] && [ "$ALLOW_UNPUSHED" = "1" ]; then
   # "this tree was deployed from nowhere" is findable afterwards rather than inferred later.
   mkdir -p "$DATA_ROOT" 2>/dev/null
   {
-    printf '%s  deploy-tree: deployed %s from %s, which is on no remote branch\n' \
+    printf '%s  prepare-deploy: staged %s from %s, which is on no remote branch\n' \
       "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$REV_SHA" "$SOURCE_DIR"
     printf '             by %s (--allow-unpushed)\n' "${USER:-person}"
   } >> "$DATA_ROOT/unpushed-deploys.log" 2>/dev/null ||
@@ -171,10 +177,10 @@ elif [ "$MODE" = "rev" ]; then
       fi
     done
     if [ -z "$FOUND" ]; then
-      echo "deploy-tree: $REV_SHA is on no branch that exists on the remote." >&2
-      echo "deploy-tree: push it first. A deploy tree holding the only copy of a revision is" >&2
-      echo "deploy-tree: how the work of 2026-11-30 was nearly lost." >&2
-      echo "deploy-tree: a person may override with --allow-unpushed, which is recorded." >&2
+      echo "prepare-deploy: $REV_SHA is on no branch that exists on the remote." >&2
+      echo "prepare-deploy: push it first. A staged tree holding the only copy of a revision is" >&2
+      echo "prepare-deploy: how the work of 2026-11-30 was nearly lost." >&2
+      echo "prepare-deploy: a person may override with --allow-unpushed, which is recorded." >&2
       die "refusing to deploy an unpushed revision"
     fi
     say "note: $REV_SHA is reachable from $FOUND (pushed, not on $MAIN_REF)"
@@ -256,13 +262,22 @@ fi
 #
 # A tarball from `git archive`, so the tree is exactly the revision: no `.git`, no
 # `node_modules`, no `data/`, no stale `dist/`, and nothing a `.gitignore` was meant to
-# keep out. Extracted to a sibling and moved into place, so a failure part-way leaves
-# the running deploy untouched rather than half-written.
+# keep out.
+#
+# Staged at a **fixed** path, `<dir>.staging`, rather than a random mktemp name, because it is not
+# only this script that needs to find it: `deploy.sh` swaps whatever is there once the idle gate
+# opens, and a caller that ran this by hand needs to be able to say where the result is. One tree
+# can be staged at a time and a re-run replaces it, which is the honest model — two staged trees
+# would only raise the question of which one a swap should take.
 command -v git >/dev/null 2>&1 || die "git is required"
 mkdir -p "$(dirname "$DEPLOY_DIR")" || die "cannot create $(dirname "$DEPLOY_DIR")"
 
-STAGING="$(mktemp -d "$(dirname "$DEPLOY_DIR")/.deploy-staging.XXXXXX")" ||
-  die "cannot create a staging directory beside $DEPLOY_DIR"
+STAGING="${DEPLOY_DIR}.staging"
+# A previous run's tree, or a hand-made one. Cleared rather than reused: half a tree left by a
+# failure looks exactly like a complete one from the outside, and swapping *that* in is worse than
+# staging again.
+rm -rf "$STAGING" || die "cannot clear the old staging directory $STAGING"
+mkdir -p "$STAGING" || die "cannot create a staging directory at $STAGING"
 trap 'rm -rf "$STAGING"' EXIT
 
 say "extracting"
@@ -325,7 +340,7 @@ write_env() {
   done < "$src" > "$out"
   {
     printf '\n'
-    printf '%s\n' "# Written by scripts/deploy-tree.sh: the paths this tree uses. Not a link -- a"
+    printf '%s\n' "# Written by scripts/prepare-deploy-directory.sh: the paths this tree uses. Not a link -- a"
     printf '%s\n' "# deployed tree is replaceable, and a link inside it would outlive it."
     printf 'BRIDGE_DB=%s/bridge.sqlite\n' "$DATA_ROOT"
     printf 'BRIDGE_LEDGER_PATH=%s/bridge-ledger.json\n' "$DATA_ROOT"
@@ -435,46 +450,37 @@ if [ -n "$missing" ]; then
 fi
 
 # Record what this tree is, so "what is running" is answerable without reading a git log.
+#
+# Three lines here — label, SHA, when it was *staged* — and the fourth line is added by `deploy.sh`
+# once it has swapped the tree in and seen a bridge running from it. Until that line exists,
+# everything in this file is a claim about a directory nobody is executing yet. That distinction is
+# the one that was missing on 2026-12-07: a tree whose `.deployed-rev` said "deployed" while the
+# process was still running a deleted predecessor.
 {
   echo "$REV_LABEL"
   echo "$REV_SHA"
   date -u '+%Y-%m-%dT%H:%M:%SZ'
 } > "$STAGING/.deployed-rev"
 
-# --- Swap -------------------------------------------------------------------
+# --- Finished: a staged tree, and nothing touched -----------------------------
 #
-# `mv` of a directory onto an existing one fails, so the old tree steps aside first.
-# The gap is milliseconds — this is a directory rename, not a copy — but anything that
-# reads the path mid-swap (a restart script) could still see nothing, so the caller is
-# expected to restart afterwards rather than during.
-PREVIOUS="${DEPLOY_DIR}.previous"
-if [ -e "$DEPLOY_DIR" ]; then
-  rm -rf "$PREVIOUS"
-  mv "$DEPLOY_DIR" "$PREVIOUS" || die "could not move the old tree aside"
-fi
-# The staging dir is beside the target, so this is a rename on one filesystem.
-mv "$STAGING" "$DEPLOY_DIR" || {
-  say "swap FAILED — restoring the previous tree"
-  [ -e "$PREVIOUS" ] && mv "$PREVIOUS" "$DEPLOY_DIR"
-  die "could not move the new tree into place"
-}
+# No `mv` of the live directory, and no deletion of it. That is the whole point of this script: the
+# running process's working directory stays a real, present tree for as long as anything is
+# running, and the swap happens in `deploy.sh` when the idle gate says it is safe.
+#
+# `trap - EXIT` disarms the cleanup that removes a *failed* staging dir, so the finished one stays.
 trap - EXIT
 
-say "deployed $REV_LABEL"
-say "  $DEPLOY_DIR (.deployed-rev)"
+say "staged $REV_LABEL"
+say "  tree: $STAGING"
+say "  live: $DEPLOY_DIR (untouched — still what is running)"
 
-if [ "$KEEP_OLD" = "1" ]; then
-  say "previous tree kept at $PREVIOUS"
-else
-  rm -rf "$PREVIOUS"
-fi
-
-# --- What still has to happen ----------------------------------------------
+# --- What has to happen next ------------------------------------------------
 #
-# This script deliberately does not restart. A restart kills every tool the agent is
-# running, so it needs the idle gate in `.restart-when-idle.sh`, and that belongs to
-# `npm run deploy`, not here. Saying the next step is cheaper than a half-deploy that
-# looks complete.
+# The swap is a millisecond of renames, but it is still the one destructive act in a deploy: it is
+# what makes the running process's tree disappear. So it does not happen here — it happens after
+# the idle gate, which lives with the restart because a restart is what needs the gate.
 say ""
 say "next:"
-say "  cd $DEPLOY_DIR && npm run deploy -- --check   # or --now to restart immediately"
+say "  cd $DEPLOY_DIR && npm run deploy            # swap when idle, then restart"
+say "  cd $DEPLOY_DIR && npm run deploy -- --now   # or without waiting for idle"

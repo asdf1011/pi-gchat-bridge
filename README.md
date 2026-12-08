@@ -414,7 +414,7 @@ sink, the artifact list and its overlay, and failure notices. Tests never open t
 database or call a model — the harness is reached through structural fakes.
 
 Every `test/*.test.ts` has a target, and `python3 bazel/audit.py` fails when one does not
-(`test/deploy-tree.test.ts` is the one exemption, and `BUILD.bazel` says why). That audit is
+(`test/prepare-deploy-directory.test.ts` is the one exemption, and `BUILD.bazel` says why). That audit is
 also what checks the module graph: an import with no `deps` entry, a `deps` entry nothing
 imports, and an external package missing from `npm`.
 

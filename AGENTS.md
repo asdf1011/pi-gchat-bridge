@@ -9,8 +9,10 @@ Two specifics that belong here rather than in the skill:
 - **`scripts/presubmit.sh` is the gate.** It runs `bazel/audit.py` and `bazel test //...`, and
   exits 0/1/2 (1 = a check failed, 2 = could not run, which is not a pass). Read
   `docs/coding-principles.md` before arguing with a review.
-- **Releasing** is the `bridge-dev` skill: `deploy-tree.sh` then `npm run deploy`, and the
-  traps that go with it.
+- **Releasing** is the `bridge-dev` skill: `npm run deploy` stages a revision, waits for idle, swaps
+  it in and restarts — in that order, and the order is the point. `prepare-deploy-directory.sh` is
+  the staging step and is safe to run alone (it touches nothing that is running), but it never
+  swaps anything itself. See the skill for the traps.
 
 # Run tests with Bazel
 
@@ -64,15 +66,15 @@ test file). Run them with Bazel, not `npx` or `npm run`:
 bazel test //... --test_output=summary          # everything
 bazel test //:web-routes --test_output=errors   # one file, with its log on failure
 bazel build //:dist.tar                         # the compiled tree
-npx tsx --test test/deploy-tree.test.ts          # the one that cannot run under Bazel
+npx tsx --test test/prepare-deploy-directory.test.ts          # the one that cannot run under Bazel
 ```
 
-- **`test/deploy-tree.test.ts` has no Bazel target, on purpose.** It asserts against a real
+- **`test/prepare-deploy-directory.test.ts` has no Bazel target, on purpose.** It asserts against a real
   `git archive HEAD` of this repository; the test rule stages sources into a temp tree with no
   `.git`, so it fails at "cannot resolve revision 'HEAD'" before reaching an assertion. It also
   only runs by hand, so `bazel test //...` is 72 targets and the on-disk suite is 73 files.
   `bazel/audit.py` knows it by name and does not report it as untargeted. Run it by hand when
-  touching `scripts/deploy-tree.sh`.
+  touching `scripts/prepare-deploy-directory.sh`.
 
 - **Bazel, whenever it is available.** The standing rule is that the tests run under Bazel; there
   is no case where `npx` is the better default. Measured on this machine:

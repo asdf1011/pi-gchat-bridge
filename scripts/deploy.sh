@@ -1,33 +1,50 @@
 #!/usr/bin/env bash
 #
-# Build, then restart when idle — the two steps a deploy actually is.
+# Wait for idle, swap a staged tree in, restart — the half of a deploy that needs to know what is
+# running.
 #
-# Why this exists: "committed and built" and "running" are two different facts, and
-# nothing checked that they agreed. Twice in one session `dist/` was rebuilt while the
-# bridge kept serving the code it had loaded at startup, so a change that was committed,
-# tested and compiled was silently not live. The failure is invisible from the outside —
-# the process is healthy, `/healthz` says 200, the page renders — which is exactly the
-# kind of gap a person only notices by asking "did we restart?".
+# Why this exists: "committed and built" and "running" are two different facts, and nothing checked
+# that they agreed. Twice in one session `dist/` was rebuilt while the bridge kept serving the code
+# it had loaded at startup, so a change that was committed, tested and compiled was silently not
+# live. The failure is invisible from the outside — the process is healthy, `/healthz` says 200, the
+# page renders — which is exactly the kind of gap a person only notices by asking "did we restart?".
 #
-# So the build and the restart are one command. A deploy cannot be half-done because
-# there is no half: `npm run deploy` either leaves the running process on new code, or
-# exits non-zero having said why.
+# A deploy is two commands, because the two halves need different things:
+#
+#   scripts/prepare-deploy-directory.sh main   # in your clone — needs a source checkout
+#   npm run deploy                             # in the deploy tree — needs the running process
+#
+# and this script is the second one. Its order is the argument:
+#
+#   1. The idle gate (`.restart-when-idle.sh --wait-only`) waits until the bridge is calm.
+#   2. Only then is the staged tree swapped into place, the old one moved aside.
+#   3. The bridge is restarted and checked.
+#   4. The old tree is deleted — last, and only once a bridge is confirmed running from the new one.
+#
+# It cannot stage for itself: staging extracts a revision with `git archive`, and the deploy tree
+# has no `.git` and no sources of its own. That is a property worth keeping, not an inconvenience.
+#
+# The order matters because the swap is the only destructive act in a deploy: the moment the old tree
+# is moved and deleted, the running process's working directory is a deleted inode and it is
+# executing files that no longer exist. Doing that *before* waiting for idle is what left a
+# healthy-looking bridge serving deleted files for three hours on 2026-12-07, after a restart the
+# gate declined. A swap that has not happened yet costs nothing to abandon.
 #
 # Usage:
-#   npm run deploy                     # build, then arm the idle restart
-#   npm run deploy -- --now            # build, then restart without waiting for idle
-#   npm run deploy -- --check          # build, then report what a restart would do
+#   npm run deploy                     # swap the staged tree in when idle, then restart
+#   npm run deploy -- --now            # skip the wait and restart immediately
+#   npm run deploy -- --check          # say what would happen; change nothing
 #   npm run deploy -- --container      # reload the supervisor too (see .restart-when-idle.sh)
 #   npm run deploy -- --quiet 60 --wait 1800
+#   npm run deploy -- --no-restart     # swap, leave the restart to somebody else
 #
 # Exit codes:
-#   0  built, and the restart is armed (or done, with --now)
-#   1  the build failed — nothing was restarted, and the running bridge is untouched
-#   1  the restart was armed but gave up (busy past the deadline, or unhealthy after)
+#   0  swapped, restarted and healthy
+#   1  nothing staged, or the gate gave up — the running bridge and its tree are untouched
+#   1  the swap, the restart or the post-restart check failed; the previous tree is kept
 #
-# `--now` is the escape hatch and it is a real risk: `.restart-when-idle.sh` exists because
-# a restart kills every child of the bridge process, and that is where tools run. Use it when
-# you know nothing is in flight.
+# `--now` is the escape hatch and it is a real risk: a restart kills every child of the bridge
+# process, and that is where tools run. Use it when you know nothing is in flight.
 set -u
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -35,28 +52,25 @@ PROJECT_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
 cd "$PROJECT_DIR"
 
 RESTART="$PROJECT_DIR/.restart-when-idle.sh"
-
-# Where the state lives, and so where the restart's log goes. Read from `.env.durable` when the
-# environment does not say, because `npm run deploy` is run in the deployed tree, where nothing
-# has sourced that file: the fallback `data/` *inside the tree* is replaced by the next deploy,
-# so a log written there survives until exactly the moment somebody wants to read it.
-data_dir() {
-  local configured="${BRIDGE_DATA_DIR:-}"
-  if [ -z "$configured" ] && [ -f "$PROJECT_DIR/.env.durable" ]; then
-    configured=$(sed -n 's/^BRIDGE_DATA_DIR=//p' "$PROJECT_DIR/.env.durable" | tail -1)
-  fi
-  echo "${configured:-$PROJECT_DIR/data}"
-}
-
 QUIET=30
 MAXWAIT=900
-MODE=arm
+MODE=deploy          # deploy | now | check | no-restart
 CONTAINER=()
+DEPLOY_DIR="${BRIDGE_DEPLOY_DIR:-/workspace/deploy/pi-gchat-bridge}"
+# The tree `prepare-deploy-directory.sh` left beside the live one. Resolved *after* the options,
+# because `--dir` can move both. This script cannot prepare it itself: preparing needs a *source*
+# checkout (a revision to `git archive`, and `--from-worktree` edits if you ask for those), and the
+# deploy tree deliberately has no `.git` and no sources of its own. That is why the two steps stay
+# two commands, and why the order between them is something a person drives.
+STAGE=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --now) MODE=now ;;
     --check) MODE=check ;;
+    --no-restart) MODE=no-restart ;;
+    --staged-dir) shift; [ $# -gt 0 ] || { echo "deploy: --staged-dir needs a path" >&2; exit 2; }; EXPLICIT_STAGE="$1" ;;
+    --dir) shift; [ $# -gt 0 ] || { echo "deploy: --dir needs a path" >&2; exit 2; }; DEPLOY_DIR="$1" ;;
     --container) CONTAINER=(--container) ;;
     --quiet)
       shift
@@ -77,7 +91,7 @@ while [ $# -gt 0 ]; do
     -h | --help)
       # The header is the help: it is the one place allowed to drift from the code,
       # because it is what a person reads before trusting it.
-      sed -n '2,31p' "$SELF" | sed 's/^# \{0,1\}//' | sed '/^set -u$/d'
+      sed -n '2,47p' "$SELF" | sed 's/^# \{0,1\}//' | sed '/^set -u$/d'
       exit 0
       ;;
     *)
@@ -91,6 +105,9 @@ done
 
 say() { echo "deploy: $*"; }
 
+# Options are parsed by now, so the staging path can be resolved against them.
+STAGE="${EXPLICIT_STAGE:-${DEPLOY_DIR}.staging}"
+
 # The restart script resolves its project from its own location, and it is this one. Exported
 # rather than assumed so a deploy run through a symlinked checkout (or by absolute path into
 # another one) restarts *this* bridge — the one that was just built — rather than whatever the
@@ -103,44 +120,104 @@ if ! [ -f "$RESTART" ]; then
   exit 1
 fi
 
-# 1. Build first, and stop on failure. A restart that lands on a half-written `dist/` is worse
-# than not restarting: the supervisor re-executes node immediately, so a broken build becomes a
-# crash loop rather than a build error somebody can read.
-say "building"
-if ! BUILD_LOG=$(npm run build 2>&1); then
-  printf '%s\n' "$BUILD_LOG" | tail -40 >&2
-  say "build FAILED — nothing restarted, the running bridge is untouched" >&2
+# --- 0. Is there anything to swap? --------------------------------------------
+#
+# The staging step belongs to `prepare-deploy-directory.sh`, which needs a source checkout to
+# extract a revision from — the deploy tree has none, deliberately. So this script's job starts
+# with "somebody staged a tree"; if nobody did, that is what it says, rather than staging a
+# revision it cannot resolve.
+if [ ! -d "$STAGE" ]; then
+  say "no staged tree at $STAGE — nothing to swap in" >&2
+  say "stage one first, from your clone:" >&2
+  say "  scripts/prepare-deploy-directory.sh main" >&2
+  exit 1
+fi
+if [ ! -f "$STAGE/dist/durable/main.js" ]; then
+  say "$STAGE has no build — it is an unfinished staging, not a deploy tree" >&2
+  say "stage it again from your clone" >&2
   exit 1
 fi
 
-# What was built, so the log line says something a person can compare later against
-# `ps -o lstart=` when they are wondering whether a restart happened.
-BUILT_AT=$(stat -c '%y' dist/durable/main.js 2>/dev/null | cut -d. -f1)
-say "built (dist/durable/main.js ${BUILT_AT:-unknown})"
+if [ "$MODE" = "check" ]; then
+  say "staged: $(head -1 "$STAGE/.deployed-rev" 2>/dev/null || echo '(unknown revision)')"
+  say "would swap it in and restart when idle"
+  # The gate's own report: who is running, whether it is busy, and what is in flight.
+  exec bash "$RESTART" "${CONTAINER[@]}" --check
+fi
 
-case "$MODE" in
-  check)
-    # Say what a restart would see, and change nothing. Same gate the armed path uses.
-    exec bash "$RESTART" "${CONTAINER[@]}" --check
-    ;;
-  now)
-    # `--quiet 0` is the restart script's own way of saying "do not wait": the idle gate still
-    # runs (so a lock with no live owner is still noticed) but a bridge that is calm right now
-    # passes on the first check rather than after a quiet period.
-    say "restarting now (--now): a running turn and every child tool will be killed"
-    exec bash "$RESTART" "${CONTAINER[@]}" 0 "$MAXWAIT"
-    ;;
-  arm)
-    # Detached, because the caller is often a tool call inside a turn: if this waited, the
-    # turn that asked for the deploy would keep the bridge busy and the gate would never open.
-    # The restart script keeps its own log and its own permissions; appending to a second one
-    # here only produced two files where one is read. Say where its log is instead.
-    RESTART_LOG="$(data_dir)/bridge-restart.log"
-    mkdir -p "$(dirname "$RESTART_LOG")"
-    setsid nohup bash "$RESTART" "${CONTAINER[@]}" "$QUIET" "$MAXWAIT" >>"$RESTART_LOG" 2>&1 &
-    WATCHER=$!
-    say "restart armed (watcher ${WATCHER}), quiet ${QUIET}s, giving up after ${MAXWAIT}s"
-    say "it will restart as soon as the bridge is idle — follow ${RESTART_LOG}"
-    exit 0
-    ;;
-esac
+# --- 1. Wait for idle ---------------------------------------------------------
+#
+# The gate on its own, without restarting: what this buys is not a safer restart but a safer
+# *swap*, because the swap is what makes the running process's directory disappear. If the bridge
+# never gets calm, the staged tree has cost nothing and the live one is untouched.
+if [ "$MODE" = "now" ]; then
+  say "not waiting for idle (--now): a running turn and every child tool will be killed"
+else
+  say "waiting for an idle bridge before swapping (quiet ${QUIET}s, giving up after ${MAXWAIT}s)"
+  if ! bash "$RESTART" --wait-only "$QUIET" "$MAXWAIT"; then
+    say "the bridge is still busy — NOT swapping" >&2
+    say "the staged tree is left at $STAGE; run this again when it is calm, or --now to force it" >&2
+    exit 1
+  fi
+  say "idle — swapping"
+fi
+
+# --- 2. Swap ------------------------------------------------------------------
+#
+# The one destructive act: the live tree becomes `<dir>.previous`, the staged tree becomes live.
+# Two renames, milliseconds apart. From here until the restart lands there is a window where the
+# path names a tree no process is running from, which is why this happens only after the gate.
+PREVIOUS="${DEPLOY_DIR}.previous"
+if [ -e "$DEPLOY_DIR" ]; then
+  rm -rf "$PREVIOUS"
+  mv "$DEPLOY_DIR" "$PREVIOUS" || { say "could not move the live tree aside — nothing swapped" >&2; exit 1; }
+fi
+if ! mv "$STAGE" "$DEPLOY_DIR"; then
+  say "swap FAILED — putting the previous tree back" >&2
+  [ -e "$PREVIOUS" ] && mv "$PREVIOUS" "$DEPLOY_DIR"
+  exit 1
+fi
+say "swapped: $(head -1 "$DEPLOY_DIR/.deployed-rev" 2>/dev/null || echo '(unknown revision)') is live on disk"
+
+# --- 3. Restart ---------------------------------------------------------------
+#
+# Still not the end of it: "swapped" is a fact about a directory, and the process is still running
+# the old one until it is replaced. `--no-restart` exists for a caller that has its own way of
+# doing this (the container path) and says so rather than pretending.
+if [ "$MODE" = "no-restart" ]; then
+  say "not restarting (--no-restart): the bridge is still running the PREVIOUS tree" >&2
+  say "restart it before anyone trusts what is live" >&2
+  exit 0
+fi
+say "restarting"
+if ! bash "$RESTART" "${CONTAINER[@]}" 0 "$MAXWAIT"; then
+  say "the restart FAILED — the new tree is in place but no bridge is confirmed running from it" >&2
+  say "the previous tree is kept at $PREVIOUS" >&2
+  exit 1
+fi
+
+# --- 4. Confirm, and only then delete -----------------------------------------
+#
+# `.deployed-rev` gains a fourth line: the tree was swapped in *and* a bridge was seen answering
+# from it. Until that line exists the file is a claim about a directory, which is exactly the
+# confusion that hid a stale process for three hours.
+date -u '+swapped %Y-%m-%dT%H:%M:%SZ' >> "$DEPLOY_DIR/.deployed-rev"
+
+# And check the thing the fourth line claims. `ls /proc/<pid>/cwd` is the only signal that
+# distinguishes "restarted" from "serving a tree that was replaced under it": on 2026-12-07 every
+# other indicator was green while the process's cwd was `... (deleted)`.
+PID=$(pgrep -f 'dist/durable/main.js' 2>/dev/null | head -1)
+if [ -n "$PID" ] && [ -L "/proc/$PID/cwd" ]; then
+  CWD=$(readlink "/proc/$PID/cwd" 2>/dev/null || echo "")
+  case "$CWD" in
+    *deleted*)
+      say "WARNING: pid $PID is still running a deleted tree ($CWD)" >&2
+      say "the previous tree is KEPT at $PREVIOUS so nothing is lost; restart before trusting this" >&2
+      exit 1
+      ;;
+  esac
+fi
+
+say "restarted; $(head -1 "$DEPLOY_DIR/.deployed-rev" 2>/dev/null || echo '(unknown revision)') is running"
+rm -rf "$PREVIOUS"
+say "previous tree removed"
