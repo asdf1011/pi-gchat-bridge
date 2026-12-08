@@ -442,10 +442,17 @@ test("a comment carries its repository from the request to the seam", async () =
 test("a comment with no repository is refused, and the refusal names the field", async () => {
   // The route does not invent one: `addDraftComment` already refuses, and the honest answer is to
   // pass the absence through so the message is the one whose fix is obvious.
+  //
+  // The stub refuses *because the input says so*, rather than returning the refusal
+  // unconditionally. Returning it unconditionally made this test unable to fail for its own
+  // reason: the status and the message held whether or not the route passed `repo`, so only the
+  // `undefined` assertion below was testing the route at all — and a route that dropped the field
+  // entirely would have satisfied that too.
   const seen: unknown[] = [];
   const served = await serveComments(async (_owner, input) => {
     seen.push(input);
-    return { error: "a comment needs the repository its file is in (--repo)" };
+    if (input.repo === undefined) return { error: "a comment needs the repository its file is in (--repo)" };
+    return { id: "abc" };
   });
   try {
     const response = await fetch(`${served.baseUrl}/v1/conversations/7/comments`, {
