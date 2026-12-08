@@ -150,6 +150,15 @@ export interface EntryView {
   at?: number;
   /** The surface that produced it, when stamped at submit time. Absent means unknown. */
   origin?: string;
+  /**
+   * Images attached to this entry, in order — enough to know a message has pictures and fetch each
+   * by `(entryId, index)` on the artifact routes.
+   *
+   * Carried because dropping it is silent: the field has no reader here yet, but a surface that
+   * rebuilds an entry field by field (as every one of these three sites does) loses anything the
+   * interface does not name, and the web UI hit exactly that with a message that was only a picture.
+   */
+  images?: readonly { mimeType: string }[];
 }
 
 const MAX_LIMIT = 200;
@@ -365,6 +374,7 @@ export async function handleV1(
             text: entry.text,
             ...(entry.at === undefined ? {} : { at: entry.at }),
             ...(entry.origin === undefined ? {} : { origin: entry.origin }),
+            ...(entry.images === undefined ? {} : { images: entry.images }),
           }),
         ),
       });
@@ -384,6 +394,7 @@ export async function handleV1(
           text: entry.text,
           ...(entry.at === undefined ? {} : { at: entry.at }),
           ...(entry.origin === undefined ? {} : { origin: entry.origin }),
+          ...(entry.images === undefined ? {} : { images: entry.images }),
         }),
       );
     json(res, 200, { conversationId, since, newest: window.newest, entries: after });
@@ -446,6 +457,7 @@ export async function handleV1(
               text: entry.text,
               ...(entry.at === undefined ? {} : { at: entry.at }),
               ...(entry.origin === undefined ? {} : { origin: entry.origin }),
+              ...(entry.images === undefined ? {} : { images: entry.images }),
             }),
           ),
         );

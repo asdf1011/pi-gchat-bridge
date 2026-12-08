@@ -637,6 +637,37 @@ test("an unanchored backward read is the newest page", async () => {
   }
 });
 
+test("a message that is only a picture keeps its images on the way out", async () => {
+  // The v1 routes rebuild each entry field by field, so any field the `EntryView` interface does not
+  // name is dropped silently. A message consisting of a photograph is exactly where that is fatal:
+  // `text` is empty, so the images are the whole of it, and a reader that never learns they exist
+  // renders an empty bubble.
+  const seam = {
+    history: async (_id: number, options?: { limit?: number; offset?: number }) => {
+      const all = [
+        { entryId: 1, role: "user" as const, text: "before", images: undefined },
+        { entryId: 2, role: "user" as const, text: "", images: [{ mimeType: "image/png" }] },
+      ];
+      const limit = options?.limit ?? 50;
+      const offset = options?.offset ?? 0;
+      const end = Math.max(0, all.length - offset);
+      return all.slice(Math.max(0, end - limit), end);
+    },
+  } as unknown as SessionHost;
+  const served = await serveEvents(seam, [{ conversationId: 7, address: "spaces/S/threads/T" }]);
+  try {
+    const page = (await (
+      await fetch(`${served.baseUrl}/v1/conversations/7/entries?before=0&limit=10`)
+    ).json()) as { entries: { entryId: number; images?: { mimeType: string }[] }[] };
+    const picture = page.entries.find((entry) => entry.entryId === 2);
+    assert.deepEqual(picture?.images, [{ mimeType: "image/png" }], "the picture survives the walk");
+    const words = page.entries.find((entry) => entry.entryId === 1);
+    assert.equal(words?.images, undefined, "and a message without pictures gains no field");
+  } finally {
+    await served.close();
+  }
+});
+
 test("an address becomes a conversation, once", async () => {
   // A cron job knows its thread and not a conversation id, and the catalogue could only *return* an
   // address. POST is idempotent by address so a scheduled job can always POST and read the id back:

@@ -168,3 +168,50 @@ test("before an anchor, the same two questions are answered about the window abo
   assert.equal(short.atStart, false, "entry 1 is older than this window, so a row above it is missing");
   assert.equal(short.reachedStart, true, "even though the walk did reach the beginning");
 });
+
+// --- pictures ------------------------------------------------------------------
+//
+// A message that is only a picture. Host history attaches `images` to it, but `EntryRef` did not
+// carry the field, so every walk dropped it and the web UI drew an empty bubble for a message that
+// was a photograph. That is the "my pasted image did not appear" report, and it is not about paging
+// at all.
+
+test("an image-only message keeps its images through a forward walk", async () => {
+  const messages: MessageLike[] = entry(1, [
+    { role: "user" as const, text: "", origin: "webui", images: [{ mimeType: "image/png" }] },
+  ]);
+  const window = await entriesAfter(historyOf(messages), 1, 0);
+  assert.equal(window.entries.length, 1, "a message with no text is still a message");
+  assert.deepEqual(window.entries[0]?.images, [{ mimeType: "image/png" }]);
+  assert.equal(window.entries[0]?.text, "");
+});
+
+test("an image-only message keeps its images through a backward walk", async () => {
+  const messages: MessageLike[] = entry(7, [
+    { role: "user" as const, text: "", origin: "webui", images: [{ mimeType: "image/png" }] },
+  ]);
+  const prefix = await entriesBefore(historyOf(messages), 1, 0);
+  assert.equal(prefix.entries.length, 1);
+  assert.deepEqual(prefix.entries[0]?.images, [{ mimeType: "image/png" }]);
+  assert.equal(prefix.atStart, true, "and it is the whole conversation");
+});
+
+test("text and pictures on one message both survive", async () => {
+  const messages: MessageLike[] = entry(3, [
+    {
+      role: "user" as const,
+      text: "look at this",
+      origin: "webui",
+      images: [{ mimeType: "image/png" }, { mimeType: "image/jpeg" }],
+    },
+  ]);
+  const prefix = await entriesBefore(historyOf(messages), 1, 0);
+  assert.equal(prefix.entries[0]?.text, "look at this");
+  assert.deepEqual(prefix.entries[0]?.images, [{ mimeType: "image/png" }, { mimeType: "image/jpeg" }]);
+});
+
+test("a message with no pictures has no images field at all", async () => {
+  const messages: MessageLike[] = entry(1, [{ role: "user" as const, text: "just words" }]);
+  const prefix = await entriesBefore(historyOf(messages), 1, 0);
+  assert.equal("images" in (prefix.entries[0] ?? {}), false, "absent, not an empty array");
+});

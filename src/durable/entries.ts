@@ -23,6 +23,16 @@ export interface MessageLike {
   entryId?: number;
   /** The surface that produced it, when stamped at submit time. Absent means unknown. */
   origin?: string;
+  /**
+   * Images attached to this message, in order. Bytes are never here — the pair `(entryId, index)`
+   * is what the image route takes — so a reader only learns that pictures exist and what type they
+   * are.
+   *
+   * Declared because without it this field was silently shed on the way through: the host attaches
+   * it, `EntryRef` did not carry it, and the web UI drew an empty bubble for a message that was
+   * only a picture. A field nobody names is a field a structural copy drops.
+   */
+  images?: readonly { mimeType: string }[];
 }
 
 /** One entry, ready to hand to a surface. */
@@ -35,6 +45,12 @@ export interface EntryRef {
   at?: number;
   /** Who produced it; absent when nothing stamped it (a turn's intermediate messages). */
   origin?: string;
+  /**
+   * Images attached to the rendered message, in order — enough to draw placeholders and fetch each
+   * one by `(entryId, index)`. Carried through from the transcript rather than looked up later,
+   * because "this message has a picture" is a fact only the entry knows.
+   */
+  images?: readonly { mimeType: string }[];
 }
 
 /** One page-walk's worth of entries after a cursor. */
@@ -89,6 +105,7 @@ export async function entriesAfter(
         text: message.text,
         ...(message.at === undefined ? {} : { at: message.at }),
         ...(message.origin === undefined ? {} : { origin: message.origin }),
+        ...(message.images === undefined ? {} : { images: message.images }),
       });
     }
     if (exhausted) {
@@ -194,6 +211,7 @@ export async function entriesBefore(
         text: message.text,
         ...(message.at === undefined ? {} : { at: message.at }),
         ...(message.origin === undefined ? {} : { origin: message.origin }),
+        ...(message.images === undefined ? {} : { images: message.images }),
       });
     }
     // A page shorter than asked for is the beginning of the transcript, in the same terms the
