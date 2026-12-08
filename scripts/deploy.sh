@@ -112,7 +112,12 @@ say() { echo "deploy: $*"; }
 # Options are parsed by now, so the staging path and the gate can be resolved against them.
 STAGE="${EXPLICIT_STAGE:-${DEPLOY_DIR}.staging}"
 # The gate always belongs to the tree that is live, whichever tree this script was started from.
-RESTART="$DEPLOY_DIR/.restart-when-idle.sh"
+# It is then *copied* out of the tree before the swap, because the swap renames the directory the
+# script lives in: a path into it resolves to nothing the moment the rename happens, which is how
+# a deploy swapped a tree and then failed to restart it with "No such file or directory".
+RESTART_SRC="$DEPLOY_DIR/.restart-when-idle.sh"
+RESTART=""
+gate_copy=""
 
 # The restart script resolves its project from its own location, and it is this one. Exported
 # rather than assumed so a deploy run through a symlinked checkout (or by absolute path into
@@ -142,10 +147,23 @@ fi
 # The gate belongs to the live tree, and is only needed once there is something to swap. Checked
 # here rather than up front, so "nothing staged" is answered first: it is the more common mistake
 # and the one whose fix is a different command.
-if ! [ -f "$RESTART" ]; then
-  say "$RESTART is missing — cannot wait for idle or restart without it" >&2
+if ! [ -f "$RESTART_SRC" ]; then
+  say "$RESTART_SRC is missing — cannot wait for idle or restart without it" >&2
   exit 1
 fi
+# Outside the deploy directory, so the swap cannot move it. Removed on the way out either way:
+# a stray gate script in /tmp is harmless, a stale one that a later deploy finds is not.
+gate_copy="$(mktemp "${TMPDIR:-/tmp}/restart-when-idle.XXXXXX")" || {
+  say "cannot make a stable copy of the gate" >&2
+  exit 1
+}
+cp "$RESTART_SRC" "$gate_copy" && chmod +x "$gate_copy" || {
+  say "cannot copy the gate to $gate_copy" >&2
+  rm -f "$gate_copy"
+  exit 1
+}
+RESTART="$gate_copy"
+trap 'rm -f "$gate_copy"' EXIT
 
 if [ "$MODE" = "check" ]; then
   say "staged: $(head -1 "$STAGE/.deployed-rev" 2>/dev/null || echo '(unknown revision)')"
@@ -207,26 +225,66 @@ fi
 
 # --- 4. Confirm, and only then delete -----------------------------------------
 #
-# `.deployed-rev` gains a fourth line: the tree was swapped in *and* a bridge was seen answering
-# from it. Until that line exists the file is a claim about a directory, which is exactly the
-# confusion that hid a stale process for three hours.
-date -u '+swapped %Y-%m-%dT%H:%M:%SZ' >> "$DEPLOY_DIR/.deployed-rev"
+# "Swapped" is a fact about a directory; "restarted" is a fact about a process, and this is where
+# the two are told apart. It is checked *before* `.deployed-rev` gains its fourth line, because
+# that line is a claim and a claim written before the check is a claim nobody made.
+#
+# Two things went wrong here once, and both were silent:
+#   - the gate reported "no bridge process owns the database lock — nothing to restart" after the
+#     swap, because it read the lock path from a tree that had just been renamed. It exited 0, and
+#     0 was read as "restarted".
+#   - the confirmation below then asked `/healthz`, which the *old* process was still answering, so
+#     a deploy that restarted nothing wrote `swapped` and looked complete.
+#
+# So the check is the process's own working directory: a bridge is running this revision only if
+# some pid is executing `$DEPLOY_DIR`'s entrypoint from inside `$DEPLOY_DIR`. `/healthz` cannot
+# answer that — the process it is asking may be the one that was meant to be replaced.
 
-# And check the thing the fourth line claims. `ls /proc/<pid>/cwd` is the only signal that
-# distinguishes "restarted" from "serving a tree that was replaced under it": on 2026-12-07 every
-# other indicator was green while the process's cwd was `... (deleted)`.
-PID=$(pgrep -f 'dist/durable/main.js' 2>/dev/null | head -1)
-if [ -n "$PID" ] && [ -L "/proc/$PID/cwd" ]; then
-  CWD=$(readlink "/proc/$PID/cwd" 2>/dev/null || echo "")
-  case "$CWD" in
-    *deleted*)
-      say "WARNING: pid $PID is still running a deleted tree ($CWD)" >&2
-      say "the previous tree is KEPT at $PREVIOUS so nothing is lost; restart before trusting this" >&2
-      exit 1
-      ;;
+running_from() {
+  local dir="$1" pid cwd exe
+  for pid in $(pgrep -f 'dist/durable/main.js' 2>/dev/null); do
+    cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null || echo "")
+    [ "$cwd" = "$dir" ] && { echo "$pid"; return 0; }
+  done
+  return 1
+}
+
+# A restart that only stepped over the swap would have left the old process running from
+# `$PREVIOUS` — which still exists at this point, so the pid is checkable.
+OLD_PID=""
+for pid in $(pgrep -f 'dist/durable/main.js' 2>/dev/null); do
+  cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null || echo "")
+  case "$cwd" in
+    "$PREVIOUS"|"$PREVIOUS (deleted)") OLD_PID="$pid" ;;
   esac
+done
+
+if ! PID=$(running_from "$DEPLOY_DIR"); then
+  if [ -n "$OLD_PID" ]; then
+    say "NOT restarted: pid $OLD_PID is still running the previous tree" >&2
+    say "the new tree is in place at $DEPLOY_DIR and the old one is kept at $PREVIOUS" >&2
+    say "start the bridge before trusting what is live — do NOT delete $PREVIOUS" >&2
+  else
+    say "NOT restarted: no bridge is running from $DEPLOY_DIR" >&2
+    say "the new tree is in place and the old one is kept at $PREVIOUS" >&2
+  fi
+  exit 1
 fi
 
-say "restarted; $(head -1 "$DEPLOY_DIR/.deployed-rev" 2>/dev/null || echo '(unknown revision)') is running"
+if ! curl -sf --max-time 5 "http://127.0.0.1:${BRIDGE_PORT:-8081}/healthz" >/dev/null 2>&1; then
+  say "NOT healthy: pid $PID is running from $DEPLOY_DIR but /healthz does not answer" >&2
+  say "the previous tree is kept at $PREVIOUS" >&2
+  exit 1
+fi
+
+# Only now, with a process confirmed running this tree and answering, is the claim true.
+{
+  date -u '+swapped %Y-%m-%dT%H:%M:%SZ'
+  echo "pid $PID"
+} >> "$DEPLOY_DIR/.deployed-rev"
+say "restarted: pid $PID is running $(head -1 "$DEPLOY_DIR/.deployed-rev" 2>/dev/null || echo '(unknown revision)')"
+
+# The old tree is the previous process's working directory, and nothing is running from it now.
+# Deleting it is the last thing a deploy does, and only after the process that used it has gone.
 rm -rf "$PREVIOUS"
 say "previous tree removed"

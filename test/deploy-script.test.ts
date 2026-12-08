@@ -106,6 +106,47 @@ test("an unfinished staging is refused rather than swapped in", async () => {
   }
 });
 
+test("a swap that did not restart is reported as NOT restarted, and the old tree is kept", async () => {
+  // The failure this exists for: after the swap, the gate found no lock (it read the path from a
+  // tree that had just been renamed), logged "nothing to restart", and exited 0 — which deploy.sh
+  // read as success. It then wrote `swapped` into .deployed-rev while the old process was still
+  // serving, and deleted the old tree. A claim written before the check is a claim nobody made.
+  //
+  // The stand-in gate here exits 0 without restarting anything, which is exactly that case.
+  const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "deploy-norestart-"));
+  const deployDir = path.join(dir, "pi-gchat-bridge");
+  const stage = `${deployDir}.staging`;
+  // A "live" tree with a revision, and a staging one that is complete enough to swap.
+  for (const tree of [deployDir, stage]) {
+    fs.mkdirSync(path.join(tree, "dist", "durable"), { recursive: true });
+    fs.writeFileSync(path.join(tree, "dist", "durable", "main.js"), `// ${tree}\n`);
+  }
+  fs.writeFileSync(path.join(deployDir, ".deployed-rev"), "old-one\n" + "0".repeat(40) + "\n2026-01-01T00:00:00Z\n");
+  fs.writeFileSync(path.join(stage, ".deployed-rev"), "new-one\n" + "1".repeat(40) + "\n2026-01-02T00:00:00Z\n");
+  // A gate that says "nothing to do" and exits 0 — the misleading success.
+  fs.writeFileSync(path.join(deployDir, ".restart-when-idle.sh"), "#!/usr/bin/env bash\nexit 0\n");
+
+  const { code, out } = await new Promise<{ code: number; out: string }>((resolve) => {
+    execFile("bash", [SCRIPT, "--dir", deployDir, "--now"], { env: { ...process.env, BRIDGE_PORT: "0" } }, (error, stdout, stderr) => {
+      resolve({ code: error === null ? 0 : ((error.code as number | undefined) ?? 1), out: `${stdout}${stderr}` });
+    });
+  });
+  try {
+    assert.equal(code, 1, "not a success: the bridge is still on the old tree");
+    assert.match(out, /NOT restarted/);
+    // The swap happened, so the new revision IS on disk — the point is that it is not running.
+    assert.match(fs.readFileSync(path.join(deployDir, ".deployed-rev"), "utf8"), /^new-one$/m);
+    assert.doesNotMatch(
+      fs.readFileSync(path.join(deployDir, ".deployed-rev"), "utf8"),
+      /^swapped /m,
+      "no claim of a swap-and-restart that did not happen",
+    );
+    assert.ok(fs.existsSync(`${deployDir}.previous`), "the old tree is kept, so nothing is lost");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("--help names the order the steps happen in", async () => {
   const { code, out } = await run(["--help"]);
   assert.equal(code, 0);
