@@ -102,7 +102,22 @@ export interface V1CommentDeps {
    */
   add(
     ownerConversationId: number,
-    input: { file: string; line: number; endLine?: number; text: string; author: string; revision?: string },
+    input: {
+      file: string;
+      line: number;
+      endLine?: number;
+      text: string;
+      author: string;
+      revision?: string;
+      /**
+       * The repository the file is in, absolute — required, and the reason is in
+       * `addDraftComment`: a comment is stored against a file in a named repository so a later
+       * reader can place it without searching. Declared here because a field the seam type does
+       * not name is a field every implementation may drop, which is how this one came to be
+       * passed by the client and discarded by the route.
+       */
+      repo?: string;
+    },
     wroteFrom: number,
   ): Promise<{ id: string } | { error: string }>;
   /** Reply in an existing thread; the reply reaches every subscriber but its author. */
@@ -666,6 +681,15 @@ export async function handleV1(
       wroteFrom?: unknown;
       revision?: unknown;
       ids?: unknown;
+      /**
+       * The repository the file is in, absolute. Required for a new comment — see `addDraftComment`.
+       *
+       * It was missing from this type while being *required* two layers down, so every write was
+       * refused with "a comment needs the repository its file is in (--repo)" and no client could
+       * satisfy it: the flag was parsed, sent, and dropped here. Three reviewers spent a turn each
+       * discovering that before it was found.
+       */
+      repo?: unknown;
     };
     const text = typeof body.text === "string" ? body.text.trim() : "";
     const author = typeof body.author === "string" ? body.author.trim() : "";
@@ -711,9 +735,22 @@ export async function handleV1(
       const revision = typeof body.revision === "string" && body.revision.trim() !== ""
         ? body.revision.trim()
         : undefined;
+      // Forwarded, not inferred. `addDraftComment` refuses a comment without it, because placing
+      // one means answering "which repository" and a reader should not have to search for the
+      // answer. An empty or absent value is passed through as absent so the refusal names the
+      // missing field rather than this route inventing one.
+      const repo = typeof body.repo === "string" && body.repo.trim() !== "" ? body.repo.trim() : undefined;
       const result = await deps.comments.add(
         Number(comments[1]),
-        { file, line, ...(endLine === undefined ? {} : { endLine }), text, author, ...(revision === undefined ? {} : { revision }) },
+        {
+          file,
+          line,
+          ...(endLine === undefined ? {} : { endLine }),
+          text,
+          author,
+          ...(revision === undefined ? {} : { revision }),
+          ...(repo === undefined ? {} : { repo }),
+        },
         wroteFrom,
       );
       if ("error" in result) {

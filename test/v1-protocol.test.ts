@@ -17,7 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
 
-import { handleV1, type ConversationAddress } from "../src/session-host/v1-routes.js";
+import { handleV1, type ConversationAddress, type V1CommentDeps } from "../src/session-host/v1-routes.js";
 import { ActivityFeed } from "../src/durable/activity.js";
 import {
   ensureConversation,
@@ -354,6 +354,112 @@ async function serveEvents(seam: SessionHost, addresses: ConversationAddress[], 
       }),
   };
 }
+
+/**
+ * The comments route, with the seam stubbed so the *route* is what is under test.
+ *
+ * `add` records what it was handed, which is the whole point: the failure this exists for was a
+ * field the route accepted from the client and then did not pass on, and only the seam can see
+ * that.
+ */
+async function serveComments(
+  add: V1CommentDeps["add"],
+): Promise<{ baseUrl: string; close: () => Promise<void> }> {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    handleV1(req, res, url, {
+      seam: {} as SessionHost,
+      conversations: async () => [],
+      comments: {
+        add,
+        reply: async () => ({ id: "x", notified: [] }),
+        resolve: async () => true,
+        drafts: async () => [],
+        submit: async () => ({ sent: 0, notified: [] }),
+        view: async () => [],
+      },
+    })
+      .then((handled) => {
+        if (!handled && !res.headersSent) {
+          res.writeHead(404);
+          res.end("unhandled");
+        }
+      })
+      .catch((error: unknown) => {
+        if (!res.headersSent) res.writeHead(500);
+        res.end(String(error));
+      });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+test("a comment carries its repository from the request to the seam", async () => {
+  // The bug this exists for: `addDraftComment` requires `repo`, the CLI sent it, and the route
+  // declared its body type without it — so it was dropped in the middle and every write was
+  // refused with "a comment needs the repository its file is in (--repo)". Three reviewers each
+  // spent a turn discovering that no client could satisfy the requirement.
+  const seen: unknown[] = [];
+  const served = await serveComments(async (_owner, input) => {
+    seen.push(input);
+    return { id: "abc" };
+  });
+  try {
+    const response = await fetch(`${served.baseUrl}/v1/conversations/7/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        file: "src/foo.ts",
+        line: 12,
+        text: "this allocates per call",
+        author: "review",
+        wroteFrom: 9,
+        revision: "krlmzoqm",
+        repo: "/workspace/artifacts/conversation/7/repo",
+      }),
+    });
+    assert.equal(response.status, 201);
+    assert.equal(seen.length, 1, "the seam was called");
+    assert.equal(
+      (seen[0] as { repo?: string }).repo,
+      "/workspace/artifacts/conversation/7/repo",
+      "the repository reaches the layer that requires it",
+    );
+  } finally {
+    await served.close();
+  }
+});
+
+test("a comment with no repository is refused, and the refusal names the field", async () => {
+  // The route does not invent one: `addDraftComment` already refuses, and the honest answer is to
+  // pass the absence through so the message is the one whose fix is obvious.
+  const seen: unknown[] = [];
+  const served = await serveComments(async (_owner, input) => {
+    seen.push(input);
+    return { error: "a comment needs the repository its file is in (--repo)" };
+  });
+  try {
+    const response = await fetch(`${served.baseUrl}/v1/conversations/7/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file: "src/foo.ts", line: 1, text: "x", author: "review", wroteFrom: 9 }),
+    });
+    assert.equal(response.status, 400);
+    assert.equal((seen[0] as { repo?: string }).repo, undefined, "absent stays absent");
+    assert.match(((await response.json()) as { error: string }).error, /--repo/);
+  } finally {
+    await served.close();
+  }
+});
 
 test("a poll returns what is after the cursor, and does not wait for more", async () => {
   const { seam } = streamSeam([
