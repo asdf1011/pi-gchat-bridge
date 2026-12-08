@@ -352,7 +352,11 @@ export async function handleV1(
       json(res, 200, {
         conversationId,
         before,
+        // Both, because they answer different questions: `atStart` is "older content exists" for a
+        // reader that only has to know when to stop offering it, `reachedStart` is "the walk got to
+        // the beginning" for one that may hold a window missing its oldest row.
         atStart: prefix.atStart,
+        reachedStart: prefix.reachedStart,
         entries: prefix.entries.map(
           (entry): EntryView => ({
             conversationId,

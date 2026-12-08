@@ -591,10 +591,18 @@ export async function handleWebRequest(
     res.end(
       JSON.stringify({
         messages: messages.map((m) => ({ ...m, html: renderMarkdown(m.text, WEB_RENDER_OPTIONS) })),
-        // The oldest id in this page, which is the anchor for the next one; and whether there is
-        // anything older at all, which is a different question from "this page was short".
+        // The oldest id in this page, which is the anchor for the next one.
         before: messages[0]?.entryId ?? before,
+        // Two flags, and the page needs both:
+        //   - `atStart` — this window holds everything older, so the pane can stop. It is not the
+        //     same as "nothing older exists": a window can skip the row above it when this
+        //     conversation's messages are far denser than the message budget (one entry per
+        //     message, so an image is its own entry) and the walk runs out of pages first.
+        //   - `reachedStart` — the walk got to the beginning of the transcript, so asking for more
+        //     before `before` is still worth doing. It stays true above a window that skipped its
+        //     oldest row, which is exactly the case the pane has to keep paging through.
         atStart: prefix.atStart,
+        reachedStart: prefix.reachedStart,
       }),
     );
     return true;

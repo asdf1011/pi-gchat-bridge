@@ -244,13 +244,19 @@ async function loadPage(
           historyRequests.push({ limit, before });
           const older = before === 0 ? all : all.filter((message) => message.entryId < before);
           const page = older.slice(Math.max(0, older.length - limit));
+          // The route's two flags, modelled rather than guessed. `atStart` is "everything older is in
+          // this window"; `reachedStart` is "asking again is pointless". They are the same answer here
+          // because a fixture entry holds one message, which is the case where the two agree — the
+          // page's own handling of the case where they differ is covered by the entries tests.
+          const reachedStart = older.length <= limit;
           return {
             ok: true,
             status: 200,
             json: async () => ({
               messages: page,
               before: page[0]?.entryId ?? before,
-              atStart: older.length <= limit,
+              atStart: reachedStart,
+              reachedStart,
             }),
           };
         }

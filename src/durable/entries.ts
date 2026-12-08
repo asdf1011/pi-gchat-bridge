@@ -113,13 +113,30 @@ export interface EntryPrefix {
   /** Entries in ascending order, grouped by entry id — the newest `limit` before `before`. */
   entries: EntryRef[];
   /**
-   * True when the walk reached the beginning of the transcript.
+   * True when the walk reached the beginning of the transcript **and this window holds all of it**.
    *
    * This is the flag a reader paging backwards actually needs: "there is nothing older" is a
    * different statement from "this page was short", and a surface offering "show earlier" has to
    * know which one it is looking at.
+   *
+   * It is a conjunction, not the walk's own "I saw the oldest page" fact. A conversation can be
+   * read to its beginning and still not be all here: the messages *are* entries, and one entry's
+   * later messages can be beyond the walk budget while the entry's own id counts as held — see the
+   * note in `entriesBefore`. Answering `true` in that case tells a paging surface there is nothing
+   * above a window that is missing its oldest row, and it puts "Start of conversation" under a
+   * conversation that is not at its start.
    */
   atStart: boolean;
+  /**
+   * True when the backwards walk stopped before the beginning of the transcript.
+   *
+   * The same question as `atStart` asked of the log rather than of the window, and reported
+   * separately because the two disagree in exactly the case that matters: a window can be missing
+   * the oldest entry it *should* hold (its later messages fell outside the page budget) while the
+   * walk itself did reach the beginning. A reader that wants the row above the oldest one it holds
+   * must page again on this flag, not on `atStart`.
+   */
+  reachedStart: boolean;
 }
 
 /**
@@ -146,15 +163,25 @@ export async function entriesBefore(
   const maxPages = options.maxPages ?? 10;
   const anchor = before === 0 ? Number.POSITIVE_INFINITY : before;
   const byEntry = new Map<number, EntryRef>();
-  let atStart = false;
+  let reachedStart = false;
+  // Entries the walk found and then left out of what it returns, because the budget ran out first.
+  let heldBack = false;
 
+  // Read past the point where there are enough entries, deliberately.
+  //
+  // The budget counts entries and the pages count messages, so "I have `limit` entries" does not
+  // mean the window can start there: one more page may hold more messages of the *oldest* entry in
+  // hand, and stopping early is what made the window begin after a row the reader can see the
+  // existence of but not the content of. So the walk continues until either the transcript ends or
+  // one full page adds no entry it did not already have — which is the only proof that nothing more
+  // precedes it.
   for (let page = 0; page < maxPages; page += 1) {
     const messages = await deps.history(conversationId, limit, page * limit);
     if (!messages || messages.length === 0) {
-      atStart = true;
+      reachedStart = true;
       break;
     }
-    if (messages.length < limit) atStart = true;
+    const before = byEntry.size;
     for (const message of messages) {
       if (message.entryId === undefined) continue;
       if (message.entryId >= anchor) continue;
@@ -169,13 +196,45 @@ export async function entriesBefore(
         ...(message.origin === undefined ? {} : { origin: message.origin }),
       });
     }
-    if (atStart) break;
-    if (byEntry.size >= limit) break;
+    // A page shorter than asked for is the beginning of the transcript, in the same terms the
+    // forward read uses. An *empty* page is the case above, and is what guarantees this terminates.
+    if (messages.length < limit) {
+      reachedStart = true;
+      break;
+    }
+    // A full page that added nothing new normally means its messages all belong to an entry already
+    // in hand, so nothing earlier can add an entry either — except when the page added nothing
+    // because it is entirely at or after the anchor. That page is *above* the window, not the same
+    // as it, and the walk has to step over it to the rows the anchor is actually asking about.
+    if (byEntry.size === before && before > 0) {
+      heldBack = true;
+      break;
+    }
   }
 
   const entries = [...byEntry.values()].sort((a, b) => a.entryId - b.entryId);
-  // The newest `limit` of what was found: a page that ran past its budget must still answer with
+  // The newest `limit` of what was found: a walk that ran past its budget must still answer with
   // the entries nearest the anchor, or "show earlier" would jump.
   const trimmed = entries.slice(Math.max(0, entries.length - limit));
-  return { entries: trimmed, atStart: atStart && trimmed[0]?.entryId === entries[0]?.entryId };
+  // `atStart` says this window is the whole of what precedes the anchor, and it is a conjunction of
+  // two independent things:
+  //
+  //   - the walk got to the beginning of the transcript (`reachedStart`); and
+  //   - the beginning is actually *in* the window, rather than trimmed off its front.
+  //
+  // The second is why this is not just `reachedStart`. One entry can hold several messages — a
+  // turn'"'"'s text and its picture, an answer split across blocks — so the budget that fills first can
+  // be the message one, leaving more entries in hand than the window has room for. When that
+  // happens the trim drops the oldest, and a surface told "atStart" would print "Start of
+  // conversation" above a row it had skipped. Every message being its own entry makes this the
+  // ordinary case in a busy conversation, not a corner: it is how an image pasted into the web UI
+  // went missing from its history.
+  const oldestFound = entries[0];
+  const oldestHeld = trimmed[0];
+  const windowIsWhole = oldestFound !== undefined && oldestHeld?.entryId === oldestFound.entryId;
+  const atStart = reachedStart && windowIsWhole;
+  // `reachedStart` is the walk'"'"'s own answer and is reported unchanged: a caller that wants "there is
+  // more above what I hold" reads it, and one that wants "stop offering earlier messages" reads
+  // `atStart`. They differ exactly in the case above, where paging again would skip a row.
+  return { entries: trimmed, atStart, reachedStart };
 }

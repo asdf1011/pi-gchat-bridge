@@ -1735,15 +1735,18 @@ function messageRow(role, html, at, live, images, entryId, unsettled, failed, me
   }
 
   // Images someone sent: fetched from this origin by entry and index, so the
-  // transcript payload stays text.
-  if (images && images.length && current) {
+  // transcript payload stays text. `message` is the history row this came from, and the images are
+  // keyed on *its* entry — not on `current`, which is only true by coincidence. It stopped being
+  // true the moment a page could be repainted for a conversation the reader had already left.
+  const imageOwner = entryId !== undefined && entryId !== null ? entryId : message?.entryId;
+  if (images && images.length && current && imageOwner !== undefined && imageOwner !== null) {
     const strip = document.createElement('div');
     strip.className = 'images';
     images.forEach((image, index) => {
       const img = document.createElement('img');
       img.loading = 'lazy';
       img.alt = image.mimeType || 'image';
-      img.src = image.dataUrl || rel('api/c/' + current + '/image/' + image.entryId + '/' + index);
+      img.src = image.dataUrl || rel('api/c/' + current + '/image/' + imageOwner + '/' + index);
       strip.append(img);
     });
     if (strip.childElementCount > 0) bubble.append(strip);
@@ -1852,6 +1855,22 @@ let anchoredEntry = undefined;
 
 /** Messages loaded so far, oldest first. `transcript` is the same array. */
 let historyComplete = false;
+/**
+ * Whether the transcript has been read all the way to its beginning.
+ *
+ * Not the same as `historyComplete`, and the difference is the bug this pair exists for. One entry
+ * can hold several messages and the server's page budget counts *messages*, so a window of 50 is a
+ * handful of turns in a conversation where every message is its own entry — and it comes back
+ * without the oldest row it should have ended on. The server says so (`atStart: false`), the pane
+ * stops offering "earlier", and the top of a long conversation renders as "Start of conversation"
+ * with a turn missing under it: what an image pasted into the web UI looked like when it vanished.
+ *
+ * So there are two questions and both are asked:
+ *   - `historyComplete` — is anything missing from what is on screen, above the oldest row held;
+ *   - `atStart` — did the walk reach the beginning of the transcript.
+ * Paging continues while the anchor can still move; only `atStart` settles the button.
+ */
+let reachedTranscriptStart = false;
 /** A page is in the air: a scroll must not ask for a second copy. */
 let loadingEarlier = false;
 /** How many messages the server has already given us, counting back from the end. */
@@ -1885,9 +1904,12 @@ function paintEarlier() {
     return;
   }
   earlierButton.hidden = false;
-  earlierButton.classList.toggle('settled', historyComplete);
-  earlierButton.disabled = historyComplete || loadingEarlier;
-  earlierButton.textContent = historyComplete
+  earlierButton.classList.toggle('settled', reachedTranscriptStart && historyComplete);
+  earlierButton.disabled = (reachedTranscriptStart && historyComplete) || loadingEarlier;
+  // The beginning of the *conversation*, not the beginning of what this page happened to fetch: a
+  // window can be complete for the pane and still have turns above it, and claiming otherwise is
+  // what made the button vanish over a gap.
+  earlierButton.textContent = reachedTranscriptStart && historyComplete
     ? 'Start of conversation'
     : loadingEarlier
       ? 'Loading earlier…'
@@ -1938,7 +1960,7 @@ function prependEarlier(older) {
  * pages would then re-request the same window forever.
  */
 async function loadEarlier() {
-  if (!current || loadingEarlier || historyComplete) return;
+  if (!current || loadingEarlier || reachedTranscriptStart) return;
   loadingEarlier = true;
   paintEarlier();
   const id = current;
@@ -1952,8 +1974,15 @@ async function loadEarlier() {
     const older = Array.isArray(page?.messages) ? page.messages : [];
     // The anchor moves to the oldest id now held, and `atStart` — not a short page — is what says
     // there is nothing older. A page can be short for reasons other than the beginning.
+    const previousAnchor = beforeAnchor;
     if (older.length > 0) beforeAnchor = page?.before ?? older[0]?.entryId ?? beforeAnchor;
+    // `atStart` is the server saying *this window* holds everything older — which is the only thing
+    // that may hide the button, because it is the only one that accounts for a window that skipped a
+    // row. `reachedStart` is the walk having got to the beginning, which is what says "the anchor
+    // cannot move any further" and so when asking again would fetch the same page for ever.
     historyComplete = page?.atStart === true || older.length === 0;
+    reachedTranscriptStart =
+      page?.reachedStart === true || older.length === 0 || beforeAnchor === previousAnchor;
     prependEarlier(older);
   } catch {
     // Leave `historyComplete` alone so the next scroll tries again: a dropped
@@ -1971,8 +2000,8 @@ async function loadEarlier() {
  *
  * The transcript is paged backwards, so the entry a link names is usually not in the first page —
  * a deep link to a turn three hundred messages up has to read its way back to it. Bounded by
- * `historyComplete`, so a stale or invented id stops at the beginning of the conversation instead
- * of fetching for ever.
+ * `reachedTranscriptStart`, so a stale or invented id stops at the beginning of the transcript
+ * instead of fetching for ever — `historyComplete` would have stopped it a page short, at a gap.
  *
  * Returns whether the entry was reached. The caller decides what to say when it was not: silently
  * leaving the reader at the bottom of an old thread is the failure this exists to avoid.
@@ -1993,7 +2022,10 @@ async function scrollToEntry(entryId) {
       anchoredEntry = entryId;
       return true;
     }
-    if (historyComplete || loadingEarlier) return false;
+    // `reachedTranscriptStart`, not `historyComplete`: a window can be complete for the pane and
+    // still have rows above it, and giving up there is how a link to an older turn reported it
+    // missing while the turn was still there to fetch.
+    if (reachedTranscriptStart || loadingEarlier) return false;
     const held = transcript.length;
     await loadEarlier();
     // Nothing more arrived, so there is nothing left to look in.
@@ -2355,6 +2387,7 @@ async function loadHistory() {
   if (!current) return;
   beforeAnchor = 0;
   historyComplete = false;
+  reachedTranscriptStart = false;
   loadingEarlier = false;
   // `painted` is deliberately left alone: `paint()` re-establishes it, and clearing it here meant a
   // repaint from a catch-up had no position to restore. `open` is where a fresh page starts.
@@ -2371,6 +2404,11 @@ async function loadHistory() {
     transcript = Array.isArray(page?.messages) ? page.messages : [];
     beforeAnchor = page?.before ?? 0;
     historyComplete = page?.atStart === true || transcript.length === 0;
+    // A window that is not the whole conversation has an anchor worth asking about, however short
+    // the page was. "Reached the start" is the server's answer, and its absence (an older bridge, a
+    // test double) is read as "this window is everything", which is the old behaviour.
+    reachedTranscriptStart =
+      page?.reachedStart === true || historyComplete || beforeAnchor === 0;
     historySatisfiedConversation = id;
   } catch {
     // A failed read leaves the transcript as it was. Emptying it here is how a dropped request turned
