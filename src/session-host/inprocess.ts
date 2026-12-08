@@ -855,9 +855,19 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       // and the key a viewer sends is not the path jj wants, so the conversion can
       // refuse. That refusal is the comment being wrong, and it says so, rather
       // than annotating a path that happens to exist somewhere else.
+      // **The repository the caller named, not the conversation's own.** A comment states its
+      // repository so that placing it is a lookup rather than a search — that is what `--repo`
+      // is for, and `addDraftComment` refuses a comment without one. Passing `repo` here anyway
+      // read the field, validated it, stored the comment under it, and then searched the
+      // conversation's directory for the file instead: the one input that could have answered
+      // the question directly was the one dropped, and the search that remained looked in a
+      // directory that does not hold the reviewed clone.
+      //
+      // `repo` stays the fallback, because a person commenting from the pane sends no repository
+      // — they are looking at the conversation's own artifacts, and that is unambiguous.
       const found = await locateInHistory(
         input.file,
-        repo ?? "",
+        input.repo ?? repo ?? "",
         options.roots,
         await siblingConversationDirs(options.conversationReposDir, repo),
       );

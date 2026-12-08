@@ -171,6 +171,75 @@ test("a './'-prefixed key is still a draft, and matches for the duplicate check"
   assert.equal((await host.draftCommentIds(conversationId, 7)).length, 2, "and both are drafts");
 });
 
+test("a comment resolves against the repository the caller names, not the conversation's own", { skip }, async () => {
+  // The deployment this runs in keeps each conversation's clones *inside* its directory:
+  // `conversation/151322/bridge`, `conversation/151322/skills`. The conversation directory itself
+  // is not a repository, and the reviewed clone is a nested one beside it, so a key like
+  // `src/durable/host.ts` is a file in the clone and nothing at all relative to the conversation.
+  //
+  // `locateInHistory` was called with the *conversation's* repository no matter what the caller
+  // said, and searched outward from there. A reviewer naming the right repository still had its
+  // file looked for in the wrong place — the one input that could have answered directly was the
+  // one dropped. This pins the parameter that was ignored.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "comment-nested-"));
+  const conversation = path.join(dir, "conversation", "151322");
+  const clone = path.join(conversation, "bridge");
+  fs.mkdirSync(path.join(clone, "artifacts/conversation/151322"), { recursive: true });
+  fs.mkdirSync(path.join(conversation, "artifacts/conversation/151322"), { recursive: true });
+  // The reviewed clone is its own repository, nested beside the conversation's own directory.
+  await initArtifactRepo(clone);
+  fs.mkdirSync(path.join(clone, "src/durable"), { recursive: true });
+  fs.writeFileSync(path.join(clone, "src/durable/host.ts"), "// reviewed\nconst x = 1;\n");
+  assert.ok(await commitTurn(clone, 1));
+
+  try {
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { models: createModels(), registry: createRegistry() },
+      BACKGROUND_CONTEXT,
+    );
+    harness.resume();
+    const host = Object.create(BridgeHost.prototype) as BridgeHost;
+    Object.assign(host, {
+      harness,
+      context: BACKGROUND_CONTEXT,
+      modelRuntime: {
+        getModel: () => undefined,
+        getModels: () => [],
+        getAllAvailable: async () => [],
+      } as unknown as ModelRuntime,
+      cwd: dir,
+      dbPath: ":memory:",
+      pending: new Map(),
+    });
+    const created = await host.createNamed("threads/N", { model: { provider: "p", modelId: "m" } });
+    const owner = created.conversationId;
+    const seam = inProcessSessionHost({
+      host,
+      roots: [dir],
+      artifactRepoFor: () => path.join(conversation, "artifacts", "conversation", String(owner)),
+    });
+
+    // Naming the clone is what should place the file. Without it the key has nowhere to resolve:
+    // the conversation's own directory does not hold `src/durable/host.ts`.
+    const placed = await seam.addComment(owner, {
+      repo: clone,
+      file: "src/durable/host.ts",
+      selection: { line: 2 },
+      text: "the constant is unused",
+    });
+    assert.ok("comment" in placed, `expected the clone to place the file, got ${JSON.stringify(placed)}`);
+    assert.equal(placed.comment.file, "src/durable/host.ts", "the key is relative to the named repository");
+    assert.equal(
+      placed.comment.anchors[0]?.content,
+      "const x = 1;",
+      "and the anchor is the line as the *named* repository has it — the conversation's own copy does not have the file at all",
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a comment on the conversation's own file still works", { skip }, async () => {
   const { seam, conversationId, repo } = await deployment();
   const created = await seam.addComment(conversationId, {
