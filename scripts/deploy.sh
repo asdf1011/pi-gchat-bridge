@@ -51,7 +51,11 @@ SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]
 PROJECT_DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
 cd "$PROJECT_DIR"
 
-RESTART="$PROJECT_DIR/.restart-when-idle.sh"
+# Resolved against the *live* directory, not `$PROJECT_DIR`. This script can be run from a staged
+# tree — and must be, when what it is installing is a new deploy that the old one cannot swap — and
+# after the swap the directory it started in has been renamed. A path taken from `$PROJECT_DIR`
+# then names nothing, which is how the first version of this fix swapped a tree and then failed to
+# restart it. `$DEPLOY_DIR` is set below, so the assignment is deferred to after the options.
 QUIET=30
 MAXWAIT=900
 MODE=deploy          # deploy | now | check | no-restart
@@ -105,8 +109,10 @@ done
 
 say() { echo "deploy: $*"; }
 
-# Options are parsed by now, so the staging path can be resolved against them.
+# Options are parsed by now, so the staging path and the gate can be resolved against them.
 STAGE="${EXPLICIT_STAGE:-${DEPLOY_DIR}.staging}"
+# The gate always belongs to the tree that is live, whichever tree this script was started from.
+RESTART="$DEPLOY_DIR/.restart-when-idle.sh"
 
 # The restart script resolves its project from its own location, and it is this one. Exported
 # rather than assumed so a deploy run through a symlinked checkout (or by absolute path into
@@ -114,11 +120,6 @@ STAGE="${EXPLICIT_STAGE:-${DEPLOY_DIR}.staging}"
 # script's default happens to find. The two ends disagreeing is silent: the lock is not seen,
 # "no bridge owns the lock" is logged, and nothing restarts.
 export BRIDGE_PROJECT_DIR="$PROJECT_DIR"
-
-if ! [ -f "$RESTART" ]; then
-  say "$RESTART is missing — cannot restart without it" >&2
-  exit 1
-fi
 
 # --- 0. Is there anything to swap? --------------------------------------------
 #
@@ -135,6 +136,14 @@ fi
 if [ ! -f "$STAGE/dist/durable/main.js" ]; then
   say "$STAGE has no build — it is an unfinished staging, not a deploy tree" >&2
   say "stage it again from your clone" >&2
+  exit 1
+fi
+
+# The gate belongs to the live tree, and is only needed once there is something to swap. Checked
+# here rather than up front, so "nothing staged" is answered first: it is the more common mistake
+# and the one whose fix is a different command.
+if ! [ -f "$RESTART" ]; then
+  say "$RESTART is missing — cannot wait for idle or restart without it" >&2
   exit 1
 fi
 
