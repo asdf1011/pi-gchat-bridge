@@ -55,6 +55,15 @@ export interface SupervisorOptions<C extends Supervisable> {
   /** Called after each spawn, e.g. to accept a new link. */
   onStart?: (child: C, attempt: number) => void;
   policy?: RestartPolicy;
+  /**
+   * Did this generation ever serve?
+   *
+   * A veto over the duration rule, not a replacement for it: a run this long resets the backoff, but
+   * the caller can refuse that for a generation it knows never got as far as serving — a boot that
+   * died, which duration alone would call healthy and retry at `baseMs` for ever. `fork-adapter.ts`
+   * is where "served" is decided.
+   */
+  served?(child: C): boolean;
   log?: (message: string) => void;
   /** Injected for tests; defaults to the real timers. */
   setTimeout?: (fn: () => void, ms: number) => unknown;
@@ -104,9 +113,17 @@ export function supervise<C extends Supervisable>(options: SupervisorOptions<C>)
       if (stopped) return;
       child = undefined;
       const ranFor = Date.now() - startedAt;
-      // A run that lasted resets the count, so the next crash waits `baseMs`
-      // rather than continuing where an earlier burst left off.
-      if (ranFor >= policy.resetAfterMs) failures = 0;
+      // A run that lasted resets the count, so the next crash waits `baseMs` rather than continuing
+      // where an earlier burst left off. A caller that knows the generation never got as far as
+      // serving can veto that, because how long a boot lived says nothing about whether it worked.
+      //
+      // A veto, not a replacement: `served` is an *additional* way to fail, so a generation that
+      // served for six hours still resets the count when it finally crashes, which is what this
+      // class promises. Letting `served` replace the duration test would have made every adapter
+      // restart back off from a floor it had earned by being up.
+      const ranLongEnough = ranFor >= policy.resetAfterMs;
+      const healthy = ranLongEnough && (options.served === undefined || options.served(spawned));
+      if (healthy) failures = 0;
       failures += 1;
       const delay = backoffDelayMs(failures, policy);
       log(

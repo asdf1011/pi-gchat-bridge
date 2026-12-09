@@ -217,7 +217,7 @@ async function main(): Promise<void> {
       name: "chat-adapter",
       onReady: (where) => logger.info(`[bridge] chat adapter ready on ${where}`),
     },
-    (child) => acceptAdapterLink(objectHost, child, "chat-adapter"),
+    (child, readiness) => acceptAdapterLink(objectHost, child, "chat-adapter", readiness),
   );
   logger.info(`[bridge] chat adapter forked; /notify is served on ${chatPort}`);
 
@@ -356,7 +356,7 @@ async function main(): Promise<void> {
       name: "web-adapter",
       onReady: (where) => logger.info(`[bridge] web adapter ready on ${where}`),
     },
-    (child) => acceptAdapterLink(objectHost, child, "web-adapter"),
+    (child, readiness) => acceptAdapterLink(objectHost, child, "web-adapter", readiness),
   );
   logger.info(`[bridge] web adapter forked; /web is served on ${webPort}`);
 
@@ -402,7 +402,7 @@ async function main(): Promise<void> {
         name: "web-adapter-dev",
         onReady: (where) => logger.info(`[bridge] dev web adapter ready on ${where}`),
       },
-      (child) => acceptAdapterLink(objectHost, child, "web-adapter-dev"),
+      (child, readiness) => acceptAdapterLink(objectHost, child, "web-adapter-dev", readiness),
     );
     logger.info(`[bridge] dev web adapter forked; served on ${devPort}`);
   }

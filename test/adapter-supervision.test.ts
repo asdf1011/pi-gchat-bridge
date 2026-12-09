@@ -89,7 +89,7 @@ test("a forked adapter reaches the host, and its replacement gets a fresh link",
       onReady: () => ready.resolve(),
       log: () => {},
     },
-    (child) => acceptAdapterLink(objectHost, child, "fixture-adapter"),
+    (child, readiness) => acceptAdapterLink(objectHost, child, "fixture-adapter", readiness),
   );
 
   try {
@@ -135,7 +135,7 @@ test("a link that dies is treated as a crash: the stranded adapter is replaced",
       marker: "FIXTURE_ADAPTER_LISTENING ",
       log: () => {},
     },
-    (child) => acceptAdapterLink(objectHost, child, "fixture-adapter"),
+    (child, readiness) => acceptAdapterLink(objectHost, child, "fixture-adapter", readiness),
   );
 
   try {
@@ -184,6 +184,215 @@ test("the adapter keepalive outlasts a stalled event loop", () => {
     LINK_PING_TIMEOUT_MS <= 300_000,
     `a wedged adapter must still be replaced in minutes; ${LINK_PING_TIMEOUT_MS} ms is too long`,
   );
+});
+
+test("a boot that outlives the keepalive is not replaced while its budget runs", { timeout: 120_000 }, async () => {
+  // The case the whole change is for, stated as exactly what the design delivers. The child says
+  // nothing for longer than the keepalive -- what a real adapter's import graph looks like from the
+  // parent, since `createHost` runs only after it -- and the keepalive fires first.
+  //
+  // What this pins is the *replacement decision*: the generation survives its budget even though its
+  // link was closed, because a close before the marker is a boot that has not finished. It does not
+  // come back to serve, and cannot: the keepalive is finite on purpose, for the web adapter that
+  // never exits on a dead link (`web-host.ts`), so once that link is gone nothing here can repair it.
+  //
+  // That limit is the price of not leaving a wedged web adapter unbounded, and it is written down in
+  // `acceptAdapterLink` rather than asserted away here.
+  const objectHost = serveSessionHost(fakeSeam());
+  const port = await freePort();
+  const ready = Promise.withResolvers<void>();
+  const lines: string[] = [];
+
+  const supervisor = forkAdapter(
+    {
+      entry: new URL("./fixtures/boot-adapter.ts", import.meta.url),
+      execArgv: ["--import", "tsx"],
+      env: { FIXTURE_PORT: String(port), FIXTURE_BOOT_MS: "2000" },
+      marker: "BOOT_ADAPTER_LISTENING ",
+      onReady: () => ready.resolve(),
+      log: (line) => lines.push(line),
+    },
+    (child, readiness) =>
+      acceptAdapterLink(objectHost, child, "boot-adapter", readiness, {
+        pingTimeout: 1_000,
+        pingInterval: 200,
+        bootGraceMs: 60_000,
+      }),
+  );
+
+  try {
+    const first = supervisor.current();
+    assert.ok(first?.pid, "a child is running");
+
+    await ready.promise; // the marker, well after the keepalive fired
+    assert.equal(
+      supervisor.current()?.pid,
+      first!.pid,
+      `the booting child was replaced inside its budget; log: ${lines.join(" | ")}`,
+    );
+    assert.equal(
+      lines.filter((line) => line.includes("never came up")).length,
+      0,
+      `the boot budget must not have expired; log: ${lines.join(" | ")}`,
+    );
+  } finally {
+    supervisor.stop();
+  }
+});
+
+test("a marker that arrives after the link has gone is not a serving adapter", { timeout: 120_000 }, async () => {
+  // The residual case `ce5fcd57` names: the keepalive is finite, so it can close a booting child's
+  // link; the child then finishes loading and announces itself on a link chord has abandoned. It is
+  // up and it is unreachable, and reporting it as healthy would reset the backoff for a fleet of
+  // generations nobody can call.
+  const objectHost = serveSessionHost(fakeSeam());
+  const port = await freePort();
+  const delays: number[] = [];
+  const realError = console.error;
+  console.error = (...args: unknown[]) => {
+    const line = args.map(String).join(" ");
+    const delay = /respawning in (\d+)s/.exec(line);
+    if (delay) delays.push(Number(delay[1]));
+    realError(...args);
+  };
+
+  const supervisor = forkAdapter(
+    {
+      entry: new URL("./fixtures/boot-adapter.ts", import.meta.url),
+      execArgv: ["--import", "tsx"],
+      // The child closes its own link first (which is what its 120 s upstream timeout does on a
+      // long boot), and then announces itself anyway -- a marker for a generation nobody can call.
+      env: { FIXTURE_PORT: String(port), FIXTURE_BOOT_MS: "1000", FIXTURE_CLOSE_LINK_MS: "500" },
+      marker: "BOOT_ADAPTER_LISTENING ",
+      log: () => {},
+    },
+    (child, readiness) =>
+      acceptAdapterLink(objectHost, child, "boot-adapter", readiness, {
+        pingTimeout: 500,
+        pingInterval: 100,
+        // Above `resetAfterMs` (60 s) on purpose: below it the generation is a failure on duration
+        // alone and this test could not tell whether the marker guard did anything. Here it lives
+        // past 60 s, so only the guard keeps it from counting as a healthy run.
+        bootGraceMs: 62_000,
+      }),
+  );
+
+  try {
+    // Two replacements, and it is the *second* delay that proves the point. The first is `baseMs`
+    // whatever `served` said, so asserting it would pass with the guard deleted -- which is exactly
+    // how an earlier version of this test reported success. The second only climbs if the first
+    // generation counted as unhealthy; if the marker had made it "served", the count would reset and
+    // it would be 1 s again.
+    const deadline = Date.now() + 110_000;
+    while (delays.length < 2 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    assert.ok(delays.length >= 2, `the generation must be replaced twice; got ${delays.join(", ")}s`);
+    assert.deepEqual(
+      delays.slice(0, 2),
+      [1, 2],
+      `a generation whose marker came after its link died did not serve; got ${delays.join(", ")}s`,
+    );
+  } finally {
+    console.error = realError;
+    supervisor.stop();
+  }
+});
+
+test("a child that never announces itself is replaced when its boot budget expires", { timeout: 120_000 }, async () => {
+  // The arm the 66 kills went through, and the one nothing else here covers: the child says nothing
+  // for the whole budget, so the timer -- not the link -- is what replaces it. Without this, a child
+  // that hangs in `createHost` and never closes its link would sit there for ever, serving nothing,
+  // with the supervisor never hearing an exit to back off from.
+  const objectHost = serveSessionHost(fakeSeam());
+  const port = await freePort();
+  const lines: string[] = [];
+
+  const supervisor = forkAdapter(
+    {
+      entry: new URL("./fixtures/boot-adapter.ts", import.meta.url),
+      execArgv: ["--import", "tsx"],
+      // Silent for well past the 3 s budget below, and never prints its marker.
+      env: { FIXTURE_PORT: String(port), FIXTURE_BOOT_MS: "60000" },
+      marker: "BOOT_ADAPTER_LISTENING ",
+      log: (line) => lines.push(line),
+    },
+    (child, readiness) =>
+      acceptAdapterLink(objectHost, child, "boot-adapter", readiness, {
+        pingTimeout: 5_000,
+        bootGraceMs: 3_000,
+      }),
+  );
+
+  try {
+    const first = supervisor.current();
+    assert.ok(first?.pid, "a child is running");
+
+    const deadline = Date.now() + 30_000;
+    let replaced = false;
+    while (Date.now() < deadline) {
+      if (supervisor.current()?.pid !== undefined && supervisor.current()?.pid !== first!.pid) {
+        replaced = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    assert.ok(replaced, `a generation that never announces itself must be replaced; log: ${lines.join(" | ")}`);
+  } finally {
+    supervisor.stop();
+  }
+});
+
+test("a child that announces itself and dies at once is a failure, not a healthy run", { timeout: 90_000 }, async () => {
+  // The other half of "served". The marker says "I can answer", not "I am staying", so a child that
+  // prints it and exits a moment later has served nobody -- and if the backoff treats that as healthy
+  // it resets to `baseMs` on every attempt, which is the spin this whole change is about, reached by
+  // a route the boot-budget tests do not exercise (the marker *was* printed).
+  const objectHost = serveSessionHost(fakeSeam());
+  // The supervisor logs its backoff through `logger.warn`, which goes to stderr, so the delays are
+  // captured there rather than from `options.log` (which is the child's own output).
+  const delays: number[] = [];
+  const realError = console.error;
+  console.error = (...args: unknown[]) => {
+    const line = args.map(String).join(" ");
+    const delay = /respawning in (\d+)s/.exec(line);
+    if (delay) delays.push(Number(delay[1]));
+    realError(...args);
+  };
+
+  const supervisor = forkAdapter(
+    {
+      entry: new URL("./fixtures/crash-adapter.ts", import.meta.url),
+      execArgv: ["--import", "tsx"],
+      // Dies 50 ms after announcing, well inside `ADAPTER_SERVED_SETTLE_MS`.
+      env: { FIXTURE_CRASH_AFTER_MS: "50" },
+      marker: "CRASH_ADAPTER_LISTENING ",
+      log: () => {},
+    },
+    (child, readiness) => acceptAdapterLink(objectHost, child, "crash-adapter", readiness),
+  );
+
+  try {
+    // Three deaths is enough to see whether the delay climbs or resets.
+    const deadline = Date.now() + 60_000;
+    while (delays.length < 3 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    assert.ok(delays.length >= 3, `expected three respawns; log: ${delays.join(", ")}`);
+    // 50 ms after the marker is inside `ADAPTER_SERVED_SETTLE_MS`, so this generation must be a
+    // failure and the backoff must climb. That is the settle comparison asserted where it lives:
+    // `supervisor.test.ts` pins the same contract with a `Set` the test controls, which cannot fail
+    // if the comparison is inverted, and the complement (a generation that served well past the
+    // window resetting to `baseMs`) is the `Set`-based test above.
+    assert.deepEqual(
+      delays.slice(0, 3),
+      [1, 2, 4],
+      "each early death backs off further; a reset to 1 s means it was counted as healthy",
+    );
+  } finally {
+    console.error = realError;
+    supervisor.stop();
+  }
 });
 
 test("a chord host accepts more than one generation, one link each", async () => {

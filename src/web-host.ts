@@ -100,8 +100,13 @@ const client = createHost({
   kind: "client",
   // The IPC channel is a forked Node channel, not the isomorphic shape chord
   // types it against; the cast is the whole cost.
-  // `pingTimeout` on this end as well as the parent's: a starved adapter closes the link
-  // itself, and the parent cannot tell that close from a crash. See `LINK_PING_TIMEOUT_MS`.
+  // The child-side value is about *this* process's view of the host: without it a starved
+  // adapter declares a host that is merely slow to be dead. The parent no longer needs it to
+  // tell a close from a crash -- it decides on the readiness marker. See `LINK_PING_TIMEOUT_MS`.
+  // During a boot this is the *shorter* of the two clocks -- the parent's keepalive is raised to
+  // `ADAPTER_BOOT_GRACE_MS` while a generation has not announced itself -- so a child-side expiry
+  // is the normal case for a long boot, not the exception. That is what the `linkGone` branch in
+  // `acceptAdapterLink` is for: a marker arriving after this end closed is not a serving adapter.
   upstream: {
     link: ipcLink(process as unknown as Parameters<typeof ipcLink>[0]),
     principal: "session-host",
