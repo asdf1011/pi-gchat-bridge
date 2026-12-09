@@ -1016,6 +1016,11 @@ node_test(
     deps = [
         "//src/scripts:transcript",
     ],
+    # Runs around 100 s unloaded and over 230 s once anything else is using the two cores, against
+    # the 300 s default for `small` -- so it timed out intermittently on a busy machine, reddening the
+    # gate for a reason unrelated to whatever change was being tested. `long` is 900 s.
+    size = "medium",
+    timeout = "long",
     fixtures = ":fixtures",
     runtime_files = ":runtime_files",
     node_modules = ":node_modules",
