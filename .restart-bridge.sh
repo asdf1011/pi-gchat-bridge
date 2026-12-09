@@ -12,10 +12,17 @@
 # It tracks BOTH entrypoints (`dist/durable/main.js` on the durable engine,
 # `dist/index.js` on the SDK host) and reads the health port from the env the
 # supervisor uses, because a restart script that looks for the wrong process
-# silently reports success and changes nothing.
+# reports success without changing anything — so this one logs its verdict to
+# `data/bridge-restart.log` and exits non-zero, which only a foreground caller can
+# see. Armed the documented way (`setsid nohup`, above) there is no terminal to
+# return a status to; the log is what the owner reads.
 set -u
 
-PROJECT=/workspace/pi-gchat-bridge
+# Where this script lives, not where it was once written down. The literal
+# `/workspace/pi-gchat-bridge` outlived the move to `/workspace/deploy`, and the failure was the one
+# the header above describes: no lock found, `bridge_pid` empty, nothing killed, HEALTHY reported
+# against the old process. `BRIDGE_PROJECT_DIR` still overrides.
+PROJECT="${BRIDGE_PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 # Logs go where the state goes, with the bridge's own log, resolved as `db_path` below resolves
 # the store: environment first, then `.env.durable`, then the historical `data/` in the tree.
 data_dir() {
@@ -26,12 +33,19 @@ data_dir() {
   echo "${configured:-$PROJECT/data}"
 }
 DATA_DIR="$(data_dir)"
-mkdir -p "$DATA_DIR"
-LOG="$DATA_DIR/bridge-restart.log"
-[ -f "$PROJECT/bridge-restart.log" ] && [ ! -f "$LOG" ] && mv "$PROJECT/bridge-restart.log" "$LOG"
 DELAY="${1:-30}"
 
 log() { echo "$(date -u '+%F %T') $*" >> "$LOG"; }
+
+# Assignments and function definitions only above this marker -- `test/scripts.test.ts` runs this
+# text on its own, in a scratch tree, to check `PROJECT` resolves from the script's own location.
+# It is above `mkdir` and the log move on purpose: those are the first things here that *do*
+# something, and a probe that ran them would be writing outside its scratch tree.
+# -- probe cut --
+
+mkdir -p "$DATA_DIR"
+LOG="$DATA_DIR/bridge-restart.log"
+[ -f "$PROJECT/bridge-restart.log" ] && [ ! -f "$LOG" ] && mv "$PROJECT/bridge-restart.log" "$LOG"
 
 # The engine the supervisor will start, and the port it will listen on. Both come
 # from the same files start-bridge.sh reads, so a restart cannot check a port the
@@ -102,22 +116,62 @@ log "armed: restarting in ${DELAY}s (bridge pid $(bridge_pid))"
 sleep "$DELAY"
 
 pid=$(bridge_pid)
+# An empty pid is a note, not an error: a restart armed against a fresh or moved store has no lock to
+# read, and the loop below still reports UNHEALTHY if nothing comes up.
 if [ -n "$pid" ]; then
   log "killing bridge pid $pid"
   kill "$pid" 2>/dev/null
 else
-  log "WARNING: no bridge pid found to kill"
+  log "no bridge pid found to kill — nothing owns the lock at $PROJECT"
 fi
 
+# None of this block is covered by a test. Exercising it needs a stub bridge that answers /healthz
+# under a chosen pid and keeps owning the lock, which is more machinery than this script should carry;
+# the evidence that it works is the production restart it was written from, not a check that fails
+# later. Said here so the comment above is not mistaken for a proof.
+#
+# "Healthy" alone is not evidence of a restart: the old process answers the health check too, and it
+# can still own the lock (a surviving session host keeps its inherited copy of the socket), in which
+# case `bridge_pid` keeps returning the pid we were supposed to have killed and every check passes
+# against the thing that never moved. So a restart counts only when the answering process is a
+# different one.
 i=0
 while [ "$i" -lt 18 ]; do
   sleep 5
   i=$((i + 1))
+  now="$(bridge_pid)"
   if healthy; then
-    log "HEALTHY after restart (port $PORT, pid $(bridge_pid))"
-    exit 0
+    if [ -n "$pid" ] && [ "$now" = "$pid" ]; then
+      log "WARNING: port $PORT answers as pid $now, the process this script tried to kill — not a restart"
+      exit 1
+    fi
+    # An empty `now` is "not yet", not "healthy": it is what a lock momentarily unreadable looks
+    # like, which is also the state the surviving old process leaves, so the loop keeps waiting
+    # rather than declaring a restart. Anything `bridge_pid` does return is already known to be
+    # running -- its lock branch checks, its fallback read /proc -- so no `kill -0` is needed here,
+    # and `.restart-when-idle.sh` dropped the same test for the same reason.
+    if [ -n "$now" ]; then
+      log "HEALTHY after restart (port $PORT, pid $now, replacing pid $pid)"
+      exit 0
+    fi
   fi
 done
 
-log "UNHEALTHY after ~90s on port $PORT — check $PROJECT/bridge-durable.log"
+# One last read before calling it a crash. The loop above only notices a surviving old process on a
+# tick where the port answers; if its socket is not reachable at any of those instants, the line below
+# would report a crash to investigate for a process that is alive and still holding the lock.
+#
+# Only when something was actually killed: with an empty `pid`, `bridge_pid` falls back to the cwd
+# scan and can name any bridge serving this tree, which is not a process this script failed to
+# replace -- there was nothing to replace.
+if [ -n "$pid" ]; then
+  now="$(bridge_pid)"
+  if [ "$now" = "$pid" ]; then
+    log "WARNING: port $PORT never came back, and pid $now still owns the lock — the old process was never replaced"
+    exit 1
+  fi
+  log "UNHEALTHY after ~90s on port $PORT (killed pid $pid, but no different process owns the lock) — check $PROJECT/bridge-durable.log"
+else
+  log "UNHEALTHY after ~90s on port $PORT (nothing was killed: no lock was found at $PROJECT) — check $PROJECT/bridge-durable.log"
+fi
 exit 1

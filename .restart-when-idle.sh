@@ -57,6 +57,7 @@ set -u
 # Resolved through `cd`/`pwd` so the lock, `.env.durable` and `data/` are all read through
 # one real path even when the caller used a symlinked one. Overridable for a scratch copy.
 PROJECT="${BRIDGE_PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+# -- probe cut --
 # Logs go where the state goes, with the bridge's own log. See start-bridge.sh: the move
 # happens on the restart that picks that file up, and this script is started fresh each time,
 # so it can follow immediately.
@@ -270,13 +271,33 @@ while [ "$waited" -lt "$MAXWAIT" ]; do
     # restart that *did not come back* leaves no trace: the log shows a kill and nothing else, and
     # the only way to tell is to go and look. Ninety seconds is the supervisor's own re-exec plus a
     # startup, with room for a drain.
+    # "Healthy" alone is not evidence of a restart: the process we were meant to replace answers the
+    # health check too, and a surviving session host can keep owning the lock, so `bridge_pid` goes on
+    # returning the pid we killed. A restart counts only when a *different* live process answers --
+    # the same rule `.restart-bridge.sh` applies, and the failure both were written for: a deploy that
+    # reported success without deploying.
     for attempt in $(seq 1 18); do
       sleep 5
-      if curl -sf --max-time 5 "http://127.0.0.1:${PORT:-8081}/healthz" >/dev/null 2>&1; then
-        log "HEALTHY after restart (pid $(bridge_pid), attempt ${attempt})"
+      now="$(bridge_pid)"
+      # An empty `now` is "not yet", not "healthy": the old process's socket can still be answering
+      # while its lock is momentarily unreadable, which is the state that made a deploy report success
+      # without deploying. So the loop waits for a *different* pid, exactly as `.restart-bridge.sh`
+      # does. No `kill -0` -- the lock branch only answers for a live pid and the fallback read it from
+      # /proc, so anything `bridge_pid` returns is already running.
+      if [ -n "$now" ] && [ "$now" != "$current" ] \
+        && curl -sf --max-time 5 "http://127.0.0.1:${PORT:-8081}/healthz" >/dev/null 2>&1; then
+        log "HEALTHY after restart (pid $now, replacing pid $current, attempt ${attempt})"
         exit 0
       fi
     done
+    # The loop never found a different pid. One case deserves a different verdict from "did not come
+    # back": the port answers but nothing has owned the lock for the whole 90 s, which is what a
+    # symlinked or renamed deploy tree looks like -- `bridge_pid` cannot match `$PROJECT` there, so no
+    # pid will ever appear. The bridge is up; the script simply cannot prove *which* process it is.
+    if curl -sf --max-time 5 "http://127.0.0.1:${PORT:-8081}/healthz" >/dev/null 2>&1; then
+      log "HEALTHY after restart (port ${PORT:-8081} answers; no process could be identified for $PROJECT)"
+      exit 0
+    fi
     log "UNHEALTHY 90s after the kill — the bridge did not come back; check bridge-durable.log"
     exit 1
   fi

@@ -43,6 +43,7 @@
 set -u
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# -- probe cut --
 cd "$PROJECT_DIR"
 
 # Where the *siblings* live: `cron/` (which also supplies the llama.cpp router) and the

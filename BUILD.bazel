@@ -100,7 +100,7 @@ filegroup(
         "//src/web:icon-maskable-512.png",
         # `client-scripts.ts` loads these by name from disk, the same way it loads the page.
         "//src/web:client_files",
-    ] + glob(["scripts/**"]) + [".restart-when-idle.sh", "start-bridge.sh"],
+    ] + glob(["scripts/**"]) + [".restart-when-idle.sh", "start-bridge.sh", ".restart-bridge.sh"],
 )
 #
 # One target per test file, and each names only the modules it imports. That is the point of
