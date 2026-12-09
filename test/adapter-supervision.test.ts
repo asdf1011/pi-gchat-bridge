@@ -22,7 +22,7 @@ import test from "node:test";
 import { createHost, memoryLinkPair } from "@earendil-works/chord";
 
 import { acceptAdapterLink, forkAdapter } from "../src/session-host/fork-adapter.js";
-import { serveSessionHost } from "../src/session-host/link.js";
+import { serveSessionHost, LINK_PING_TIMEOUT_MS } from "../src/session-host/link.js";
 import type { SessionHost } from "../src/session-host/api.js";
 
 /** A seam with no store behind it: two facts a child can read back. */
@@ -165,6 +165,25 @@ test("a link that dies is treated as a crash: the stranded adapter is replaced",
   } finally {
     supervisor.stop();
   }
+});
+
+test("the adapter keepalive outlasts a stalled event loop", () => {
+  // Not the wiring -- that needs a real child, and the test below has one -- but the *decision*,
+  // pinned where a future edit has to argue with it. On 2026-12-08 a `bazel build` on this
+  // two-core machine stalled the supervisor for 43-66 s; chord's 45 s default closed every
+  // adapter's link, the supervisor killed all three, and 8083 was refused for ~20 s at a time.
+  // Shortening this back under a stall re-creates that outage, so the floor is asserted rather
+  // than left to a comment.
+  assert.ok(
+    LINK_PING_TIMEOUT_MS > 66_000,
+    `the worst stall measured here was 66 s; ${LINK_PING_TIMEOUT_MS} ms would kill a healthy adapter`,
+  );
+  // And not so long that a wedged adapter is never noticed: the supervisor's whole point is that
+  // a surface comes back by itself, in minutes rather than after somebody reads a log.
+  assert.ok(
+    LINK_PING_TIMEOUT_MS <= 300_000,
+    `a wedged adapter must still be replaced in minutes; ${LINK_PING_TIMEOUT_MS} ms is too long`,
+  );
 });
 
 test("a chord host accepts more than one generation, one link each", async () => {

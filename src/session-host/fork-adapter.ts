@@ -30,6 +30,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import { ipcLink } from "@earendil-works/chord";
 
 import { logger } from "../logger.js";
+import { LINK_PING_TIMEOUT_MS } from "./link.js";
 import { supervise, type Supervisor } from "./supervisor.js";
 import type { Host } from "@earendil-works/chord";
 
@@ -117,10 +118,42 @@ export function forkAdapter(
   });
 }
 
+/**
+ * How long this process has been unable to run its own timers.
+ *
+ * One timer for the whole process, not one per link: the question it answers is about the *parent*
+ * (`setInterval` is what a starved event loop stops doing), and a link that is being replaced must
+ * not leave a timer behind.
+ *
+ * Why it exists. A link that closes with `ping timeout` says some end missed three pings, and the
+ * log line cannot say which. Kill-and-refork is the right answer either way, but the next question
+ * a person asks is whether the adapter was wedged or the machine was, and only this process can
+ * answer it about itself.
+ */
+const HEARTBEAT_MS = 1_000;
+let lastHeartbeat = Date.now();
+setInterval(() => {
+  lastHeartbeat = Date.now();
+}, HEARTBEAT_MS).unref();
+
+/** Milliseconds this process has not run its own timer, less the one that was due. */
+function stalledForMs(): number {
+  return Math.max(0, Date.now() - lastHeartbeat - HEARTBEAT_MS);
+}
+
+/** The starvation half of a link death, said only when it is long enough to be the cause. */
+function stallNote(): string {
+  const stalled = stalledForMs();
+  if (stalled < 5_000) return "";
+  return ` (this process had not run for ${Math.round(stalled / 1_000)} s, so the link was lost to starvation, not to a dead adapter)`;
+}
+
 /** Accept one adapter generation's link on the host this process serves. */
 export function acceptAdapterLink(objectHost: Host, child: ChildProcess, principal: string): void {
   const link = ipcLink(child as unknown as Parameters<typeof ipcLink>[0]);
-  objectHost.accept(link, { principal, kind: "client" });
+  // `pingTimeout` is the reason this function takes options at all: the default is short enough
+  // that a starved machine kills its own adapters. See `LINK_PING_TIMEOUT_MS`.
+  objectHost.accept(link, { principal, kind: "client", pingTimeout: LINK_PING_TIMEOUT_MS });
   // The child has no way back to this host once its link is closed (see the header): kill it so the
   // supervisor forks a generation with a fresh channel, exactly as it would after a crash.
   link.onClose((reason) => {
@@ -130,7 +163,7 @@ export function acceptAdapterLink(objectHost: Host, child: ChildProcess, princip
     setTimeout(() => {
       if (child.exitCode !== null || child.signalCode !== null) return;
       logger.warn(
-        `[supervisor] ${principal} lost its link to the session host (${reason}) — restarting the adapter`,
+        `[supervisor] ${principal} lost its link to the session host (${reason}) — restarting the adapter${stallNote()}`,
       );
       // SIGKILL, not SIGTERM: the link is usually closed *because* the peer could not answer for
       // long enough to run its own exit handlers, so asking it to exit politely may never be heard.

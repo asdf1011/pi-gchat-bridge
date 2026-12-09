@@ -24,7 +24,7 @@ import { appDirOf, resolveAppFile } from "./durable/apps.js";
 
 import { handleWebRequest } from "./web/routes.js";
 import { logger } from "./logger.js";
-import { linkSessionHost } from "./session-host/link.js";
+import { linkSessionHost, LINK_PING_TIMEOUT_MS } from "./session-host/link.js";
 import { serveRoutes } from "./shared/serve-routes.js";
 
 const port = Number(process.env.BRIDGE_WEB_PORT ?? 0);
@@ -100,7 +100,13 @@ const client = createHost({
   kind: "client",
   // The IPC channel is a forked Node channel, not the isomorphic shape chord
   // types it against; the cast is the whole cost.
-  upstream: { link: ipcLink(process as unknown as Parameters<typeof ipcLink>[0]), principal: "session-host" },
+  // `pingTimeout` on this end as well as the parent's: a starved adapter closes the link
+  // itself, and the parent cannot tell that close from a crash. See `LINK_PING_TIMEOUT_MS`.
+  upstream: {
+    link: ipcLink(process as unknown as Parameters<typeof ipcLink>[0]),
+    principal: "session-host",
+    pingTimeout: LINK_PING_TIMEOUT_MS,
+  },
 });
 const seam = linkSessionHost({ host: client });
 const model = { provider, modelId };

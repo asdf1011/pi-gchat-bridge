@@ -35,7 +35,7 @@ import { startChatPainter } from "./chat/painter.js";
 import { handleDurableNotify } from "./durable/notify.js";
 import { nameUntitledConversations } from "./durable/naming.js";
 import { readBody } from "./web/routes.js";
-import { linkSessionHost } from "./session-host/link.js";
+import { linkSessionHost, LINK_PING_TIMEOUT_MS } from "./session-host/link.js";
 import { serveRoutes } from "./shared/serve-routes.js";
 
 const port = Number(process.env.BRIDGE_CHAT_PORT ?? 0);
@@ -53,6 +53,10 @@ const client = createHost({
   upstream: {
     link: ipcLink(process as unknown as Parameters<typeof ipcLink>[0]),
     principal: "session-host",
+    // A starved adapter closes its own link after three missed pings, and the parent cannot tell
+    // that close from a crash. The default is short enough that a busy machine does it (see
+    // `LINK_PING_TIMEOUT_MS`).
+    pingTimeout: LINK_PING_TIMEOUT_MS,
   },
 });
 const seam = linkSessionHost({ host: client });

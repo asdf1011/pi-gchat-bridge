@@ -24,6 +24,7 @@ ts_module(
     name = "fork-adapter",
     src = "fork-adapter.ts",
     deps = [
+        "//src/session-host:link",
         "//src/session-host:supervisor",
         "//src:logger",
     ],

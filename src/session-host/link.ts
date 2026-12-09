@@ -70,6 +70,26 @@ import type { ProjectedView } from "./projection.js";
 export const SESSION_HOST_NAME = "session-host";
 
 /**
+ * How long a quiet link may stay open before a keepalive closes it.
+ *
+ * Chord's default is 45 s, and on this machine that is not long enough to tell *starved* from
+ * *dead*. A `bazel build` saturating the two cores stalled the supervisor's event loop for 43-66 s
+ * (measured 2026-12-08; `/workspace/deploy/data/incident-2026-12-09-bridge-502.md`), so three
+ * missed pings severed every adapter at once and the supervisor killed all three. Each kill is a
+ * ~20 s hole on 8083, which is what a user saw as a Cloudflare 502.
+ *
+ * Two minutes is more than double the worst stall ever measured here, and it costs nothing in the
+ * case this keepalive actually exists for: **a peer that dies is not caught by a ping at all** —
+ * its IPC channel closes, the link ends immediately, and the supervisor sees the exit. What the
+ * timeout catches is a peer that is alive and wedged, and for that, being slow to notice is much
+ * better than killing a healthy adapter during a busy minute.
+ *
+ * Set on both ends: the supervisor's `accept` and each adapter's `upstream`. A child that starves
+ * would otherwise close the link itself, and the close would look exactly like a crash.
+ */
+export const LINK_PING_TIMEOUT_MS = 120_000;
+
+/**
  * Publish an in-process `SessionHost` as chord objects.
  *
  * The returned host is a plain chord host: accept links on it however the
