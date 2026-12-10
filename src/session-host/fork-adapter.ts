@@ -198,10 +198,10 @@ function stallNote(): string {
  * `onClose` kills well before the budget. What it does cover is a child that keeps its link and
  * never announces itself.
  *
- * While a boot is in progress this budget is also what this end's keepalive is given (see
- * `acceptAdapterLink`), so it is the only deadline that can decide. The adapters pass their own
- * `LINK_PING_TIMEOUT_MS` upstream and can still close from that side; a close without a marker only
- * logs, and this budget keeps running until it expires.
+ * It is also this end's keepalive, for every generation rather than only while booting: chord cannot
+ * change a keepalive after `accept`, so `acceptAdapterLink` hands it `max(pingTimeout, bootGraceMs)`.
+ * The adapters pass their own `LINK_PING_TIMEOUT_MS` upstream and can still close from that side; a
+ * close without a marker only logs, and this budget keeps running until it expires.
  */
 export const ADAPTER_BOOT_GRACE_MS = 600_000;
 

@@ -1017,9 +1017,8 @@ node_test(
         "//src/scripts:transcript",
     ],
     # Runs around 100 s unloaded and over 230 s once anything else is using the two cores, against
-    # `small`'s 300 s default -- which it does not declare, so that is the default it would get -- and
-    # it timed out intermittently on a busy machine, reddening the gate for a reason unrelated to
-    # whatever change was being tested. `long` is 900 s.
+    # `small`'s 300 s default, so it timed out intermittently on a busy machine and reddened the gate
+    # for a reason unrelated to the change under test.
     timeout = "long",
     fixtures = ":fixtures",
     runtime_files = ":runtime_files",
