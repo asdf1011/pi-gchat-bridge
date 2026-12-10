@@ -302,7 +302,10 @@ while [ "$waited" -lt "$MAXWAIT" ]; do
       log "UP, RESTART UNVERIFIED: port ${PORT:-8081} answers, but no process could be identified for $PROJECT"
       exit 0
     fi
-    log "UNHEALTHY 90s after the kill — the bridge did not come back; check bridge-durable.log"
+    # "Did not come back" is more than is known: the loop required a *different named* pid, and
+    # `bridge_pid` names nothing on a symlinked tree even when the bridge is coming up. Say what was
+    # observed -- the port never answered -- rather than concluding a cause it cannot see.
+    log "UNHEALTHY: port ${PORT:-8081} did not answer within 90s of the kill; check bridge-durable.log"
     exit 1
   fi
 done

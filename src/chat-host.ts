@@ -56,10 +56,10 @@ const client = createHost({
     // The child-side value is about *this* process's view of the host: without it a starved adapter
     // declares a host that is merely slow to be dead. The parent no longer needs it to tell a close
     // from a crash -- it decides on the readiness marker. See `LINK_PING_TIMEOUT_MS`.
-    // During a boot this is the *shorter* of the two clocks -- the parent's keepalive is raised to
-    // `ADAPTER_BOOT_GRACE_MS` while the generation has not announced itself -- so a child-side
-    // expiry is the normal case for a long boot. That is what the `linkGone` branch in
-    // `acceptAdapterLink` is for: a marker arriving after this end closed is not a serving adapter.
+    // During a boot this is the *shorter* of the two clocks: the parent gives every generation
+    // `max(pingTimeout, ADAPTER_BOOT_GRACE_MS)`, because chord cannot change a keepalive after
+    // accept. So a child-side expiry is the normal case for a long boot -- and it is NOT survivable:
+    // `onClose` sees `ready` false at that instant and kills the generation 25 ms later.
     pingTimeout: LINK_PING_TIMEOUT_MS,
   },
 });
