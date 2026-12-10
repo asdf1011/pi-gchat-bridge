@@ -190,10 +190,13 @@ function stallNote(): string {
  * loading a module graph take" are different questions. Ten minutes, against a worst measured boot of
  * 220 s on this machine.
  *
- * It is armed once in `acceptAdapterLink` rather than inside `onClose`, and that is the point: a
- * close before the marker goes down the log-only branch below and kills nothing, so without a timer
- * of its own a generation that never announces itself would never be replaced. It is also what
- * covers the child that hangs during `createHost` and never closes its link at all.
+ * It is armed once in `acceptAdapterLink` rather than inside `onClose`: a close before the marker
+ * goes down the log-only branch below, so without a timer of its own a generation that never
+ * announces itself would never be replaced it.
+ *
+ * What it does *not* cover: a child that hangs inside `createHost` and loses its channel, which
+ * `onClose` kills well before the budget. What it does cover is a child that keeps its link and
+ * never announces itself.
  *
  * While a boot is in progress this budget is also what this end's keepalive is given (see
  * `acceptAdapterLink`), so it is the only deadline that can decide. The adapters pass their own
@@ -267,17 +270,20 @@ export function acceptAdapterLink(
   // Not `Infinity`: the parent is the only thing that can replace some adapters. `chat/painter.ts`
   // exits when its link is unreachable, but `web-host.ts` has no such path, so a web adapter whose
   // link dies would keep serving errors until someone restarted the bridge.
-  // One number, not two. `pingTimeout` is the *serving* bound; while a generation has not announced
-  // itself the boot budget is the only deadline that may decide, so it is also what this end's
-  // keepalive is given. With them apart, a boot longer than `pingTimeout` closed the link first and
-  // the generation then sat out the rest of a budget it could no longer use -- the 2026-12-09 trap,
-  // slower. A wedged web adapter is now bounded at `bootGraceMs` rather than at `pingTimeout`; that
-  // is slower than before but it is still bounded, which is what matters for the adapter that has no
-  // exit of its own.
+  // `readyAt` is always undefined here -- `acceptAdapterLink` is only reached from `onStart`, before
+  // anything has been read from stdout -- so this is not the conditional it looks like: every
+  // generation gets `bootGraceMs` as its keepalive for its whole life.
+  //
+  // That is a deliberate trade, not an oversight. Chord gives no way to change a link's keepalive
+  // after `accept` (a second `accept` builds a fresh `Connection` whose ack counters trip the
+  // protocol check), so a boot allowance and a serving bound cannot be two numbers on one link. The
+  // choice is between a wedged adapter noticed in two minutes and a slow boot killed at two minutes;
+  // the incident says the second is worse. The cost is stated: a generation that serves and then
+  // wedges is replaced in `bootGraceMs`, not in `pingTimeout`.
   objectHost.accept(link, {
     principal,
     kind: "client",
-    pingTimeout: readiness.readyAt === undefined ? Math.max(pingTimeout, bootGraceMs) : pingTimeout,
+    pingTimeout: Math.max(pingTimeout, bootGraceMs),
     ...(pingInterval === undefined ? {} : { pingInterval }),
   });
 

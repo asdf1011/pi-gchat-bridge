@@ -21,7 +21,7 @@ import test from "node:test";
 
 import { createHost, memoryLinkPair } from "@earendil-works/chord";
 
-import { acceptAdapterLink, forkAdapter } from "../src/session-host/fork-adapter.js";
+import { ADAPTER_BOOT_GRACE_MS, acceptAdapterLink, forkAdapter } from "../src/session-host/fork-adapter.js";
 import { serveSessionHost, LINK_PING_TIMEOUT_MS } from "../src/session-host/link.js";
 import type { SessionHost } from "../src/session-host/api.js";
 
@@ -178,11 +178,14 @@ test("the adapter keepalive outlasts a stalled event loop", () => {
     LINK_PING_TIMEOUT_MS > 66_000,
     `the worst stall measured here was 66 s; ${LINK_PING_TIMEOUT_MS} ms would kill a healthy adapter`,
   );
-  // And not so long that a wedged adapter is never noticed: the supervisor's whole point is that
-  // a surface comes back by itself, in minutes rather than after somebody reads a log.
+  // And not so long that a wedged adapter is never noticed. The value that actually runs is
+  // `ADAPTER_BOOT_GRACE_MS`, not `LINK_PING_TIMEOUT_MS`: `acceptAdapterLink` is only reached before
+  // any stdout, so every generation is accepted with `max(pingTimeout, bootGraceMs)` -- see the
+  // comment there. Asserting the constant alone would have passed while the effective bound was ten
+  // minutes, which is the kind of test that reassures and does not check.
   assert.ok(
-    LINK_PING_TIMEOUT_MS <= 300_000,
-    `a wedged adapter must still be replaced in minutes; ${LINK_PING_TIMEOUT_MS} ms is too long`,
+    ADAPTER_BOOT_GRACE_MS <= 600_000,
+    `a wedged adapter must still be replaced in minutes; ${ADAPTER_BOOT_GRACE_MS} ms is too long`,
   );
 });
 
