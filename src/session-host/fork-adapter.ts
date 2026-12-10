@@ -192,7 +192,7 @@ function stallNote(): string {
  *
  * It is armed once in `acceptAdapterLink` rather than inside `onClose`: a close before the marker
  * goes down the log-only branch below, so without a timer of its own a generation that never
- * announces itself would never be replaced it.
+ * announces itself would never be replaced.
  *
  * What it does *not* cover: a child that hangs inside `createHost` and loses its channel, which
  * `onClose` kills well before the budget. What it does cover is a child that keeps its link and

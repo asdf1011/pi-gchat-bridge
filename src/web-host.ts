@@ -105,8 +105,10 @@ const client = createHost({
   // tell a close from a crash -- it decides on the readiness marker. See `LINK_PING_TIMEOUT_MS`.
   // During a boot this is the *shorter* of the two clocks: the parent gives every generation
   // `max(pingTimeout, ADAPTER_BOOT_GRACE_MS)`, because chord cannot change a keepalive after accept.
-  // So a child-side expiry is the normal case for a long boot -- and it is NOT survivable: `onClose`
-  // sees `ready` false at that instant and kills the generation 25 ms later.
+  // So a child-side expiry is the normal case for a long boot, and it is not survivable either --
+  // but not because this end kills it: `onClose` sees `ready` false and only logs. The generation
+  // finishes loading, announces itself on a link that is already gone, and is replaced when the
+  // boot budget expires.
   upstream: {
     link: ipcLink(process as unknown as Parameters<typeof ipcLink>[0]),
     principal: "session-host",

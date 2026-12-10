@@ -181,11 +181,12 @@ test("the adapter keepalive outlasts a stalled event loop", () => {
   // And not so long that a wedged adapter is never noticed. The value that actually runs is
   // `ADAPTER_BOOT_GRACE_MS`, not `LINK_PING_TIMEOUT_MS`: `acceptAdapterLink` is only reached before
   // any stdout, so every generation is accepted with `max(pingTimeout, bootGraceMs)` -- see the
-  // comment there. Asserting the constant alone would have passed while the effective bound was ten
-  // minutes, which is the kind of test that reassures and does not check.
+  // comment there. Asserting a constant alone would pass while the effective bound is something
+  // else, so this asserts the value the code actually hands chord.
+  const effective = Math.max(LINK_PING_TIMEOUT_MS, ADAPTER_BOOT_GRACE_MS);
   assert.ok(
-    ADAPTER_BOOT_GRACE_MS <= 600_000,
-    `a wedged adapter must still be replaced in minutes; ${ADAPTER_BOOT_GRACE_MS} ms is too long`,
+    effective <= 600_000,
+    `a wedged adapter must still be replaced in minutes; ${effective} ms is too long`,
   );
 });
 
