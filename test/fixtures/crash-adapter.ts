@@ -23,7 +23,8 @@ linkSessionHost({ host: client });
 
 process.stdout.write("CRASH_ADAPTER_LISTENING 127.0.0.1:0\n");
 
-setTimeout(() => process.exit(1), crashAfterMs).unref();
+// No `.unref()`: this timer is the whole point of the fixture, so it holds the process open.
+setTimeout(() => process.exit(1), crashAfterMs);
 
 // `supervisor.stop()` sends SIGTERM, and without a handler this fixture would ignore it and outlive
 // the test that started it -- which is how children leaked between tests here.

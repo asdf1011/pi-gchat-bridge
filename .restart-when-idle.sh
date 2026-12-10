@@ -295,7 +295,11 @@ while [ "$waited" -lt "$MAXWAIT" ]; do
     # symlinked or renamed deploy tree looks like -- `bridge_pid` cannot match `$PROJECT` there, so no
     # pid will ever appear. The bridge is up; the script simply cannot prove *which* process it is.
     if curl -sf --max-time 5 "http://127.0.0.1:${PORT:-8081}/healthz" >/dev/null 2>&1; then
-      log "HEALTHY after restart (port ${PORT:-8081} answers; no process could be identified for $PROJECT)"
+      # Deliberately not "HEALTHY after restart": nothing here proves a restart happened. What is
+      # known is that the port answers and no process could be identified for $PROJECT -- which is a
+      # symlinked or renamed deploy tree, not a failed restart. Exiting 0 keeps the deploy from
+      # failing on a bridge that is up; the wording keeps it from claiming what it cannot see.
+      log "UP, RESTART UNVERIFIED: port ${PORT:-8081} answers, but no process could be identified for $PROJECT"
       exit 0
     fi
     log "UNHEALTHY 90s after the kill — the bridge did not come back; check bridge-durable.log"

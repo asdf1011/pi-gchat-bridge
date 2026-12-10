@@ -125,16 +125,11 @@ else
   log "no bridge pid found to kill — nothing owns the lock at $PROJECT"
 fi
 
-# None of this block is covered by a test. Exercising it needs a stub bridge that answers /healthz
-# under a chosen pid and keeps owning the lock, which is more machinery than this script should carry;
-# the evidence that it works is the production restart it was written from, not a check that fails
-# later. Said here so the comment above is not mistaken for a proof.
-#
-# "Healthy" alone is not evidence of a restart: the old process answers the health check too, and it
-# can still own the lock (a surviving session host keeps its inherited copy of the socket), in which
-# case `bridge_pid` keeps returning the pid we were supposed to have killed and every check passes
-# against the thing that never moved. So a restart counts only when the answering process is a
-# different one.
+# A restart counts only when a *different* process answers: the one we were meant to replace answers
+# `/healthz` too, and can keep the lock (a surviving session host keeps its inherited copy of the
+# socket), in which case `bridge_pid` goes on returning the pid we killed. Untested -- exercising it
+# needs a stub bridge that answers under a chosen pid and holds the lock, more machinery than this
+# script should carry; the evidence is the production restart it was written from.
 i=0
 while [ "$i" -lt 18 ]; do
   sleep 5
