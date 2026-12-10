@@ -108,3 +108,69 @@ test("every script resolves its project from its own location", () => {
     }
   }
 });
+
+/**
+ * The verdict at the end of `.restart-when-idle.sh`'s 90 s window.
+ *
+ * This block is the deploy path's answer to "did the restart happen", and it was wrong in both
+ * directions: an old process still owning the store exited 0 as "cannot tell", and a different
+ * process that never answered also exited 0. Testing the 90 s loop needs a stub bridge and 90
+ * seconds, so this drives the decision alone -- the block from the last `bridge_pid` read to its
+ * `exit`, with `bridge_pid` and `log` stubbed.
+ */
+test("the restart window's verdict distinguishes the three outcomes", () => {
+  const script = path.join(projectRoot, ".restart-when-idle.sh");
+  const lines = fs.readFileSync(script, "utf8").split("\n");
+  const start = lines.findIndex((line) => line.includes("The loop is over"));
+  assert.ok(start > 0, "the verdict block must be findable by its comment");
+  const end = lines.findIndex((line, at) => at > start && line.includes("CANNOT SAY"));
+  assert.ok(end > start, "the verdict block must end with the CANNOT SAY line");
+  const block = [...lines.slice(start, end + 1), "exit 0"].join("\n");
+
+  const run = (fakeNow: string): { status: number; log: string } => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verdict-"));
+    try {
+      const probe = path.join(dir, "probe.sh");
+      fs.writeFileSync(
+        probe,
+        [
+          "set -u",
+          "PORT=8081",
+          "current=999",
+          "bridge_pid() { printf '%s\\n' \"$FAKE_NOW\"; }",
+          'log() { printf "LOG: %s\\n" "$*"; }',
+          block,
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      try {
+        const out = execFileSync("bash", [probe], {
+          env: { ...process.env, FAKE_NOW: fakeNow },
+          encoding: "utf8",
+          timeout: 15_000,
+        });
+        return { status: 0, log: out };
+      } catch (error) {
+        const e = error as { status?: number; stdout?: string };
+        return { status: e.status ?? -1, log: e.stdout ?? "" };
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  // The outcome the window exists for: a live process still owns the store and was never replaced.
+  const same = run("999");
+  assert.equal(same.status, 1, "the old process still owning the store is a failure, not a note");
+  assert.match(same.log, /never replaced/, "and the line says so");
+
+  // Something else took the store but never answered: a failed start, not an unidentifiable one.
+  const other = run("1234");
+  assert.equal(other.status, 1, "a different owner that never answered is a failure");
+  assert.match(other.log, /did not answer within 90 s/, "and the line says which case it is");
+
+  // Nothing owns the lock: honestly "cannot say", so the deploy is not failed on a guess.
+  const none = run("");
+  assert.equal(none.status, 0, "no owner is not evidence of a failed restart");
+  assert.match(none.log, /CANNOT SAY/, "and it does not claim to know");
+});

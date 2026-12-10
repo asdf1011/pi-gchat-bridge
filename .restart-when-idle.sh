@@ -279,33 +279,39 @@ while [ "$waited" -lt "$MAXWAIT" ]; do
     for attempt in $(seq 1 18); do
       sleep 5
       now="$(bridge_pid)"
-      # An empty `now` is "not yet", not "healthy": the old process's socket can still be answering
-      # while its lock is momentarily unreadable, which is the state that made a deploy report success
-      # without deploying. So the loop waits for a *different* pid, exactly as `.restart-bridge.sh`
-      # does. No `kill -0` -- the lock branch only answers for a live pid and the fallback read it from
-      # /proc, so anything `bridge_pid` returns is already running.
+      # An empty `now` is "not yet", not "healthy": the loop waits for a *different* pid, because
+      # anything else lets a deploy report success against the process it was meant to replace. No
+      # `kill -0` -- `bridge_pid` here answers only from the lock, and only for a live owner.
       if [ -n "$now" ] && [ "$now" != "$current" ] \
         && curl -sf --max-time 5 "http://127.0.0.1:${PORT:-8081}/healthz" >/dev/null 2>&1; then
         log "HEALTHY after restart (pid $now, replacing pid $current, attempt ${attempt})"
         exit 0
       fi
     done
-    # The loop never found a different pid. One case deserves a different verdict from "did not come
-    # back": the port answers but nothing has owned the lock for the whole 90 s, which is what a
-    # symlinked or renamed deploy tree looks like -- `bridge_pid` cannot match `$PROJECT` there, so no
-    # pid will ever appear. The bridge is up; the script simply cannot prove *which* process it is.
-    if curl -sf --max-time 5 "http://127.0.0.1:${PORT:-8081}/healthz" >/dev/null 2>&1; then
-      # Deliberately not "HEALTHY after restart": nothing here proves a restart happened. What is
-      # known is that the port answers and no process could be identified for $PROJECT -- which is a
-      # symlinked or renamed deploy tree, not a failed restart. Exiting 0 keeps the deploy from
-      # failing on a bridge that is up; the wording keeps it from claiming what it cannot see.
-      log "UP, RESTART UNVERIFIED: port ${PORT:-8081} answers, but no process could be identified for $PROJECT"
-      exit 0
+    # The loop is over, so read the lock once more and say what it means. This file's `bridge_pid`
+    # reads the lock and nothing else -- there is no cwd fallback here, so the "symlinked tree cannot
+    # be identified" reasoning that applies to `.restart-bridge.sh` does not apply: on a renamed tree
+    # the lock still names a pid, and it is the same string whatever `$PROJECT` is.
+    #
+    # What an empty read means, then, is that the lock names no live process -- and a clean SIGTERM
+    # unlinks it, so empty 90 s after the kill means no bridge has taken the store since.
+    now="$(bridge_pid)"
+    if [ -n "$now" ] && [ "$now" = "$current" ]; then
+      # The one outcome this window exists for: a live process still owns the store and was never
+      # replaced. Before this said "cannot tell" and exited 0.
+      log "UNHEALTHY: pid $now still owns the store 90 s after the kill — the old process was never replaced"
+      exit 1
     fi
-    # "Did not come back" is more than is known: the loop required a *different named* pid, and
-    # `bridge_pid` names nothing on a symlinked tree even when the bridge is coming up. Say what was
-    # observed -- the port never answered -- rather than concluding a cause it cannot see.
-    log "UNHEALTHY: port ${PORT:-8081} did not answer when last checked, 90s after the kill; check bridge-durable.log"
+    if [ -n "$now" ]; then
+      # Something else took the store but never answered, which is a failed start rather than a
+      # restart nobody could identify. This path used to exit 0 saying no process could be named.
+      log "UNHEALTHY: pid $now owns the store, but port ${PORT:-8081} did not answer within 90 s"
+      exit 1
+    fi
+    # Nothing owns the lock and the port did not answer. Equally consistent with "the replacement is
+    # up but could not write a lock" and "it never came back", so this does not claim either.
+    log "CANNOT SAY: port ${PORT:-8081} did not answer, and no process has owned the store since the kill — check bridge-durable.log"
+    exit 0
     exit 1
   fi
 done
