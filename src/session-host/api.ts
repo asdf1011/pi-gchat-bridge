@@ -93,6 +93,23 @@ export interface ConversationState {
   entries: number;
 }
 
+/** A bounded index request. */
+export interface ConversationPageOptions {
+  limit: number;
+  offset: number;
+  /** Absent means all; an empty selection means none. */
+  surfaces?: readonly string[];
+}
+
+export interface ConversationPage {
+  items: NamedConversation[];
+  /** Available origins across the whole store, never just this page/filter. */
+  surfaces: string[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
 /** One conversation, as an adapter names and displays it. */
 export interface NamedConversation {
   conversationId: number;
@@ -115,6 +132,14 @@ export interface NamedConversation {
   /** Stored thinking level; older bindings may omit it. */
   thinking?: string;
   createdAt: number;
+  /**
+   * Creation-key category — `webui`, `gchat`, `review`, `validation`, …
+   *
+   * Derived from the conversation's key rather than from the per-message origin stamps: a
+   * conversation nobody has spoken in yet has no stamps, and a list still has to be able to
+   * place it. See `surfaceOfKey` in `durable/host.ts`.
+   */
+  surface?: string;
 }
 
 /** What a conversation needs to be created with. */
@@ -495,6 +520,9 @@ export interface SessionHost {
    * that omits both gets everything, which is what the Chat commands want.
    */
   list(options?: { limit?: number; offset?: number }): Promise<NamedConversation[]>;
+
+  /** A bounded index page, filtered before pagination, with unfiltered origin choices. */
+  listPage(options: ConversationPageOptions): Promise<ConversationPage>;
 
   /** One conversation by its adapter-chosen name, if it exists. */
   resolve(name: string): Promise<NamedConversation | undefined>;

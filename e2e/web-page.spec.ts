@@ -21,9 +21,19 @@ import { expect, test, type Page } from "@playwright/test";
 import { SWIPE_SCRIPT } from "../src/web/artifacts-server.js";
 import { imageDocumentFor, pdfPageDocumentFor } from "./image-document.js";
 
-const CONVERSATIONS = [
-  { conversationId: 7, chatKey: "spaces/A/threads/T1", model: "deepseek/deepseek-flash", name: "deploy notes" },
-  { conversationId: 9, chatKey: "spaces/A/threads/T2", model: "llama-local/lfm3" },
+interface ListedConversation {
+  conversationId: number;
+  chatKey: string;
+  model: string;
+  name?: string;
+  createdAt?: number;
+  lastActivityAt?: number;
+  surface: string;
+}
+
+const CONVERSATIONS: ListedConversation[] = [
+  { conversationId: 7, chatKey: "spaces/A/threads/T1", model: "deepseek/deepseek-flash", name: "deploy notes", surface: "gchat" },
+  { conversationId: 9, chatKey: "spaces/A/threads/T2", model: "llama-local/lfm3", surface: "gchat" },
 ];
 
 /**
@@ -82,10 +92,16 @@ async function stubApi(
         body: JSON.stringify({ conversationId: 99, chatKey: "web:new", model: "m", createdAt: Date.now(), submitted: true }),
       });
     }
+    const params = new URL(route.request().url()).searchParams;
+    const selected = params.getAll("surface");
+    const matching = params.has("surface") ? conversations.filter(row => selected.includes(row.surface)) : conversations;
+    const offset = Number(params.get("offset") ?? 0);
+    const limit = Number(params.get("limit") ?? 30);
     return route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ items: conversations, more: false, offset: 0, limit: 30 }),
+      body: JSON.stringify({ items: matching.slice(offset, offset + limit), more: offset + limit < matching.length,
+        offset, limit, total: matching.length, surfaces: [...new Set(conversations.map(row => row.surface))].sort() }),
     });
   });
 
@@ -725,9 +741,9 @@ test("the index lists recent conversations, pages, and starts a new chat", async
     conversations: [
       // `lastActivityAt` is what the index sorts and labels by; without it the
       // rows are undated, which is a fixture bug and not a page one.
-      { conversationId: 7, chatKey: "spaces/A/threads/T1", model: "deepseek/deepseek-flash", name: "deploy notes", createdAt: Date.now() - 7200e3, lastActivityAt: Date.now() - 60e3 },
-      { conversationId: 9, chatKey: "spaces/A/threads/T2", model: "llama-local/lfm3", createdAt: Date.now() - 86400e3, lastActivityAt: Date.now() - 86400e3 },
-    ] as never,
+      { conversationId: 7, chatKey: "spaces/A/threads/T1", model: "deepseek/deepseek-flash", surface: "gchat", name: "deploy notes", createdAt: Date.now() - 7200e3, lastActivityAt: Date.now() - 60e3 },
+      { conversationId: 9, chatKey: "spaces/A/threads/T2", model: "llama-local/lfm3", surface: "gchat", createdAt: Date.now() - 86400e3, lastActivityAt: Date.now() - 86400e3 },
+    ],
   });
   await page.goto("/");
 
@@ -755,6 +771,7 @@ test("the index pages: Older asks for the next slice, and shows the range", asyn
     Array.from({ length: count }, (_, index) => ({
       conversationId: offset + index + 1,
       chatKey: `web:${offset + index + 1}`,
+      surface: "webui",
       model: "m",
       name: `conversation ${offset + index + 1}`,
       createdAt: Date.now() - (offset + index) * 60e3,
@@ -773,7 +790,7 @@ test("the index pages: Older asks for the next slice, and shows the range", asyn
     return route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ items, more: offset + items.length < total, offset, limit }),
+      body: JSON.stringify({ items, more: offset + items.length < total, offset, limit, total, surfaces: ["webui"] }),
     });
   });
   await page.goto("/");
@@ -783,12 +800,12 @@ test("the index pages: Older asks for the next slice, and shows the range", asyn
   // The pager is visible on the first page, because there is more to see.
   const pager = page.locator("#index-pager");
   await expect(pager).toBeVisible();
-  await expect(page.locator("#index-range")).toHaveText("1–30");
+  await expect(page.locator("#index-range")).toHaveText("1–30 of 31");
   await expect(page.locator("#index-newer")).toBeDisabled();
 
   await page.locator("#index-older").click();
   await expect(items).toHaveCount(1);
-  await expect(page.locator("#index-range")).toHaveText("31–31");
+  await expect(page.locator("#index-range")).toHaveText("31–31 of 31");
   await expect(page.locator("#index-older")).toBeDisabled();
   expect(asked.some((search) => search.includes("offset=30"))).toBe(true);
 
@@ -868,9 +885,9 @@ test("the new chat button creates a conversation and opens it", async ({ page })
 test("mobile: the index fits the screen, and its rows are tappable", async ({ page }) => {
   await stubApi(page, {
     conversations: [
-      { conversationId: 7, chatKey: "spaces/A/threads/T1", model: "m", name: "A title long enough to need truncating on a phone" },
-      { conversationId: 9, chatKey: "spaces/A/threads/T2", model: "m" },
-    ] as never,
+      { conversationId: 7, chatKey: "spaces/A/threads/T1", model: "m", surface: "gchat", name: "A title long enough to need truncating on a phone" },
+      { conversationId: 9, chatKey: "spaces/A/threads/T2", model: "m", surface: "gchat" },
+    ],
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
@@ -895,9 +912,10 @@ test("mobile: the index is the page, so everything past the fold is reachable", 
   // `overflow: auto`. Phones hide that scrollbar until you are already moving, so
   // a 30-row list looked like it ended at the fold and the pager below it was
   // never seen. The window scrolls the index instead of a box inside it.
-  const rows = Array.from({ length: 30 }, (_, index) => ({
+  const rows = Array.from({ length: 31 }, (_, index) => ({
     conversationId: index + 1,
     chatKey: `web:${index + 1}`,
+    surface: "webui",
     model: "m",
     name: `conversation ${index + 1}`,
     createdAt: Date.now() - index * 60e3,
@@ -909,7 +927,8 @@ test("mobile: the index is the page, so everything past the fold is reachable", 
     return route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ items: offset === 0 ? rows : [], more: offset === 0, offset, limit: 30 }),
+      body: JSON.stringify({ items: rows.slice(offset, offset + 30), more: offset + 30 < rows.length,
+        offset, limit: 30, total: rows.length, surfaces: ["webui"] }),
     });
   });
   await page.setViewportSize({ width: 390, height: 844 });

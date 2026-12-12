@@ -166,11 +166,13 @@ function toJson(conversation: {
   model: string;
   createdAt: number;
   lastActivityAt?: number;
+  surface?: string;
 }): Record<string, unknown> {
   return {
     conversationId: conversation.conversationId,
     chatKey: conversation.name,
     model: conversation.model,
+    ...(conversation.surface === undefined ? {} : { surface: conversation.surface }),
     // A title if one exists, the opening words if not, and the thread key only
     // when neither does — which is a conversation nobody has spoken in.
     ...(conversation.label !== undefined
@@ -1059,20 +1061,16 @@ export async function handleWebRequest(
   }
 
   if (req.method === "GET" && api === "/api/conversations") {
-    const limit = clamp(Number(url.searchParams.get("limit") ?? 30) || 30, 1, 100);
-    const offset = Math.max(0, Number(url.searchParams.get("offset") ?? 0) || 0);
-    // One extra row tells the client whether another page exists without a
-    // second count query.
-    const rows = await seam.list({ limit: limit + 1, offset });
+    const surfaces = url.searchParams.has("surface")
+      ? url.searchParams.getAll("surface").flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean)
+      : undefined;
+    const page = await seam.listPage({
+      limit: clamp(Number.parseInt(url.searchParams.get("limit") ?? "", 10) || 30, 1, 100),
+      offset: Math.max(0, Number.parseInt(url.searchParams.get("offset") ?? "", 10) || 0),
+      ...(surfaces === undefined ? {} : { surfaces }),
+    });
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify({
-        items: rows.slice(0, limit).map(toJson),
-        more: rows.length > limit,
-        offset,
-        limit,
-      }),
-    );
+    res.end(JSON.stringify({ ...page, items: page.items.map(toJson), more: page.offset + page.items.length < page.total }));
     return true;
   }
 

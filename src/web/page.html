@@ -435,6 +435,40 @@
     cursor: pointer; }
   #index-search:hover { background: #8884; }
   #index-search svg { display: block; }
+  /* The surface filter: a funnel beside the search button, and a menu that drops under it.
+     `position: absolute` against the bar so the menu is anchored to the button rather than to
+     the heading — the bar is inset from the page, and a menu measured against the document
+     would sit under the wrong thing on a phone. */
+  #index-bar { position: relative; }
+  #index-filter { padding: .35rem .55rem; border-radius: .5rem; font-size: 1rem;
+    line-height: 1; border: 1px solid #8886; background: #8883; color: inherit;
+    cursor: pointer; display: flex; align-items: center; gap: .3rem; }
+  #index-filter:hover { background: #8884; }
+  #index-filter svg { display: block; }
+  /* A count of what is being hidden, so a filtered list never looks like an empty one. Only
+     shown when something is hidden: on the unfiltered list the number would mean nothing. */
+  #index-filter .count { font-size: .75em; opacity: .75; font-variant-numeric: tabular-nums; }
+  #index-filter[data-filtered=true], #index-filter[aria-expanded=true] { background: var(--accent); color: var(--accent-ink);
+    border-color: transparent; }
+  #index-filter-menu { position: absolute; top: calc(100% + .35rem); right: 0; z-index: 30;
+    min-width: 12rem; max-width: calc(100vw - 1.5rem);
+    background: Canvas; color: CanvasText;
+    border: 1px solid #8886; border-radius: .6rem; padding: .3rem;
+    box-shadow: 0 .5rem 1.5rem #0004; max-height: 65vh; overflow-y: auto; }
+  #index-filter-menu[hidden] { display: none; }
+  #index-filter-menu h2 { font-size: .75rem; font-weight: 600; opacity: .6; margin: .25rem .55rem .35rem; }
+  /* One row per origin, and the whole row is the target: a checkbox on a phone is a small thing
+     to hit, a row is not. */
+  #index-filter-menu label { display: flex; align-items: center; gap: .55rem;
+    padding: .45rem .55rem; border-radius: .4rem; cursor: pointer; font-size: .95em; }
+  #index-filter-menu label:hover { background: #8882; }
+  #index-filter-menu input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: var(--accent); }
+  #index-filter-menu .origins { display: flex; flex-direction: column; }
+  #index-filter-menu .reset { width: 100%; margin-top: .25rem; padding: .45rem;
+    border: 0; border-top: 1px solid #8883; border-radius: 0; background: none;
+    color: inherit; font: inherit; font-size: .85em; opacity: .8; text-align: left;
+    padding-left: .55rem; cursor: pointer; }
+  #index-filter-menu .reset:hover { opacity: 1; }
   #index-list { list-style: none; margin: 0 auto; padding: 0; }
   /* A row is a button, not a document: clicking one navigates, so it must not also select
      the word under the finger. It did, and on a phone that raised the system UI's "look up"
@@ -1141,6 +1175,18 @@
 <section id="index" hidden>
   <div id="index-bar">
     <h1>Conversations</h1>
+    <!-- The surface filter, left of the magnifier: it narrows *what* is listed, and search opens
+         something else entirely, so the narrowing control sits nearest the content it acts on.
+         The funnel count names how many available origins the filter hides. -->
+    <button id="index-filter" type="button" title="Filter by where the conversation started"
+            aria-label="Filter by where the conversation started" aria-expanded="false"
+            aria-controls="index-filter-menu" aria-haspopup="true">
+      <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false">
+        <path d="M3 4.5h18l-7 8.2V20l-4-2.2v-5.1z" fill="none" stroke="currentColor"
+              stroke-width="2" stroke-linejoin="round"/>
+      </svg>
+      <span class="count" hidden></span>
+    </button>
     <button id="index-search" type="button" title="Search past conversations"
             aria-label="Search past conversations">
       <svg viewBox="0 0 24 24" width="1em" height="1em" aria-hidden="true" focusable="false">
@@ -1149,6 +1195,16 @@
               stroke-linecap="round"/>
       </svg>
     </button>
+    <!-- The menu is a child of the bar on purpose: it is `position: absolute`, so its containing
+         block is the nearest positioned ancestor, and that has to be the bar. As a sibling of the
+         bar it anchored to `#index` instead and opened at the bottom of the *page* — below the
+         fold on a phone, which looked exactly like a button that did nothing. Populated from the
+         origins the deployment actually has, at open time. -->
+    <div id="index-filter-menu" hidden role="group" aria-label="Where the conversation started">
+      <h2>Started by</h2>
+      <div class="origins"></div>
+      <button class="reset" type="button">Reset to web + Chat</button>
+    </div>
   </div>
   <ul id="index-list"></ul>
   <nav id="index-pager" hidden>
@@ -5642,19 +5698,109 @@ document.getElementById('comment-resolve').onclick = () => void resolveComment()
 const PAGE_SIZE = 30;
 let indexOffset = 0;
 
-async function loadIndex(offset) {
-  indexOffset = Math.max(0, offset || 0);
-  let page = { items: [], more: false };
+// Defaults are a view, not a permission boundary. Every known origin is available in the menu.
+const USER_SURFACES = ['webui', 'gchat'];
+let chosenSurfaces = null;
+let knownSurfaces = [];
+let indexRequest = 0;
+const FILTER_KEY = 'index.filter.surfaces:' + mountRoot();
+
+function activeSurfaces() { return chosenSurfaces ?? USER_SURFACES; }
+
+function loadFilterChoice() {
   try {
-    page = await (await apiFetch(rel('api/conversations?limit=' + PAGE_SIZE + '&offset=' + indexOffset))).json();
-  } catch {
-    page = { items: [], more: false };
+    const stored = JSON.parse(localStorage.getItem(FILTER_KEY) || 'null');
+    if (Array.isArray(stored) && stored.every((value) => typeof value === 'string')) chosenSurfaces = stored;
+  } catch { /* Storage is optional. */ }
+}
+
+function saveFilterChoice() {
+  try {
+    if (chosenSurfaces === null) localStorage.removeItem(FILTER_KEY);
+    else localStorage.setItem(FILTER_KEY, JSON.stringify(chosenSurfaces));
+  } catch { /* Storage is optional. */ }
+}
+
+function paintFilter() {
+  const button = document.getElementById('index-filter');
+  const count = button.querySelector('.count');
+  const active = activeSurfaces();
+  const hidden = knownSurfaces.filter((name) => !active.includes(name)).length;
+  button.dataset.filtered = String(hidden > 0);
+  button.title = active.length ? 'Showing origins: ' + active.join(', ') : 'No origins selected';
+  count.hidden = hidden === 0;
+  count.textContent = String(hidden);
+}
+
+function paintFilterMenu() {
+  const box = document.querySelector('#index-filter-menu .origins');
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset.surface : undefined;
+  box.replaceChildren();
+  for (const name of knownSurfaces) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.dataset.surface = name;
+    input.checked = activeSurfaces().includes(name);
+    input.onchange = () => {
+      const current = activeSurfaces().filter((one) => knownSurfaces.includes(one));
+      chosenSurfaces = input.checked ? [...new Set([...current, name])] : current.filter((one) => one !== name);
+      saveFilterChoice();
+      paintFilter();
+      void loadIndex(0);
+    };
+    const text = document.createElement('span');
+    text.textContent = name;
+    label.append(input, text);
+    box.append(label);
+    if (name === focused) input.focus();
   }
+}
+
+function openFilterMenu() {
+  const menu = document.getElementById('index-filter-menu');
+  document.getElementById('index-filter').setAttribute('aria-expanded', 'true');
+  paintFilterMenu();
+  menu.hidden = false;
+  menu.querySelector('input, button')?.focus();
+}
+
+function closeFilterMenu() {
+  document.getElementById('index-filter-menu').hidden = true;
+  document.getElementById('index-filter').setAttribute('aria-expanded', 'false');
+}
+
+/** A single bounded request returns both the filtered page and the complete origin menu. */
+async function loadIndex(offset) {
+  const request = ++indexRequest;
+  const surfaces = [...activeSurfaces()];
+  const query = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(Math.max(0, offset || 0)) });
+  // Presence matters: an empty value selects none, rather than all.
+  if (surfaces.length === 0) query.append('surface', '');
+  else for (const name of surfaces) query.append('surface', name);
+  let page;
+  try {
+    const response = await apiFetch(rel('api/conversations?' + query));
+    if (!response.ok) throw new Error('listing failed');
+    page = await response.json();
+  } catch {
+    if (request !== indexRequest) return;
+    document.getElementById('index-list').textContent = 'Could not load conversations. Try changing the filter or reloading.';
+    document.getElementById('index-pager').hidden = true;
+    return;
+  }
+  if (request !== indexRequest) return;
+  indexOffset = page.offset;
+  knownSurfaces = page.surfaces;
+  paintFilter();
+  paintFilterMenu();
   const list = document.getElementById('index-list');
   list.innerHTML = '';
   if (!Array.isArray(page.items) || page.items.length === 0) {
     const li = document.createElement('li');
-    li.textContent = indexOffset === 0 ? 'No conversations yet — start one with ＋.' : 'Nothing older.';
+    li.textContent = knownSurfaces.length === 0 ? 'No conversations yet — start one with ＋.'
+      : surfaces.length === 0 ? 'No origins selected — choose one in the filter.'
+      : 'No matching conversations — the filter can show other origins.';
     li.style.cursor = 'default';
     list.append(li);
   }
@@ -5664,7 +5810,10 @@ async function loadIndex(offset) {
     li.firstChild.textContent = row.name || row.chatKey;
     const at = row.lastActivityAt || row.createdAt;
     li.lastChild.textContent = formatWhen(at, true);
-    li.title = '#' + row.conversationId + ' · ' + row.model + (at ? ' · ' + formatWhen(at) : '');
+    li.title =
+      '#' + row.conversationId + ' · ' + row.model +
+      (row.surface ? ' · ' + row.surface : '') +
+      (at ? ' · ' + formatWhen(at) : '');
     li.onclick = () => {
       location.href = mountRoot() + row.conversationId + '/';
     };
@@ -5677,11 +5826,42 @@ async function loadIndex(offset) {
   document.getElementById('index-newer').disabled = indexOffset === 0;
   document.getElementById('index-older').disabled = !page.more;
   document.getElementById('index-range').textContent =
-    count === 0 ? '' : `${indexOffset + 1}–${indexOffset + count}`;
+    count === 0 ? `0 of ${page.total}` : `${indexOffset + 1}–${indexOffset + count} of ${page.total}`;
 }
 
 document.getElementById('index-newer').onclick = () => void loadIndex(indexOffset - PAGE_SIZE);
 document.getElementById('index-older').onclick = () => void loadIndex(indexOffset + PAGE_SIZE);
+
+document.getElementById('index-filter').onclick = (event) => {
+  event.stopPropagation();
+  if (document.getElementById('index-filter-menu').hidden) openFilterMenu();
+  else closeFilterMenu();
+};
+
+document.querySelector('#index-filter-menu .reset').onclick = () => {
+  chosenSurfaces = null;
+  saveFilterChoice();
+  paintFilter();
+  paintFilterMenu();
+  void loadIndex(0);
+};
+
+// A tap anywhere else closes the menu: on a phone the menu covers the list, and a menu that
+// needs a second precise tap on its own icon to dismiss is a menu people get stuck behind.
+document.addEventListener('pointerdown', (event) => {
+  const menu = document.getElementById('index-filter-menu');
+  if (menu.hidden) return;
+  const target = event.target;
+  if (target instanceof Node && (menu.contains(target) || document.getElementById('index-filter').contains(target))) return;
+  closeFilterMenu();
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  if (document.getElementById('index-filter-menu').hidden) return;
+  closeFilterMenu();
+  document.getElementById('index-filter').focus();
+});
 
 // --- Search ---
 //
@@ -5825,6 +6005,10 @@ if (openId === undefined) {
   document.getElementById('app').hidden = true;
   document.getElementById('new-chat').hidden = false;
   setDocumentTitle('');
+  // The filter is applied on the first read, before the reader has touched anything: the list
+  // shows the conversations *they* started, and the funnel says how many origins are hidden.
+  loadFilterChoice();
+  paintFilter();
   void loadIndex(0);
 } else {
   document.getElementById('index').hidden = true;

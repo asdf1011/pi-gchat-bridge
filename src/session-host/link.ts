@@ -51,6 +51,7 @@ import type {
   AdapterEntry,
   AdapterVerdict,
   ConversationState,
+  ConversationPageOptions,
   HostInfo,
   ModelInfo,
   NamedConversation,
@@ -106,6 +107,7 @@ export function serveSessionHost(seam: SessionHost): Host {
         ...(limit === undefined ? {} : { limit }),
         ...(offset === undefined ? {} : { offset }),
       }),
+    listPage: (options: ConversationPageOptions) => seam.listPage(options),
     create: ({ name, agent }: { name: string; agent: AgentConfig }) => seam.create(name, agent),
     resolve: async ({ name }) => (await seam.resolve(name)) ?? null,
     getOrCreate: async ({ name, agent }) => seam.getOrCreate(name, agent),
@@ -302,6 +304,15 @@ export function linkSessionHost(options: LinkSessionHostOptions): SessionHost {
           ctx,
         ),
       );
+    },
+
+    listPage: async (options: ConversationPageOptions) => {
+      const ref = await session();
+      return host.root((ctx) => ref.listPage({
+        limit: options.limit,
+        offset: options.offset,
+        ...(options.surfaces === undefined ? {} : { surfaces: [...options.surfaces] }),
+      }, ctx));
     },
 
     resolve: async (name: string) => {
@@ -715,6 +726,7 @@ export const ViewSchema = Type.Object({
 export type ViewValue = Static<typeof ViewSchema>;
 
 export const NamedConversationSchema = Type.Object({
+  surface: Type.Optional(Type.String()),
   conversationId: Type.Number(),
   name: Type.String(),
   label: Type.Optional(Type.String()),
@@ -1119,6 +1131,11 @@ const SessionContract = remote("pi-bridge.session", {
         list: method(
           Type.Object({ limit: Type.Optional(Type.Number()), offset: Type.Optional(Type.Number()) }),
           Type.Array(NamedConversationSchema),
+        ),
+        listPage: method(
+          Type.Object({ limit: Type.Number(), offset: Type.Number(), surfaces: Type.Optional(Type.Array(Type.String())) }),
+          Type.Object({ items: Type.Array(NamedConversationSchema), surfaces: Type.Array(Type.String()),
+            total: Type.Number(), offset: Type.Number(), limit: Type.Number() }),
         ),
         /** Start a conversation nobody has named yet — the web index's "new chat". */
         create: method(

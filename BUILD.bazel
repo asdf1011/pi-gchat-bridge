@@ -611,6 +611,18 @@ node_test(
 )
 
 node_test(
+    name = "surfaces",
+    test = "test/surfaces.test.ts",
+    deps = [
+        "//src/durable:host",
+    ],
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)
+
+node_test(
     name = "naming",
     test = "test/naming.test.ts",
     deps = [

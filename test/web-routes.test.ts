@@ -15,7 +15,7 @@ import test from "node:test";
 import { apiPath, handleWebRequest, isWebSearchKey, webPath } from "../src/web/routes.js";
 import { WEBUI_ORIGIN, WEBUI_SEARCH_ORIGIN } from "../src/web/sink.js";
 import { MAX_WEB_IMAGES } from "../src/web/sink.js";
-import type { NamedConversation, SessionHost } from "../src/session-host/api.js";
+import type { ConversationPageOptions, NamedConversation, SessionHost } from "../src/session-host/api.js";
 import type { ProjectedView } from "../src/session-host/projection.js";
 
 const view: ProjectedView = {
@@ -70,6 +70,13 @@ function fakeSeam(options: FakeSeamOptions = {}): SessionHost {
         ? { mimeType: "image/png", data: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64") }
         : undefined,
     list: async () => options.conversations ?? [],
+    listPage: async (page: ConversationPageOptions) => {
+      const all = options.conversations ?? [];
+      const matching = page.surfaces === undefined ? all : all.filter(row => page.surfaces!.includes(row.surface ?? ""));
+      return { items: matching.slice(page.offset, page.offset + page.limit), total: matching.length,
+        surfaces: [...new Set(all.flatMap(row => row.surface ? [row.surface] : []))].sort(),
+        offset: page.offset, limit: page.limit };
+    },
     // "New chat" and "search" both create a conversation first. The key is recorded
     // rather than fixed, because which key is issued is exactly what a test checks.
     create: async (name: string) => {
@@ -506,6 +513,52 @@ test("a conversation is listed by title, else by its opening words, else by key"
     ]);
     // The key is still there for anything that needs an address.
     assert.deepEqual(page.items.map((item) => item.chatKey), ["threads/titled", "threads/preview", "threads/bare"]);
+  } finally {
+    await served.close();
+  }
+});
+
+test("the list says which surface each conversation came from, and filters on it", async () => {
+  const served = await serve(
+    fakeSeam({
+      conversations: [
+        { conversationId: 1, name: "web:x", model: "p/m", createdAt: 5, surface: "webui" },
+        { conversationId: 2, name: "spaces/S/T", model: "p/m", createdAt: 4, surface: "gchat" },
+        { conversationId: 3, name: "review/bridge/abc", model: "p/m", createdAt: 3, surface: "review" },
+      ],
+    }),
+  );
+  try {
+    const all = (await (await fetch(`${served.base}/api/conversations`)).json()) as {
+      items: { surface?: string }[];
+      surfaces: string[];
+    };
+    // Every row carries its origin, and the answer names the set the deployment has — the menu
+    // is built from the latter, so it must not shrink to the page in front of the reader.
+    assert.deepEqual(all.items.map((row) => row.surface), ["webui", "gchat", "review"]);
+    assert.deepEqual(all.surfaces, ["gchat", "review", "webui"]);
+
+    // Repeated parameters, which is what the page sends.
+    const narrowed = (await (
+      await fetch(`${served.base}/api/conversations?surface=webui&surface=gchat`)
+    ).json()) as { items: { surface?: string }[]; surfaces: string[]; more: boolean };
+    assert.deepEqual(narrowed.items.map((row) => row.surface), ["webui", "gchat"]);
+    // `surfaces` stays the whole set, not the filtered one: an empty page is exactly when a
+    // reader wants to know what else there is.
+    assert.deepEqual(narrowed.surfaces, ["gchat", "review", "webui"]);
+    // Paging describes the filtered set, so a narrowed list cannot claim pages it does not have.
+    assert.equal(narrowed.more, false);
+
+    // One comma-separated value works too, and an unknown origin matches nothing rather than
+    // everything.
+    const comma = (await (await fetch(`${served.base}/api/conversations?surface=review,validation`)).json()) as {
+      items: { surface?: string }[];
+    };
+    assert.deepEqual(comma.items.map((row) => row.surface), ["review"]);
+    const none = (await (await fetch(`${served.base}/api/conversations?surface=nobody`)).json()) as {
+      items: unknown[];
+    };
+    assert.deepEqual(none.items, []);
   } finally {
     await served.close();
   }
@@ -1415,4 +1468,30 @@ test("a report for a conversation the deployment does not know is a 404, not a s
   } finally {
     await served.close();
   }
+});
+
+test("prefixed listing forwards selection and paging without reading every conversation", async () => {
+  const seam = fakeSeam();
+  seam.list = async () => { throw new Error("unbounded listing must not cross the seam"); };
+  const calls: ConversationPageOptions[] = [];
+  seam.listPage = async options => {
+    calls.push(options);
+    return { items: [{ conversationId: 5, name: "web:a", model: "p/m", createdAt: 1, surface: "webui" }],
+      offset: 30, limit: 30, total: 31, surfaces: ["cli", "review", "webui"] };
+  };
+  const served = await serve(seam, undefined, { mountPrefix: "/preview" });
+  try {
+    const response = await fetch(`${served.base}/preview/api/conversations?limit=30&offset=60&surface=webui&surface=gchat`);
+    assert.equal(response.status, 200);
+    const body = await response.json() as { offset: number; total: number; more: boolean; surfaces: string[] };
+    assert.deepEqual(calls[0], { limit: 30, offset: 60, surfaces: ["webui", "gchat"] });
+    assert.equal(body.offset, 30, "the host's clamped offset is authoritative");
+    assert.equal(body.total, 31);
+    assert.equal(body.more, false);
+    assert.deepEqual(body.surfaces, ["cli", "review", "webui"]);
+    await fetch(`${served.base}/preview/api/conversations?surface=`);
+    assert.deepEqual(calls.at(-1)!.surfaces, []);
+    await fetch(`${served.base}/preview/api/conversations`);
+    assert.equal(calls.at(-1)!.surfaces, undefined);
+  } finally { await served.close(); }
 });

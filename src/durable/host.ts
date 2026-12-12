@@ -50,6 +50,7 @@ import { modelKey } from "../shared/model-key.js";
 import type {
   AdapterEntry,
   ConversationState,
+  ConversationPageOptions,
   ModelInfo,
   Settled,
   SubmissionState,
@@ -546,16 +547,40 @@ export class BridgeHost {
    */
   async recentConversations(
     options: { limit?: number; offset?: number } = {},
-  ): Promise<(ConversationBinding & { chatKey: string })[]> {
+  ): Promise<(ConversationBinding & { chatKey: string; surface: string })[]> {
+    const entries = await this.orderedConversations();
+    const offset = Math.max(0, options.offset ?? 0);
+    const limit = options.limit === undefined ? entries.length : Math.max(0, options.limit);
+    return entries.slice(offset, offset + limit);
+  }
+
+  async recentConversationPage(options: ConversationPageOptions) {
+    const entries = await this.orderedConversations();
+    const surfaces = [...new Set(entries.map((row) => row.surface))].sort();
+    const wanted = options.surfaces;
+    const matching = wanted === undefined ? entries : entries.filter((row) => wanted.includes(row.surface));
+    const total = matching.length;
+    const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(100, Math.floor(options.limit))) : 30;
+    const requested = Number.isFinite(options.offset) ? Math.max(0, Math.floor(options.offset)) : 0;
+    const offset = Math.min(requested, Math.max(0, Math.ceil(total / limit) - 1) * limit);
+    return { items: matching.slice(offset, offset + limit), surfaces, total, offset, limit };
+  }
+
+  private async orderedConversations() {
     const all = await this.bindings();
-    const entries = Object.entries(all.byChatKey).map(([chatKey, binding]) => ({ ...binding, chatKey }));
+    // The surface comes from the key, not from the origin stamps: a key is one field a
+    // conversation has from the moment it exists, while the stamps are per message and
+    // cover only the turns this deployment recorded. See `surfaceOfKey`.
+    const entries = Object.entries(all.byChatKey).map(([chatKey, binding]) => ({
+      ...binding,
+      chatKey,
+      surface: surfaceOfKey(chatKey),
+    }));
     entries.sort(
       (a, b) =>
         (b.updatedAt ?? b.createdAt) - (a.updatedAt ?? a.createdAt) || b.createdAt - a.createdAt,
     );
-    const offset = Math.max(0, options.offset ?? 0);
-    const limit = options.limit === undefined ? entries.length : Math.max(0, options.limit);
-    return entries.slice(offset, offset + limit);
+    return entries;
   }
 
   /**
@@ -2387,6 +2412,22 @@ export function firstWords(text: string, count = PREVIEW_WORDS): string {
 
 /** How much of one message the pane shows. Long tool output would swamp it. */
 const TRANSCRIPT_MESSAGE_CHARS = 4000;
+
+/**
+ * Classify the binding key, which exists even before a first message. Message origin
+ * stamps describe individual turns, not the conversation's creating adapter.
+ * Unprefixed program-chosen addresses share the CLI category (including cron jobs such
+ * as `cron-email-summary`); the key cannot distinguish their creators. Unknown schemes
+ * keep their own category.
+ */
+export function surfaceOfKey(chatKey: string): string {
+  if (chatKey.startsWith("web:")) return "webui";
+  if (chatKey.startsWith("review/") || chatKey.startsWith("code-review/")) return "review";
+  if (chatKey.startsWith("validation:")) return "validation";
+  if (chatKey.startsWith("spaces/")) return "gchat";
+  const scheme = /^([a-z][a-z0-9-]*):/.exec(chatKey);
+  return scheme ? scheme[1]! : "cli";
+}
 
 /**
  * How many messages one `history()` call will walk before giving up.

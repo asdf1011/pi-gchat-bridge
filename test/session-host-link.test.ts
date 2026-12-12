@@ -590,3 +590,36 @@ test("closing one adapter does not disturb the other", async () => {
   assert.equal((await primary.resolve("threads/SURVIVOR"))?.name, "threads/SURVIVOR");
   assert.equal((await primary.list()).length >= 1, true);
 });
+
+test("filtered pages carry total and global origins over the session link", async () => {
+  const { inProcess, linked } = await bothEnds();
+  const agent = { model: { provider: "test", modelId: "none" } };
+  for (const key of ["web:a", "spaces/S/threads/T", "review/repo/r", "cli:job"]) {
+    await inProcess.getOrCreate(key, agent);
+  }
+  const options = { limit: 1, offset: 0, surfaces: ["webui", "gchat"] };
+  const page = await linked.listPage(options);
+  assert.deepEqual(page, await inProcess.listPage(options));
+  assert.equal(page.items.length, 1);
+  assert.equal(page.total, 2);
+  assert.deepEqual(page.surfaces, ["cli", "gchat", "review", "webui"]);
+  assert.ok(["webui", "gchat"].includes(page.items[0]!.surface!));
+  const empty = await linked.listPage({ ...options, surfaces: [] });
+  assert.deepEqual(empty.items, []);
+  assert.equal(empty.total, 0);
+  assert.deepEqual(empty.surfaces, page.surfaces);
+  assert.equal((await linked.listPage({ limit: 10, offset: 0 })).total, 4);
+});
+
+
+test("creation categories agree across create, resolve, getOrCreate and listings", async () => {
+  const { inProcess, linked } = await bothEnds();
+  const agent = { model: { provider: "test", modelId: "none" } };
+  const created = await linked.create("web:empty", agent);
+  assert.equal(created.surface, "webui");
+  assert.equal((await linked.resolve("web:empty"))!.surface, "webui");
+  assert.equal((await linked.getOrCreate("web:empty", agent)).surface, "webui");
+  assert.equal((await inProcess.resolve("web:empty"))!.surface, "webui");
+  assert.equal((await linked.list())[0]!.surface, "webui");
+  assert.equal((await linked.listPage({ offset: 0, limit: 30 })).items[0]!.surface, "webui");
+});

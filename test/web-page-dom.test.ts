@@ -70,9 +70,11 @@ interface Harness {
 async function loadPage(
   options: {
     pathname?: string;
-    conversations?: { conversationId: number; chatKey: string; model: string; name?: string }[];
+    conversations?: { conversationId: number; chatKey: string; model: string; name?: string; surface?: string }[];
     /** Whether the fake server claims another page exists after this one. */
     more?: boolean;
+    /** Persisted filter choice, including an intentional empty selection. */
+    filterChoice?: string[];
     /** Messages the fake host returns for one conversation's history. */
     history?: { role: string; text: string; at?: number; html: string; entryId?: number; images?: { mimeType: string }[] }[];
     /** Page version the fake server reports; a different value asks for a reload. */
@@ -190,6 +192,9 @@ async function loadPage(
         win.localStorage.setItem(`pi-draft:${options.draft.conversationId}`, options.draft.text);
       }
 
+      if (options.filterChoice) {
+        win.localStorage.setItem('index.filter.surfaces:' + pathname, JSON.stringify(options.filterChoice));
+      }
       // jsdom implements no fetch at all, so this is not optional.
       (win as unknown as Record<string, unknown>).fetch = async (
         input: unknown,
@@ -211,8 +216,24 @@ async function loadPage(
               }),
             };
           }
-          // The paged shape, which is what the index and the sidebar read.
-          return { ok: true, status: 200, json: async () => ({ items: conversations, more: options.more ?? false }) };
+          // The paged shape, which is what the index and the sidebar read. `surface` filtering
+          // is applied here for the same reason the real route applies it server-side: `more`
+          // has to describe the filtered set, or a test could not tell the two apart.
+          const params = new URL(url, "http://x/").searchParams;
+          const wanted = params.getAll("surface");
+          const matching = params.has("surface") ? conversations.filter(row => wanted.includes(row.surface ?? "")) : conversations;
+          const limit = Number(params.get("limit") ?? 30);
+          const offset = Math.min(Number(params.get("offset") ?? 0), Math.max(0, Math.ceil(matching.length / limit) - 1) * limit);
+          const surfaces = [...new Set(conversations.map((row) => row.surface ?? ""))].filter((name) => name !== "").sort();
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              items: matching.slice(offset, offset + limit),
+              more: options.more ?? offset + limit < matching.length,
+              total: matching.length, offset, limit, surfaces,
+            }),
+          };
         }
         const one = /\/api\/c\/(\d+)$/.exec(url);
         if (one) {
@@ -476,8 +497,8 @@ test("the index lists conversations, and no stream is opened there", async () =>
     h = await loadPage({
       pathname: "/",
       conversations: [
-        { conversationId: 7, chatKey: "spaces/A/threads/T1", model: "m", name: "deploy notes" },
-        { conversationId: 9, chatKey: "spaces/A/threads/T2", model: "m" },
+        { conversationId: 7, chatKey: "spaces/A/threads/T1", model: "m", name: "deploy notes", surface: "gchat" },
+        { conversationId: 9, chatKey: "spaces/A/threads/T2", model: "m", surface: "gchat" },
       ],
     });
     assert.deepEqual(h.errors, []);
@@ -496,7 +517,7 @@ test("the index asks for a page, and offers Older only when there is one", async
   try {
     h = await loadPage({
       pathname: "/",
-      conversations: [{ conversationId: 7, chatKey: "k1", model: "m", name: "a" }],
+      conversations: [{ conversationId: 7, chatKey: "k1", model: "m", name: "a", surface: "webui" }],
       more: true,
     });
     assert.deepEqual(h.errors, []);
@@ -505,19 +526,195 @@ test("the index asks for a page, and offers Older only when there is one", async
     // list on a phone is that it can end, and say so.
     const asked = h.requests.find((request) => request.url.includes("api/conversations"));
     assert.ok(asked, "the index asked for conversations");
-    assert.match(asked.url, /api\/conversations\?limit=\d+&offset=0$/);
+    assert.match(asked.url, /api\/conversations\?limit=\d+&offset=0/);
     const pager = doc.getElementById("index-pager")!;
     assert.equal(pager.hidden, false, "more rows exist, so the pager is shown");
     assert.equal((doc.getElementById("index-older") as HTMLButtonElement).disabled, false);
     assert.equal((doc.getElementById("index-newer") as HTMLButtonElement).disabled, true);
-    assert.equal(doc.getElementById("index-range")!.textContent, "1–1");
+    assert.equal(doc.getElementById("index-range")!.textContent, "1–1 of 1");
 
     (doc.getElementById("index-older") as HTMLButtonElement).click();
     await h.settle();
-    assert.match(h.requests.at(-1)!.url, /offset=\d+$/);
+    assert.match(h.requests.at(-1)!.url, /offset=\d+/);
   } finally {
     h?.close();
   }
+});
+
+// --- The surface filter ------------------------------------------------------
+
+test("the index filters to the surfaces a person uses before anything is touched", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({
+      pathname: "/",
+      conversations: [
+        { conversationId: 7, chatKey: "web:x", model: "m", name: "mine", surface: "webui" },
+        { conversationId: 9, chatKey: "spaces/A/T", model: "m", name: "also mine", surface: "gchat" },
+        { conversationId: 11, chatKey: "review/bridge/abc1234", model: "m", name: "a review", surface: "review" },
+      ],
+    });
+    assert.deepEqual(h.errors, []);
+    const doc = h.dom.window.document;
+    // The very first request is already narrowed: the reader has done nothing yet.
+    const asked = h.requests.filter((request) => request.url.includes("api/conversations"));
+    assert.equal(asked.length, 1, "one filtered request, no bootstrap probe");
+    const narrowed = asked.at(-1)!;
+    assert.match(narrowed.url, /surface=webui/);
+    assert.match(narrowed.url, /surface=gchat/);
+    assert.doesNotMatch(narrowed.url, /surface=review/);
+    // The list is what the server returned for that filter — the reviews are gone.
+    const rows = [...doc.querySelectorAll("#index-list li .who")].map((el) => el.textContent);
+    assert.deepEqual(rows, ["mine", "also mine"]);
+    // And the icon says so: one origin hidden, counted on the button.
+    const count = doc.querySelector("#index-filter .count") as HTMLElement;
+    assert.equal(count.hidden, false);
+    assert.equal(count.textContent, "1");
+  } finally {
+    h?.close();
+  }
+});
+
+test("the filter menu lists every origin, and ticking one widens the list", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({
+      pathname: "/",
+      conversations: [
+        { conversationId: 7, chatKey: "web:x", model: "m", name: "mine", surface: "webui" },
+        { conversationId: 11, chatKey: "review/bridge/abc1234", model: "m", name: "a review", surface: "review" },
+      ],
+    });
+    assert.deepEqual(h.errors, []);
+    const doc = h.dom.window.document;
+    const button = doc.getElementById("index-filter") as HTMLButtonElement;
+    const menu = doc.getElementById("index-filter-menu") as HTMLElement;
+    assert.equal(menu.hidden, true, "closed until asked for");
+
+    button.click();
+    assert.equal(menu.hidden, false);
+    assert.equal(button.getAttribute("aria-expanded"), "true");
+    const names = [...menu.querySelectorAll(".origins label span")].map((el) => el.textContent);
+    assert.deepEqual(names, ["review", "webui"]);
+    const boxes = [...menu.querySelectorAll(".origins input")] as HTMLInputElement[];
+    assert.deepEqual(boxes.map((box) => box.checked), [false, true]);
+
+    // Ticking the review origin shows it: the list grows and the count goes away.
+    const reviews = boxes[names.indexOf("review")]!;
+    reviews.checked = true;
+    reviews.onchange!(new h.dom.window.Event("change"));
+    await h.settle();
+    assert.match(h.requests.at(-1)!.url, /surface=review/);
+    const count = doc.querySelector("#index-filter .count") as HTMLElement;
+    assert.equal(count.hidden, true, "nothing is hidden now");
+    // A tap outside dismisses it — on a phone the menu covers the list.
+    doc.body.dispatchEvent(new h.dom.window.Event("pointerdown", { bubbles: true }));
+    assert.equal(menu.hidden, true);
+  } finally {
+    h?.close();
+  }
+});
+
+test("default filtering never falls back to reviews on a review-only store", async () => {
+  const h = await loadPage({ pathname: "/preview/", conversations: [
+    { conversationId: 11, chatKey: "review/r", model: "m", name: "review", surface: "review" },
+  ] });
+  try {
+    const doc = h.dom.window.document;
+    assert.match(doc.getElementById("index-list")!.textContent!, /No matching/);
+    assert.equal(h.requests.filter(r => r.url.includes("api/conversations")).length, 1);
+    assert.match(h.requests.find(r => r.url.includes("api/conversations"))!.url, /^\/preview\/api\/conversations/);
+    (doc.getElementById("index-filter") as HTMLButtonElement).click();
+    assert.deepEqual([...doc.querySelectorAll(".origins span")].map(el => el.textContent), ["review"]);
+    (doc.querySelector(".origins input") as HTMLInputElement).click();
+    await h.settle();
+    assert.equal(doc.querySelector("#index-list .who")!.textContent, "review");
+  } finally { h.close(); }
+});
+
+test("an empty store invites creation instead of offering nonexistent origins", async () => {
+  const h = await loadPage({ pathname: "/" });
+  try {
+    const doc = h.dom.window.document;
+    assert.equal(doc.getElementById("index-list")!.textContent, "No conversations yet — start one with ＋.");
+    assert.equal(doc.querySelectorAll(".origins input").length, 0);
+    assert.equal(doc.getElementById("index-pager")!.hidden, true);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("empty selection persists as none; all checked stays all and reset restores humans", async () => {
+  const conversations = [
+    { conversationId: 7, chatKey: "web:x", model: "m", name: "mine", surface: "webui" },
+    { conversationId: 11, chatKey: "review/r", model: "m", name: "review", surface: "review" },
+  ];
+  const h = await loadPage({ pathname: "/", conversations });
+  try {
+    const doc = h.dom.window.document;
+    (doc.getElementById("index-filter") as HTMLButtonElement).click();
+    const box = (name: string) => doc.querySelector(`.origins input[data-surface="${name}"]`) as HTMLInputElement;
+    box("webui").focus();
+    box("webui").click();
+    await h.settle();
+    assert.match(h.requests.at(-1)!.url, /surface=$/);
+    assert.match(doc.getElementById("index-list")!.textContent!, /No origins selected/);
+    assert.equal(doc.getElementById("index-range")!.textContent, "0 of 0");
+    assert.equal(h.dom.window.localStorage.getItem("index.filter.surfaces:/"), "[]");
+    assert.equal(doc.activeElement, box("webui"), "refresh keeps keyboard focus on the checkbox");
+    box("review").click(); await h.settle();
+    box("webui").click(); await h.settle();
+    assert.equal(doc.querySelectorAll("#index-list .who").length, 2, "all stays all, not the default");
+    assert.deepEqual(JSON.parse(h.dom.window.localStorage.getItem("index.filter.surfaces:/")!), ["review", "webui"]);
+    assert.equal(doc.querySelector("#index-filter-menu .reset")!.textContent, "Reset to web + Chat");
+    (doc.querySelector("#index-filter-menu .reset") as HTMLButtonElement).click(); await h.settle();
+    assert.equal(doc.querySelector("#index-list .who")!.textContent, "mine");
+    assert.equal(doc.querySelectorAll("#index-list .who").length, 1);
+    doc.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(doc.getElementById("index-filter-menu")!.hidden, true);
+    assert.equal(doc.activeElement, doc.getElementById("index-filter"));
+  } finally { h.close(); }
+  for (const filterChoice of [[], ["vanished"]]) {
+    const saved = await loadPage({ pathname: "/", conversations, filterChoice });
+    try {
+      assert.equal(saved.dom.window.document.querySelectorAll("#index-list .who").length, 0);
+      assert.equal(saved.dom.window.document.querySelectorAll(".origins input").length, 2);
+    } finally { saved.close(); }
+  }
+});
+
+test("filter changes reset paging and stale pages or errors cannot repaint the index", async () => {
+  const conversations = Array.from({ length: 65 }, (_, i) => ({
+    conversationId: i + 1, chatKey: `web:${i}`, model: "m", name: `human ${i}`, surface: "webui",
+  }));
+  conversations.push({ conversationId: 100, chatKey: "review/r", model: "m", name: "review", surface: "review" });
+  const h = await loadPage({ pathname: "/", conversations });
+  try {
+    const doc = h.dom.window.document;
+    (doc.getElementById("index-older") as HTMLButtonElement).click(); await h.settle();
+    assert.equal(doc.getElementById("index-range")!.textContent, "31–60 of 65");
+    (doc.getElementById("index-filter") as HTMLButtonElement).click();
+    (doc.querySelector('[data-surface="review"]') as HTMLInputElement).click(); await h.settle();
+    assert.equal(doc.getElementById("index-range")!.textContent, "1–30 of 66");
+    assert.match(h.requests.at(-1)!.url, /offset=0/);
+    const pending: { resolve: (value: unknown) => void; reject: (error: Error) => void }[] = [];
+    (h.dom.window as unknown as { fetch: unknown }).fetch = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    const response = (name: string, offset: number) => ({ ok: true, json: async () => ({
+      items: [{ conversationId: 1, name, model: "m" }], total: offset + 1, offset, limit: 30,
+      surfaces: ["review", "webui"], more: false,
+    }) });
+    for (const fail of [false, true]) {
+      (doc.getElementById("index-older") as HTMLButtonElement).disabled = false;
+      (doc.getElementById("index-older") as HTMLButtonElement).click();
+      (doc.querySelector('[data-surface="review"]') as HTMLInputElement).click();
+      const stale = pending.shift()!, current = pending.shift()!;
+      current.resolve(response("new selection", 0)); await h.settle();
+      if (fail) stale.reject(new Error("stale failure")); else stale.resolve(response("stale page", 30));
+      await h.settle();
+      assert.equal(doc.querySelector("#index-list .who")!.textContent, "new selection");
+      assert.equal(doc.getElementById("index-range")!.textContent, "1–1 of 1");
+      assert.equal((doc.getElementById("index-newer") as HTMLButtonElement).disabled, true);
+    }
+  } finally { h.close(); }
 });
 
 // --- Streaming ---------------------------------------------------------------

@@ -67,7 +67,7 @@ import { armSteerWatch } from "../durable/steer-watch.js";
 import { classifyModelFailure } from "../durable/model-failure.js";
 import { failureNotice } from "../durable/failure-notice.js";
 import { providerOf } from "../durable/model-failures-doc.js";
-import type { BridgeHost, CreateAgent } from "../durable/host.js";
+import { surfaceOfKey, type BridgeHost, type CreateAgent } from "../durable/host.js";
 import { logger } from "../logger.js";
 import { checkProviderQuotas } from "../quota.js";
 import type { SecretStore } from "../secret-store.js";
@@ -83,6 +83,8 @@ import type {
   CommentSuccessor,
   CommentView,
   ConversationState,
+  ConversationPageOptions,
+  ConversationPage,
   ModelInfo,
   Settled,
   SubmissionState,
@@ -411,6 +413,7 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
     createdAt: binding.createdAt,
     lastActivityAt: binding.updatedAt ?? binding.createdAt,
     ...(binding.preview === undefined ? {} : { preview: binding.preview }),
+    surface: surfaceOfKey(name),
   });
 
   /**
@@ -572,6 +575,11 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         ...(options?.offset === undefined ? {} : { offset: options.offset }),
       });
       return rows.map((binding) => named(binding.chatKey, binding));
+    },
+
+    async listPage(options: ConversationPageOptions): Promise<ConversationPage> {
+      const page = await host.recentConversationPage(options);
+      return { ...page, items: page.items.map((binding) => named(binding.chatKey, binding)) };
     },
 
     async resolve(name: string): Promise<NamedConversation | undefined> {
