@@ -183,6 +183,28 @@ def test_target_problems():
     return problems
 
 
+def e2e_target_problems():
+    """The one browser target must discover every spec, and must run in //...."""
+    build = open(os.path.join(ROOT, "BUILD.bazel")).read()
+    config = open(os.path.join(ROOT, "playwright.config.ts")).read()
+    match = re.search(r'(?ms)^browser_test\(\s*name = "web-page-e2e",$.*?^\)', build)
+    if not match:
+        return ["e2e: missing web-page-e2e browser runtime target"]
+    body = match.group(0)
+    problems = []
+    if 'srcs = glob(["e2e/**/*.ts"])' not in body:
+        problems.append("e2e: browser target must stage all e2e/**/*.ts, including future specs/helpers")
+    if '"manual"' in body:
+        problems.append("e2e: browser target must not be manual (normal presubmit must execute it)")
+    if 'testDir: "./e2e"' not in config or 'testMatch: "**/*.spec.ts"' not in config or 'testIgnore:' in config:
+        problems.append("e2e: Playwright must discover all e2e/**/*.spec.ts without exclusions")
+    for directory, _, files in os.walk(os.path.join(ROOT, "e2e")):
+        for name in files:
+            if ".spec." in name and not name.endswith(".spec.ts"):
+                problems.append("%s: unsupported browser spec extension" % os.path.relpath(os.path.join(directory, name), ROOT))
+    return problems
+
+
 def main():
     fix = "--fix" in sys.argv
     problems = 0
@@ -208,7 +230,7 @@ def main():
             problems += 1
             print("%s: npm never imported %s" % (rel, ", ".join(sorted(npm_false))))
 
-    for problem in test_target_problems():
+    for problem in test_target_problems() + e2e_target_problems():
         problems += 1
         print(problem)
 

@@ -1247,3 +1247,37 @@ node_test(
     node_modules = ":node_modules",
     package_json = "package.json",
 )
+
+load("//bazel:playwright.bzl", "browser_test")
+
+dir_artifact(
+    name = "chromium",
+    anchor = "@chromium//:root",
+    subdir = "browsers",
+)
+
+browser_test(
+    name = "web-page-e2e",
+    srcs = glob(["e2e/**/*.ts"]),
+    deps = ["//src/web:artifacts-server"],
+    assets = [":runtime_files"],
+    config = "playwright.config.ts",
+    dist = ":dist.tar",
+    node_modules = ":node_modules",
+    browser = ":chromium",
+    package_json = "package.json",
+    size = "large",
+    timeout = "long",
+    tags = ["browser", "integration"],
+)
+
+node_test(
+    name = "e2e-infrastructure",
+    test = "test/e2e-infrastructure.test.ts",
+    deps = [],
+    dist = ":dist.tar",
+    extra_sources = ["//bazel:audit.py", "BUILD.bazel", "playwright.config.ts"],
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)

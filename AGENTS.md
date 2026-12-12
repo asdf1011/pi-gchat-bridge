@@ -31,6 +31,20 @@ runner, because a cold server, a broken build file and a missing target all show
 inconvenient" and all of them are worth knowing about.
 
 
+## Browser tests are in the normal gate
+
+`bazel test //...` executes `//:web-page-e2e`, not just `//:typecheck-e2e`.
+`npm run test:e2e` delegates to the same Bazel runtime target. Use
+`bazel test //:web-page-e2e --test_filter='index' --test_output=errors` for a quick
+local slice; use the unfiltered target/full presubmit before handoff. Browser tests
+are tagged `browser,integration`, not `manual`. Measure execution with
+`--nocache_test_results`; a cached pass is reported as cached, not a fresh browser run.
+
+See [browser-tests.md](docs/browser-tests.md) for the lock-matched browser dependency,
+one-time OS-library provisioning, ephemeral fixture server, isolation, timings and
+failure artifacts. Do not use a live browser/CDP session, production bridge or user
+browser cache as a substitute for this target.
+
 ## Conversation artifacts are tracked in jj
 
 When `BRIDGE_ARTIFACTS_DIR` is set, each conversation owns

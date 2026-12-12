@@ -19,7 +19,6 @@ import http from "node:http";
 
 import { handleWebRequest } from "../dist/web/routes.js";
 
-const port = Number(process.env.E2E_PAGE_PORT ?? 8099);
 const bind = "127.0.0.1";
 
 /**
@@ -41,29 +40,33 @@ const seam = new Proxy(
   },
 );
 
-const server = http.createServer((req, res) => {
-  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? `${bind}:${port}`}`);
-  void handleWebRequest(req, res, url, {
-    seam,
-    model: { provider: "deepseek", modelId: "deepseek-flash" },
-    // The artifact origin the specs stub. The page's `img-src` names it so the comment
-    // composer's crop preview can load, which is a real deployment rule and not a test
-    // convenience: without it the preview silently fails to load and shows nothing.
-    artifactsBaseUrl: "https://artifacts.example",
-  })
-    .then((handled) => {
-      if (handled || res.headersSent) return;
-      res.writeHead(404, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: false, error: "not found" }));
+export async function startPageServer() {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? `${bind}:${server.address().port}`}`);
+    void handleWebRequest(req, res, url, {
+      seam,
+      model: { provider: "deepseek", modelId: "deepseek-flash" },
+      // The artifact origin the specs stub. The page's `img-src` names it so the comment
+      // composer's crop preview can load, which is a real deployment rule and not a test
+      // convenience: without it the preview silently fails to load and shows nothing.
+      artifactsBaseUrl: "https://artifacts.example",
     })
-    .catch((error) => {
-      if (res.headersSent) return;
-      const status = typeof error?.status === "number" ? error.status : 500;
-      res.writeHead(status, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: false, error: String(error?.message ?? error) }));
-    });
-});
+      .then((handled) => {
+        if (handled || res.headersSent) return;
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "not found" }));
+      })
+      .catch((error) => {
+        if (res.headersSent) return;
+        const status = typeof error?.status === "number" ? error.status : 500;
+        res.writeHead(status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: String(error?.message ?? error) }));
+      });
+  });
 
-server.listen(port, bind, () => {
-  process.stdout.write(`e2e page server listening on ${bind}:${port}\n`);
-});
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, bind, resolve);
+  });
+  return server;
+}

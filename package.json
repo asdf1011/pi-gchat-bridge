@@ -15,8 +15,7 @@
     "test:file": "f() { bazel test \"//:$1\" --test_output=errors; }; f",
     "evals": "node evals/run.mjs",
     "evals:regrade": "node evals/regrade.mjs",
-    "test:e2e": "playwright test",
-    "test:e2e:ui": "playwright test --ui",
+    "test:e2e": "bazel test //:web-page-e2e --test_output=errors",
     "deploy": "bash scripts/deploy.sh",
     "deploy:prepare": "bash scripts/prepare-deploy-directory.sh",
     "move-state-out": "bash scripts/move-state-out.sh"

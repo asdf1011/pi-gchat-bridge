@@ -21,6 +21,10 @@ import { expect, test, type Page } from "@playwright/test";
 import { SWIPE_SCRIPT } from "../src/web/artifacts-server.js";
 import { imageDocumentFor, pdfPageDocumentFor } from "./image-document.js";
 
+// Match the embedding contract of the real artifact origin, not just its HTML.
+const ARTIFACT_RESOURCE_HEADERS = { "Cross-Origin-Resource-Policy": "cross-origin" };
+const ARTIFACT_DOCUMENT_HEADERS = { ...ARTIFACT_RESOURCE_HEADERS, "Cross-Origin-Embedder-Policy": "require-corp" };
+
 interface ListedConversation {
   conversationId: number;
   chatKey: string;
@@ -81,15 +85,18 @@ async function stubApi(
     onNewConversation?: (body: unknown) => void;
   } = {},
 ): Promise<void> {
-  const conversations = options.conversations ?? CONVERSATIONS;
+  const conversations = [...(options.conversations ?? CONVERSATIONS)];
+  let nextId = 99;
 
   await page.route("**/api/conversations*", (route) => {
     if (route.request().method() === "POST") {
       options.onNewConversation?.(route.request().postDataJSON());
+      const created = { conversationId: nextId++, chatKey: "web:new", model: "m", createdAt: Date.now(), surface: "webui" };
+      conversations.push(created);
       return route.fulfill({
         status: 201,
         contentType: "application/json",
-        body: JSON.stringify({ conversationId: 99, chatKey: "web:new", model: "m", createdAt: Date.now(), submitted: true }),
+        body: JSON.stringify({ ...created, submitted: true }),
       });
     }
     const params = new URL(route.request().url()).searchParams;
@@ -225,6 +232,7 @@ async function stubApi(
         // The `before !== 0` this used to carry made the first page never report the beginning,
         // so anything walking backwards (the entry anchor) had no way to stop.
         atStart: held.length < limit,
+        reachedStart: held.length < limit,
       }),
     });
   });
@@ -310,7 +318,7 @@ test("sending a message posts the trimmed text and clears the box", async ({ pag
   await expect.poll(() => posted.length).toBe(1);
   // `images` is always sent — empty when nothing was pasted — because the route
   // validates the list when it is present.
-  expect(posted[0]).toEqual({ text: "hello from the browser", images: [] });
+  expect(posted[0]).toEqual({ text: "hello from the browser", images: [], requestId: expect.stringMatching(/^web-/) });
   expect(errors).toEqual([]);
 });
 
@@ -498,11 +506,15 @@ test("the running tool's line is inside the reply bubble, not floating under it"
   // "Put the bash details inside the response box" is a layout claim, so it is
   // checked as one: the status element's box must be inside the bubble's.
   await stubApi(page, {
-    frames: [{ event: "tool", data: { name: "bash", status: "running", line: "$ npm run build" } }],
+    frames: [
+      { event: "text", data: { text: "", busy: true } },
+      { event: "tool", data: { name: "bash", status: "running", line: "$ npm run build" } },
+    ],
   });
   await page.setViewportSize({ width: 900, height: 600 });
   await page.goto("/7/");
 
+  await expect(page.locator("#log .msg.live .status")).toHaveText("$ npm run build");
   const geometry = await page.evaluate(() => {
     const live = document.querySelector("#log .msg.live");
     const bubble = live?.querySelector(".bubble");
@@ -814,26 +826,24 @@ test("the index pages: Older asks for the next slice, and shows the range", asyn
   expect(errors).toEqual([]);
 });
 
-test("the magnifier on a conversation starts a search in a conversation of its own", async ({ page }) => {
+test("a conversation reaches search through the index and submits the query", async ({ page }) => {
   const created: unknown[] = [];
   await stubApi(page, { onNewConversation: (body) => created.push(body) });
   await page.goto("/7/");
 
-  // Beside the conversation's own name, and closed until asked for.
-  await expect(page.locator("#search-toggle")).toBeVisible();
-  const bar = page.locator("#search-bar");
-  await expect(bar).toBeHidden();
-
-  await page.locator("#search-toggle").click();
-  await expect(bar).toBeVisible();
+  // Search moved to the index; the conversation header now owns talking mode.
+  await page.locator("#back").click();
+  await page.locator("#index-search").click();
+  await expect.poll(() => new URL(page.url()).pathname).toBe("/99/");
+  await expect(page.locator("#search-bar")).toBeVisible();
   await expect(page.locator("#search-text")).toBeFocused();
 
   await page.locator("#search-text").fill("quantiz gpu");
   await page.locator("#search-go").click();
 
   // A brand-new conversation, with the query as the message that opened it.
-  await expect.poll(() => new URL(page.url()).pathname).toBe("/99/");
-  expect(created).toEqual([{ query: "quantiz gpu" }]);
+  await expect.poll(() => new URL(page.url()).pathname).toBe("/100/");
+  expect(created).toEqual([null, { query: "quantiz gpu" }]);
 
   // And it lands on an ordinary conversation page: the header, the way back and the
   // composer, with no sign that this one was started by a search. (`#log` is asserted
@@ -842,9 +852,7 @@ test("the magnifier on a conversation starts a search in a conversation of its o
   await expect(page.locator("#conv-title")).not.toBeEmpty();
   await expect(page.locator("#back")).toBeVisible();
   await expect(page.locator("#send")).toBeVisible();
-  // No zero-console-errors assertion here: the page navigates to a conversation the
-  // fixture index does not contain, and this suite's catch-all route answers that 404.
-  // What the *page* did is asserted above; the console is the fixture's noise.
+
 });
 
 test("the index's magnifier opens a conversation with its search box already showing", async ({ page }) => {
@@ -1030,7 +1038,7 @@ test("artifacts: the list shows names, and a file slides over it full width", as
     }),
   );
   await page.route("https://artifacts.example/**", (route) =>
-    route.fulfill({ status: 200, contentType: "text/html", body: "<p>rendered</p>" }),
+    route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: "<p>rendered</p>" }),
   );
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1118,13 +1126,13 @@ test("artifacts: an image is framed as a fitted picture, and the browser paints 
     const url = route.request().url();
     requests.push(url);
     if (url.includes("?raw")) {
-      return route.fulfill({ status: 200, contentType: "image/png", body: png });
+      return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
     }
     if (url.endsWith(".png")) {
       // The wrapper the artifact origin really serves: a document around the bytes.
       return route.fulfill({
         status: 200,
-        contentType: "text/html",
+        contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS,
         // Mirrors the real wrapper in `artifacts-server.ts`, including the
         // `html, body { height: 100% }` the flex centring needs to have any height.
         body: `<!doctype html><html><head><style>:root{color-scheme:light dark}
@@ -1134,7 +1142,7 @@ test("artifacts: an image is framed as a fitted picture, and the browser paints 
           <body><img src="screenshot.png?raw" alt="screenshot.png"></body></html>`,
       });
     }
-    return route.fulfill({ status: 200, contentType: "text/html", body: "<p>rendered</p>" });
+    return route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: "<p>rendered</p>" });
   });
 
   await page.goto("/7/");
@@ -1236,7 +1244,7 @@ test("artifacts: a text file still opens the source view", async ({ page }) => {
     }),
   );
   await page.route("https://artifacts.example/**", (route) =>
-    route.fulfill({ status: 200, contentType: "text/html", body: "<p>source</p>" }),
+    route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: "<p>source</p>" }),
   );
 
   await page.goto("/7/");
@@ -1274,7 +1282,7 @@ test("artifacts: arrow keys move through the files with a slide", async ({ page 
   const asked: string[] = [];
   await page.route("https://artifacts.example/**", (route) => {
     asked.push(route.request().url());
-    return route.fulfill({ status: 200, contentType: "text/html", body: "<p>doc</p>" });
+    return route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: "<p>doc</p>" });
   });
 
   await page.goto("/7/");
@@ -1299,11 +1307,13 @@ test("artifacts: arrow keys move through the files with a slide", async ({ page 
   // is what made an earlier version of this assertion flaky rather than wrong.
   await page.evaluate(() => {
     const track = document.getElementById("artifact-track")!;
-    (window as unknown as { __offsets: number[] }).__offsets = [];
+    const sampling = window as unknown as { __offsets: number[]; __sampleSlide: boolean };
+    sampling.__offsets = [];
+    sampling.__sampleSlide = true;
     const tick = () => {
-      const offsets = (window as unknown as { __offsets: number[] }).__offsets;
-      if (offsets.length < 30) requestAnimationFrame(tick);
-      offsets.push(new DOMMatrix(getComputedStyle(track).transform).m41);
+      if (!sampling.__sampleSlide) return;
+      sampling.__offsets.push(new DOMMatrix(getComputedStyle(track).transform).m41);
+      requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   });
@@ -1319,10 +1329,14 @@ test("artifacts: arrow keys move through the files with a slide", async ({ page 
     .poll(() =>
       page.evaluate(() => {
         const offsets = (window as unknown as { __offsets: number[] }).__offsets;
-        return offsets.some((x) => Math.abs(x) > 4 && Math.abs(x) < 300);
+        // An intermediate offset, not either endpoint. The drawer is responsive:
+        // a hard-coded 300px cap missed real frames halfway across a 575px pane.
+        const distance = document.getElementById("artifact-doc-scroll")!.getBoundingClientRect().width;
+        return offsets.some((x) => Math.abs(x) > 4 && Math.abs(x) < distance - 4) ? "travelled" : JSON.stringify(offsets);
       }),
     )
-    .toBe(true);
+    .toBe("travelled");
+  await page.evaluate(() => { (window as unknown as { __sampleSlide: boolean }).__sampleSlide = false; });
 });
 
 test("artifacts: a swipe reported by the document pages the drawer", async ({ page }) => {
@@ -1348,7 +1362,7 @@ test("artifacts: a swipe reported by the document pages the drawer", async ({ pa
     }),
   );
   await page.route("https://artifacts.example/**", (route) =>
-    route.fulfill({ status: 200, contentType: "text/html", body: "<p>doc</p>" }),
+    route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: "<p>doc</p>" }),
   );
 
   await page.goto("/7/");
@@ -1415,7 +1429,7 @@ test("artifacts: a real touch swipe in the document pages, and a scroll does not
   await page.route("https://artifacts.example/**", (route) =>
     route.fulfill({
       status: 200,
-      contentType: "text/html",
+      contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS,
       body: `<!doctype html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>html{touch-action:pan-y pinch-zoom}body{margin:0;padding:2rem}</style></head>
@@ -1443,7 +1457,6 @@ test("artifacts: a real touch swipe in the document pages, and a scroll does not
         type: "touchMove",
         touchPoints: [{ x: from.x + ((to.x - from.x) * i) / 10, y: from.y + ((to.y - from.y) * i) / 10 }],
       });
-      await page.waitForTimeout(12);
     }
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await page.waitForTimeout(400);
@@ -1476,6 +1489,13 @@ test("artifacts: swiping across an image pages too", async ({ page, context }) =
   // The bug the reader actually hit: the image document was the only kind without
   // the swipe script, so swiping a picture did nothing while swiping Markdown
   // worked. Every test used Markdown, so nothing caught it.
+  const png = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 400;
+    canvas.height = 800;
+    canvas.getContext("2d")!.fillRect(0, 0, 400, 800);
+    return canvas.toDataURL("image/png").split(",")[1]!;
+  }), "base64");
   await stubApi(page);
   await page.route("**/api/environment", (route) =>
     route.fulfill({
@@ -1497,17 +1517,14 @@ test("artifacts: swiping across an image pages too", async ({ page, context }) =
   await page.route("**/api/c/*/comments", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
   );
-  // The image wrapper, with the script the artifact origin really serves in it.
-  await page.route("https://artifacts.example/**", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "text/html",
-      body: `<!doctype html><html><head><meta charset="utf-8">
-        <style>html{touch-action:pan-y pinch-zoom}</style></head>
-        <body><img src="x.png?raw" alt="a picture" style="max-width:100%">
-        <script>${SWIPE_SCRIPT}</script></body></html>`,
-    }),
-  );
+  // Real image bytes and the server's wrapper, not HTML returned for the raw PNG too.
+  await page.route("https://artifacts.example/**", route => {
+    const url = new URL(route.request().url());
+    return url.searchParams.has("raw")
+      ? route.fulfill({ contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png })
+      : route.fulfill({ contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS,
+          body: imageDocumentFor(url.pathname.includes("two.png") ? "pi/two.png" : "pi/one.png") });
+  });
 
   await page.goto("/7/");
   await page.locator("#artifacts-toggle").click();
@@ -1517,16 +1534,19 @@ test("artifacts: swiping across an image pages too", async ({ page, context }) =
     .poll(() => page.evaluate(() => getComputedStyle(document.getElementById("artifact-track")!).transform))
     .toBe("matrix(1, 0, 0, 1, 0, 0)");
 
+  const image = currentFrame(page).contentFrame().locator("img");
+  await expect.poll(() => image.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBe(400);
+  const box = (await image.boundingBox())!;
+  expect(box.width).toBeGreaterThan(100);
   const cdp = await context.newCDPSession(page);
-  const box = (await currentFrame(page).boundingBox())!;
+  // Do not insert traced Playwright waits between input packets: their host/snapshot
+  // overhead made this intended flick exceed the product's 800ms slow-drag cutoff.
   const y = box.y + box.height / 2;
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + box.width * 0.85, y }] });
   for (let i = 1; i <= 10; i += 1) {
     await cdp.send("Input.dispatchTouchEvent", {
-      type: "touchMove",
-      touchPoints: [{ x: box.x + box.width * (0.85 - 0.07 * i), y }],
+      type: "touchMove", touchPoints: [{ x: box.x + box.width * (0.85 - 0.07 * i), y }],
     });
-    await page.waitForTimeout(12);
   }
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 
@@ -1573,9 +1593,9 @@ test("artifacts: swiping across an image pages too", async ({ page, context }) =
       const url = route.request().url();
       const name = url.includes("two.png") ? "two.png" : "one.png";
       if (url.includes("?raw") || url.includes("region=")) {
-        return route.fulfill({ status: 200, contentType: "image/png", body: png });
+        return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
       }
-      return route.fulfill({ status: 200, contentType: "text/html", body: imageDocumentFor(`pi/${name}`) });
+      return route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: imageDocumentFor(`pi/${name}`) });
     });
 
     await page.goto("/7/");
@@ -1596,7 +1616,6 @@ test("artifacts: swiping across an image pages too", async ({ page, context }) =
           type: "touchMove",
           touchPoints: [{ x: box.x + box.width * (0.85 - 0.07 * i), y: y + i * 6 }],
         });
-        await page.waitForTimeout(12);
       }
       await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await page.waitForTimeout(350);
@@ -1657,7 +1676,7 @@ test("artifacts: a step does not reload anything already on screen", async ({ pa
     fetched.push((route.request().url().split("/").pop() ?? "").split("?")[0]!);
     return route.fulfill({
       status: 200,
-      contentType: "text/html",
+      contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS,
       body: `<!doctype html><html><head><meta charset="utf-8">
         <style>html{touch-action:pan-y pinch-zoom}body{margin:0;height:100vh}</style></head>
         <body><script>${SWIPE_SCRIPT}</script></body></html>`,
@@ -1733,7 +1752,7 @@ test("artifacts: the pane follows the finger while dragging, not only on release
   await page.route("https://artifacts.example/**", (route) =>
     route.fulfill({
       status: 200,
-      contentType: "text/html",
+      contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS,
       body: `<!doctype html><html><head><meta charset="utf-8">
         <style>html{touch-action:pan-y pinch-zoom}</style></head>
         <body><h1>a document</h1><script>${SWIPE_SCRIPT}</script></body></html>`,
@@ -1795,7 +1814,7 @@ test("artifacts: the browser's back gesture returns to the list", async ({ page 
     }),
   );
   await page.route("https://artifacts.example/**", (route) =>
-    route.fulfill({ status: 200, contentType: "text/html", body: "<p>doc</p>" }),
+    route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: "<p>doc</p>" }),
   );
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1961,29 +1980,23 @@ test("the send caret opens a popup that is actually on screen", async ({ page })
   expect(errors).toEqual([]);
 });
 
-test("the composer's controls share one height and one shape", async ({ page }) => {
-  // The row looked assembled because it *was*: the attach button had a different
-  // height and radius from the send group, and the box a different radius again.
-  // Only a real browser can measure this, and the mismatch was invisible to every
-  // DOM assertion.
+test("the composer aligns Send with the field and keeps Attach inside its reserved lane", async ({ page }) => {
   const errors = watchErrors(page);
   await stubApi(page, { format: FORMAT, models: MODELS });
   await page.goto("/7/");
-
   const box = (await page.locator("#text").boundingBox())!;
   const attach = (await page.locator("#attach").boundingBox())!;
   const send = (await page.locator("#send-group").boundingBox())!;
 
-  // One height across the row, within a pixel.
-  expect(Math.abs(box.height - attach.height)).toBeLessThanOrEqual(1);
   expect(Math.abs(box.height - send.height)).toBeLessThanOrEqual(1);
-  // Bottom edges level: the row is baseline-aligned, not ragged.
-  expect(Math.abs(box.y + box.height - (attach.y + attach.height))).toBeLessThanOrEqual(1);
   expect(Math.abs(box.y + box.height - (send.y + send.height))).toBeLessThanOrEqual(1);
-  // Equal gaps, so the three read as a group rather than three objects.
-  const gapOne = attach.x - (box.x + box.width);
-  const gapTwo = send.x - (attach.x + attach.width);
-  expect(Math.abs(gapOne - gapTwo)).toBeLessThanOrEqual(1);
+  expect(send.x).toBeGreaterThan(box.x + box.width);
+  expect(attach.x).toBeGreaterThan(box.x);
+  expect(attach.x + attach.width).toBeLessThanOrEqual(box.x + box.width);
+  expect(attach.y).toBeGreaterThanOrEqual(box.y);
+  expect(attach.y + attach.height).toBeLessThanOrEqual(box.y + box.height);
+  const reserved = await page.locator("#text").evaluate(el => parseFloat(getComputedStyle(el).paddingRight));
+  expect(attach.x).toBeGreaterThanOrEqual(box.x + box.width - reserved);
 
   // The attach button is a square, not a squashed pill.
   expect(Math.abs(attach.width - attach.height)).toBeLessThanOrEqual(1);
@@ -2258,11 +2271,14 @@ test("the page is installable, and the manifest describes where it is served", a
 
   // The icon the manifest names actually loads as an image — an icon that 404s is
   // the classic "manifest is valid but install is refused".
-  const iconOk = await page.evaluate(async (src) => {
-    const response = await fetch(new URL(src, document.baseURI).pathname);
-    return response.ok && (await response.text()).startsWith("<svg");
+  const icon = await page.evaluate(async (src) => {
+    const image = new Image();
+    image.src = new URL(src, document.baseURI).href;
+    await image.decode();
+    return { width: image.naturalWidth, height: image.naturalHeight };
   }, manifest.icons[0]!.src);
-  expect(iconOk).toBe(true);
+  expect(icon.width).toBeGreaterThanOrEqual(192);
+  expect(icon.height).toBe(icon.width);
 
   // And the standalone window titles itself after the conversation.
   await page.goto("/7/");
@@ -2353,13 +2369,13 @@ test("artifacts: dragging over a picture selects a region and opens the comment 
 
   await page.route("https://artifacts.example/**", (route) => {
     const url = route.request().url();
-    if (url.includes("?raw")) return route.fulfill({ status: 200, contentType: "image/png", body: png });
+    if (url.includes("?raw")) return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
     if (url.includes("?region=")) {
-      return route.fulfill({ status: 200, contentType: "image/png", body: png });
+      return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
     }
     return route.fulfill({
       status: 200,
-      contentType: "text/html",
+      contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS,
       body: imageDocumentFor("pi/out/screenshot.png"),
     });
   });
@@ -2498,9 +2514,9 @@ test("artifacts: opening an image comment shows the part of the picture it is ab
   await page.route("https://artifacts.example/**", (route) => {
     const url = route.request().url();
     if (url.includes("?raw") || url.includes("?region=")) {
-      return route.fulfill({ status: 200, contentType: "image/png", body: png });
+      return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
     }
-    return route.fulfill({ status: 200, contentType: "text/html", body: imageDocumentFor("pi/out/screenshot.png") });
+    return route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: imageDocumentFor("pi/out/screenshot.png") });
   });
 
   await page.goto("/7/");
@@ -2555,16 +2571,16 @@ test("artifacts: a PDF opens as a rendered page, and a rectangle on it is a comm
     const url = route.request().url();
     asked.push(url);
     if (url.includes("&png") || url.includes("?raw")) {
-      return route.fulfill({ status: 200, contentType: "image/png", body: png });
+      return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
     }
     if (url.includes("region=")) {
-      return route.fulfill({ status: 200, contentType: "image/png", body: png });
+      return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
     }
     // The page document the artifact origin really builds: the gesture surface, the
     // paging strip, and both scripts.
     return route.fulfill({
       status: 200,
-      contentType: "text/html",
+      contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS,
       body: pdfPageDocumentFor("pi/out/resume.pdf", 1, 3),
     });
   });
@@ -2642,12 +2658,12 @@ test("artifacts: the crop of a PDF comment names the page it was drawn on", asyn
     const url = route.request().url();
     if (url.includes("region=")) crops.push(url);
     if (url.includes("&png") || url.includes("?raw") || url.includes("region=")) {
-      return route.fulfill({ status: 200, contentType: "image/png", body: png });
+      return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
     }
     const page = Number(/[?&]page=(\d+)/.exec(url)?.[1] ?? "1");
     return route.fulfill({
       status: 200,
-      contentType: "text/html",
+      contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS,
       body: pdfPageDocumentFor("pi/out/resume.pdf", page, 3),
     });
   });
@@ -2768,9 +2784,9 @@ test("artifacts: the comment button arms a picture, and leaves gestures alone un
   await page.route("https://artifacts.example/**", (route) => {
     const url = route.request().url();
     if (url.includes("?raw") || url.includes("region=")) {
-      return route.fulfill({ status: 200, contentType: "image/png", body: png });
+      return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
     }
-    return route.fulfill({ status: 200, contentType: "text/html", body: imageDocumentFor("pi/out/shot.png") });
+    return route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: imageDocumentFor("pi/out/shot.png") });
   });
 
   await page.goto("/7/");
@@ -2864,7 +2880,7 @@ test("artifacts: pressing the comment button with nothing selected comments on t
   await page.route("https://artifacts.example/**", (route) =>
     route.fulfill({
       status: 200,
-      contentType: "text/html",
+      contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS,
       body: `<!doctype html><html><body data-file="pi/notes.md"><pre>text</pre>
         <script>${SWIPE_SCRIPT}</script></body></html>`,
     }),
@@ -2920,8 +2936,8 @@ test("artifacts: zooming a picture changes only the picture, not the drawer", as
   );
   await page.route("https://artifacts.example/**", (route) => {
     const url = route.request().url();
-    if (url.includes("?raw")) return route.fulfill({ status: 200, contentType: "image/png", body: png });
-    return route.fulfill({ status: 200, contentType: "text/html", body: imageDocumentFor("pi/out/shot.png") });
+    if (url.includes("?raw")) return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
+    return route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: imageDocumentFor("pi/out/shot.png") });
   });
 
   await page.goto("/7/");
@@ -2936,6 +2952,9 @@ test("artifacts: zooming a picture changes only the picture, not the drawer", as
     )
     .toBe(true);
 
+  // Measure after the drawer's entrance transition, before zoom changes the picture.
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.getElementById("artifact-track")!).transform))
+    .toBe("matrix(1, 0, 0, 1, 0, 0)");
   const frameBox = await page.locator("#artifact-track iframe:not([hidden])").boundingBox();
   const headerBox = await page.locator("#artifacts-title").boundingBox();
   const fabBox = await page.locator("#comment-fab").boundingBox();
@@ -3026,8 +3045,8 @@ test("artifacts: a zoomed picture can be dragged to every edge", async ({ page }
   );
   await page.route("https://artifacts.example/**", (route) => {
     const url = route.request().url();
-    if (url.includes("?raw")) return route.fulfill({ status: 200, contentType: "image/png", body: png });
-    return route.fulfill({ status: 200, contentType: "text/html", body: imageDocumentFor("pi/out/shot.png") });
+    if (url.includes("?raw")) return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
+    return route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: imageDocumentFor("pi/out/shot.png") });
   });
 
   await page.goto("/7/");
@@ -3141,8 +3160,8 @@ test("artifacts: the comment button does not raise the keyboard", async ({ page 
   );
   await page.route("https://artifacts.example/**", (route) => {
     const url = route.request().url();
-    if (url.includes("?raw")) return route.fulfill({ status: 200, contentType: "image/png", body: png });
-    return route.fulfill({ status: 200, contentType: "text/html", body: imageDocumentFor("pi/out/shot.png") });
+    if (url.includes("?raw")) return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
+    return route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: imageDocumentFor("pi/out/shot.png") });
   });
 
   await page.goto("/7/");
@@ -3194,8 +3213,8 @@ test("artifacts: a selected region stays on the picture while the comment is wri
   );
   await page.route("https://artifacts.example/**", (route) => {
     const url = route.request().url();
-    if (url.includes("?raw")) return route.fulfill({ status: 200, contentType: "image/png", body: png });
-    return route.fulfill({ status: 200, contentType: "text/html", body: imageDocumentFor("pi/out/shot.png") });
+    if (url.includes("?raw")) return route.fulfill({ status: 200, contentType: "image/png", headers: ARTIFACT_RESOURCE_HEADERS, body: png });
+    return route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: imageDocumentFor("pi/out/shot.png") });
   });
 
   await page.goto("/7/");
@@ -3282,7 +3301,7 @@ test("artifacts: a slow document shows a spinner, a fast one does not", async ({
   // Hold the document for 900 ms: long enough to cross the half-second threshold.
   await page.route("https://artifacts.example/**", async (route) => {
     await new Promise((resolve) => setTimeout(resolve, 900));
-    await route.fulfill({ status: 200, contentType: "text/html", body: "<body>page 1</body>" });
+    await route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: "<body>page 1</body>" });
   });
 
   await page.goto("/7/");
