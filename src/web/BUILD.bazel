@@ -15,6 +15,7 @@ ts_module(
     src = "artifacts-server.ts",
     deps = [
         "//src/durable:apps",
+        "//src/durable:app-server",
         "//src/durable:artifact-vcs",
         "//src/durable:artifacts",
         "//src/durable:comments",

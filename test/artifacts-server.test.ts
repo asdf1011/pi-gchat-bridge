@@ -10,6 +10,7 @@ import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 
 import { MAX_REPORT_BYTES, RENDER_SCRIPT, startArtifactsServer } from "../src/web/artifacts-server.js";
+import { AppServerPool } from "../src/durable/app-server.js";
 
 /** The repository root, for the tests that load a client script as a file. */
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -1345,11 +1346,14 @@ async function serveWithApps(root: string, conversationDir: string): Promise<Har
   };
 }
 
-/** Write one app into a conversation directory. */
+/** Write a static app; backend tests declare their explicit URL path. */
 function writeApp(conversationDir: string, name: string, files: Record<string, string>, manifest = {}): void {
   const dir = path.join(conversationDir, name);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "app.json"), JSON.stringify(manifest));
+  fs.writeFileSync(
+    path.join(dir, "app.json"),
+    JSON.stringify(manifest),
+  );
   for (const [file, content] of Object.entries(files)) {
     const at = path.join(dir, file);
     fs.mkdirSync(path.dirname(at), { recursive: true });
@@ -1381,6 +1385,96 @@ test("a directory with app.json is an app, and the index lists it", async () => 
     assert.match(response.headers.get("content-security-policy") ?? "", /sandbox/);
   } finally {
     await harness.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a proxied app is started on demand, keeps its whole subtree, and is reachable under its path", async () => {
+  // The whole feature in one test: `path` decides the URL, the request is held through a cold
+  // start, every route under the prefix belongs to the app (not to the file server), and the
+  // prefix is retained for a mount-aware backend.
+  const root = tempDir();
+  const conversationDir = path.join(root, "conversation", "1");
+  fs.mkdirSync(conversationDir, { recursive: true });
+  writeApp(
+    conversationDir,
+    "foo-repo",
+    {
+      "run.mjs": `import http from "node:http";
+const port = Number(process.env.PORT);
+http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ url: req.url, prefix: req.headers["x-forwarded-prefix"] ?? null }));
+}).listen(port, "127.0.0.1", () => console.log("READY on " + port));
+`,
+    },
+    // The directory is `foo-repo`; the address is `foo-dev`. That they differ is the point.
+    { path: "foo-dev", server: { cmd: [process.execPath, "run.mjs"], ready: { line: "READY", timeoutMs: 15000 } } },
+  );
+
+  const pool = new AppServerPool(18800, () => {});
+  const server = await startArtifactsServer({
+    seam: fakeSeam([], [1], []),
+    port: 0,
+    conversationDirFor: (id: number) => (id === 1 ? conversationDir : undefined),
+    appServers: pool,
+  });
+  const { port } = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    // The app is cold, and this request is what starts it.
+    const first = await fetch(`${base}/apps/1/foo-dev/api/things?x=1`);
+    assert.equal(first.status, 200);
+    const body = (await first.json()) as { url: string; prefix: string | null };
+    // The prefix is retained and also supplied as forwarding metadata.
+    assert.equal(body.url, "/apps/1/foo-dev/api/things?x=1");
+    assert.equal(body.prefix, "/apps/1/foo-dev");
+
+    // A route that does not exist is still the app's to answer — it must not fall through to the
+    // file server and come back as "no such file in app".
+    const missing = await fetch(`${base}/apps/1/foo-dev/nope`);
+    assert.equal(missing.status, 200);
+    assert.equal(((await missing.json()) as { url: string }).url, "/apps/1/foo-dev/nope");
+
+    // The directory name is not an address.
+    assert.equal((await fetch(`${base}/apps/1/foo-repo/`)).status, 404);
+    // And the server is running exactly once, however many requests arrived.
+    assert.equal(pool.states().length, 1);
+  } finally {
+    await pool.stopAll();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an app whose server cannot start answers 502 with its log, not a hang", async () => {
+  const root = tempDir();
+  const conversationDir = path.join(root, "conversation", "1");
+  fs.mkdirSync(conversationDir, { recursive: true });
+  writeApp(
+    conversationDir,
+    "broken",
+    {},
+    { path: "broken", server: { cmd: [process.execPath, "-e", "console.error('missing dep: left-pad'); process.exit(2)"], ready: { line: "NEVER", timeoutMs: 5000 } } },
+  );
+  const pool = new AppServerPool(18860, () => {});
+  const server = await startArtifactsServer({
+    seam: fakeSeam([], [1], []),
+    port: 0,
+    conversationDirFor: (id: number) => (id === 1 ? conversationDir : undefined),
+    appServers: pool,
+  });
+  const { port } = server.address() as AddressInfo;
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/apps/1/broken/`);
+    assert.equal(response.status, 502);
+    const text = await response.text();
+    assert.match(text, /did not start/);
+    // The child's own words, which is the difference between this and "connection refused".
+    assert.match(text, /missing dep: left-pad/);
+  } finally {
+    await pool.stopAll();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

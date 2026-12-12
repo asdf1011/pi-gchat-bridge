@@ -1,23 +1,7 @@
 /**
- * The artifact origin: a GET-only HTTP surface over one conversation's files.
- *
- * Separate listener, separate port, separate tunnel hostname. It shares the
- * process with the bridge but not its route table, so "this surface cannot
- * submit a message or run a tool" is a property of what is registered here, not
- * of a header check — nothing that can reach this port can reach the mutating
- * API, however malformed the request.
- *
- * Three rules the responses hold to, because artifact content is untrusted by
- * construction (the agent is steerable by what it reads):
- *
- *   1. Never `text/html` without a sandboxing CSP. Markdown is rendered to HTML
- *      here, and every document — index, rendered doc, raw text — carries
- *      `sandbox`, so the browser treats it as an opaque origin with no cookies,
- *      no storage and no access to the parent page.
- *   2. Never `connect-src` open. `default-src 'none'` means a rendered document
- *      cannot fetch, frame or load anything, so it has no exfiltration channel.
- *   3. Only paths that appear in the conversation's derived artifact list are
- *      served. The list is the allow-list; there is no filesystem browsing.
+ * Artifact documents are inert/sandboxed; explicitly marked apps are trusted executable code.
+ * Static apps also accept reports; backend apps own their entire HTTP subtree. See docs/apps.md
+ * for the artifact origin's trust boundary (not a process sandbox).
  */
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -27,7 +11,18 @@ import http from "node:http";
 
 import { audioTypeOf, imageTypeOf, isMarkdown, isPdf, readArtifact, readArtifactBytes, type ArtifactFile } from "../durable/artifacts.js";
 import { repoRelativePath, showFile, showFileBytes } from "../durable/artifact-vcs.js";
-import { APP_MANIFEST, appDirOf, appFileType, appsIn, resolveAppFile, type AppEntry } from "../durable/apps.js";
+import {
+  APP_MANIFEST,
+  appByPath,
+  appDirOf,
+  appFileType,
+  appManifest,
+  appProblem,
+  appsIn,
+  resolveAppFile,
+  type AppEntry,
+} from "../durable/apps.js";
+import { AppStartError, proxyTo, type AppServerPool } from "../durable/app-server.js";
 import { parseRegion } from "../durable/comments.js";
 import { logger } from "../logger.js";
 import type { SessionHost } from "../session-host/api.js";
@@ -96,6 +91,8 @@ export interface ArtifactsServerOptions {
     file: string;
     bytes: number;
   }) => void | Promise<void>;
+  /** On-demand HTTP backends. Without a pool, backend requests return 503, never source files. */
+  appServers?: AppServerPool;
 }
 
 /** Headers shared by every response: no sniffing, no caching, no framing by others. */
@@ -1001,24 +998,38 @@ const APP_HEADERS: Record<string, string> = {
  * bridge's own markup, and nothing about a listing needs a script. The app itself is one
  * click away and is where the code runs.
  */
-function appIndexPage(conversationId: number, apps: readonly AppEntry[]): string {
+function appIndexPage(
+  conversationId: number,
+  apps: readonly AppEntry[],
+  broken: readonly { id: string; why: string }[] = [],
+): string {
   const rows = apps
     .map((app) => {
-      const href = `/apps/${conversationId}/${encodeURIComponent(app.id)}/`;
+      // By `path`, which is the address the app answers on, not the directory it lives in.
+      const href = `/apps/${conversationId}/${encodeURIComponent(app.path)}/`;
       const description = app.description === "" ? "" : `<br><small>${escapeHtml(app.description)}</small>`;
-      return `<li><a href="${escapeHtml(href)}">${escapeHtml(app.name)}</a>${description}</li>`;
+      const backend = app.server ? " <small>· has a server</small>" : "";
+      return `<li><a href="${escapeHtml(href)}">${escapeHtml(app.name)}</a>${backend}${description}</li>`;
     })
+    .join("\n");
+  // A directory with an `app.json` that cannot be published is named rather than silently
+  // missing: somebody is halfway through writing it, and "add a path" is the fact they need.
+  const problems = broken
+    .map((entry) => `<li><code>${escapeHtml(entry.id)}</code> — ${escapeHtml(entry.why)}</li>`)
     .join("\n");
   const body =
     apps.length === 0
       ? `<p>No apps in this conversation.</p>
-<p class="meta">A directory becomes an app when it contains <code>${APP_MANIFEST}</code>.</p>`
+<p class="meta">A directory becomes an app when it contains <code>${APP_MANIFEST}</code> with a <code>path</code>.</p>`
       : `<ul class="files">\n${rows}\n</ul>`;
+  const notPublished =
+    problems === "" ? "" : `<h2>Not published</h2>\n<ul class="files">\n${problems}\n</ul>`;
   return markdownDocument(
     `apps \u00b7 conversation ${conversationId}`,
     `<h1>Apps</h1>
 <p class="meta">Conversation ${conversationId} \u00b7 ${apps.length} app${apps.length === 1 ? "" : "s"}</p>
-${body}`,
+${body}
+${notPublished}`,
   );
 }
 
@@ -1062,19 +1073,95 @@ async function serveApp(
 
   if (appName === undefined) {
     const apps = appsIn(conversationDir);
-    send(res, 200, "text/html; charset=utf-8", documentCspFor(options.webOrigin), appIndexPage(conversationId, apps));
+    // Directories that hold an `app.json` but cannot be published, so the index can explain
+    // them instead of a listing that quietly disagrees with what is on disk.
+    const published = new Set(apps.map((app) => app.id));
+    const broken: { id: string; why: string }[] = [];
+    try {
+      for (const name of fs.readdirSync(conversationDir).sort()) {
+        if (published.has(name)) continue;
+        const why = appProblem(conversationDir, name);
+        if (why !== undefined) broken.push({ id: name, why });
+      }
+    } catch {
+      // An unreadable conversation says nothing about its apps either.
+    }
+    send(
+      res,
+      200,
+      "text/html; charset=utf-8",
+      documentCspFor(options.webOrigin),
+      appIndexPage(conversationId, apps, broken),
+    );
     return;
   }
 
-  const appDir = appDirOf(conversationDir, appName);
-  if (appDir === undefined) {
+  // The URL segment is `app.json`'s `path`, not the directory name: the address is a name a
+  // person reads and types, and the directory is where the code happens to live.
+  let decodedName: string;
+  try { decodedName = decodeURIComponent(appName); }
+  catch { send(res, 400, "text/plain; charset=utf-8", TEXT_CSP, "bad path encoding"); return; }
+  const app = appByPath(conversationDir, decodedName);
+  if (app === undefined) {
     send(
       res,
       404,
       "text/plain; charset=utf-8",
       TEXT_CSP,
-      `not an app of conversation ${conversationId}: ${appName} (a directory becomes an app when it holds ${APP_MANIFEST})`,
+      `not an app of conversation ${conversationId}: ${appName} (a directory becomes an app when it holds ${APP_MANIFEST} with a \`path\`)`,
     );
+    return;
+  }
+  const appDir = appDirOf(conversationDir, app.id);
+  if (appDir === undefined) {
+    send(res, 404, "text/plain; charset=utf-8", TEXT_CSP, `app ${appName} vanished`);
+    return;
+  }
+
+  // An app with a backend: start it if it is cold, then forward the request verbatim.
+  //
+  // This branch is *before* the file lookup and not after, because a proxied app owns its whole
+  // subtree: `/apps/<conv>/<path>/api/x` is the app's route, not a missing file, and falling back
+  // to the filesystem on a 404 would make a backend that legitimately answers 404 indistinguishable
+  // from a routing mistake here.
+  const manifest = appManifest(appDir);
+  if (manifest.server !== undefined) {
+    if (!options.appServers) {
+      send(res, 503, "text/plain; charset=utf-8", TEXT_CSP, "app backends are unavailable");
+      return;
+    }
+    const prefix = `/apps/${rawId}/${appName}`;
+    let lease: { port: number; release(): void };
+    try {
+      lease = await options.appServers.ensure({
+        conversationId,
+        appPath: app.path,
+        dir: appDir,
+        server: manifest.server,
+      });
+    } catch (error) {
+      const failure = error as AppStartError;
+      // This request fails; a later request may retry after the author fixes the app.
+      send(
+        res,
+        502,
+        "text/plain; charset=utf-8",
+        TEXT_CSP,
+        `the app server for ${app.path} did not start: ${failure.message}\n\n${failure.detail ?? ""}`,
+      );
+      return;
+    }
+    // Released on the response, not on the happy path: a client that disappears mid-download
+    // must not leave the count raised, or the server never idles.
+    if (req.destroyed || res.destroyed) { lease.release(); return; }
+    try {
+      await proxyTo(req, res, { port: lease.port, prefix, origin: options.webOrigin ?? "" });
+    } finally { lease.release(); }
+    return;
+  }
+
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    send(res, 405, "text/plain; charset=utf-8", TEXT_CSP, "method not allowed", { Allow: "GET, HEAD" });
     return;
   }
 
@@ -1167,7 +1254,8 @@ async function receiveReport(
     send(res, 404, "text/plain; charset=utf-8", TEXT_CSP, `no such conversation: ${conversationId}`);
     return;
   }
-  const appDir = appDirOf(conversationDir, appName);
+  const app = appByPath(conversationDir, appName);
+  const appDir = app && appDirOf(conversationDir, app.id);
   if (appDir === undefined) {
     send(res, 404, "text/plain; charset=utf-8", TEXT_CSP, `not an app: ${appName}`);
     return;
@@ -1202,7 +1290,7 @@ async function receiveReport(
   // not turn a successful upload into an error the browser has to make sense of.
   try {
     void Promise.resolve(
-      options.onReport?.({ conversationId, appName, file: path.join(dir, name), bytes: size }),
+      options.onReport?.({ conversationId, appName: app!.id, file: path.join(dir, name), bytes: size }),
     ).catch((error: unknown) => logger.warn(`[apps] report handler failed: ${String(error)}`));
   } catch (error) {
     logger.warn(`[apps] report handler failed: ${String(error)}`);
@@ -1230,13 +1318,15 @@ async function handle(
   // accepts.
   const reportMatch = /^\/apps\/(\d+)\/([^/]+)\/report$/.exec(url.pathname);
   if (reportMatch && req.method === "POST") {
-    await receiveReport(options, req, res, Number(reportMatch[1]), decodeURIComponent(reportMatch[2]));
-    return;
-  }
-
-  if (req.method !== "GET" && req.method !== "HEAD") {
-    send(res, 405, "text/plain; charset=utf-8", TEXT_CSP, "method not allowed", { Allow: "GET, HEAD" });
-    return;
+    let appName: string;
+    try { appName = decodeURIComponent(reportMatch[2]!); }
+    catch { send(res, 400, "text/plain; charset=utf-8", TEXT_CSP, "bad path encoding"); return; }
+    const dir = options.conversationDirFor?.(Number(reportMatch[1]));
+    const app = dir ? appByPath(dir, appName) : undefined;
+    if (!app?.server) {
+      await receiveReport(options, req, res, Number(reportMatch[1]), appName);
+      return;
+    }
   }
 
   // Apps, before the artifact match: `/apps/...` is its own namespace and must not be
@@ -1244,7 +1334,14 @@ async function handle(
   // branch only serves files and sets the headers a bundled page needs.
   const appsMatch = /^\/apps(?:\/(.*))?$/.exec(url.pathname);
   if (appsMatch) {
-    await serveApp(options, req, res, url, (appsMatch[1] ?? "").split("/").filter((part) => part !== ""));
+    const parts = (appsMatch[1] ?? "").split("/");
+    if (parts.at(-1) === "") parts.pop();
+    await serveApp(options, req, res, url, parts);
+    return;
+  }
+
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    send(res, 405, "text/plain; charset=utf-8", TEXT_CSP, "method not allowed", { Allow: "GET, HEAD" });
     return;
   }
 

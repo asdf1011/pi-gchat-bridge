@@ -41,6 +41,7 @@ import { hostRouteFailure, hostRoutes } from "./host-routes.js";
 import { serveRoutes } from "../shared/serve-routes.js";
 import { readBody } from "../web/routes.js";
 import { startArtifactsServer } from "../web/artifacts-server.js";
+import { AppServerPool } from "./app-server.js";
 import { makeReportHandler } from "./app-reports.js";
 import { artifactRoots } from "./artifacts.js";
 import { initArtifactRepo } from "./artifact-vcs.js";
@@ -299,6 +300,7 @@ async function main(): Promise<void> {
 
   const artifactsPort = Number(process.env.BRIDGE_ARTIFACTS_PORT ?? 0);
   let artifactsServer: http.Server | undefined;
+  let appServers: AppServerPool | undefined;
   if (artifactsPort > 0) {
     // Resolved per request, exactly as the harness resolves its registry per
     // call: `/secret set` must take effect in a running bridge, and this viewer
@@ -311,7 +313,13 @@ async function main(): Promise<void> {
         ...secretsFromEnvironment().filter((secret) => !names.has(secret.name)),
       ]).redact(text);
     };
+    // App backends: one child per app, started on the first request that needs it and stopped
+    // after five idle minutes. The port range is the deployment's to choose, because the pool
+    // must not allocate one an adapter already holds (see `.env.durable`).
+    const appServerBasePort = Number(process.env.BRIDGE_APP_SERVER_PORT ?? 8090);
+    appServers = new AppServerPool(appServerBasePort);
     artifactsServer = await startArtifactsServer({
+      appServers,
       seam: hostSeam,
       port: artifactsPort,
       // Reads of a specific revision go through jj; the live file is still read
@@ -418,6 +426,7 @@ async function main(): Promise<void> {
     logger.info("[bridge] shutting down...");
     chatSupervisor?.stop();
     artifactsServer?.close();
+    await appServers?.stopAll();
     webSupervisor?.stop();
     devSupervisor?.stop();
     // Closing the harness waits for running task code to return and leaves the

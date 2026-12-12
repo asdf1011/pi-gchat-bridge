@@ -34,7 +34,7 @@ import path from "node:path";
 /** The marker file whose presence makes a directory an app. */
 export const APP_MANIFEST = "app.json";
 
-/** What `app.json` may say. Everything is optional: the marker is the point. */
+/** Static markers are sufficient; backends additionally require an explicit path. */
 export interface AppManifest {
   /** Shown in the index. Falls back to the directory name. */
   name?: string;
@@ -61,14 +61,96 @@ export interface AppManifest {
     /** Start a turn when a report arrives. Default false. */
     autoSubmit?: boolean;
   };
+  /**
+   * A server the bridge starts, and proxies this app's requests to.
+   *
+   * Absent means the app is a directory of files, which is what an app was before this
+   * existed. Present means `cmd` is run on the first request after the server has stopped,
+   * and every request under `/apps/<conversation>/<path>/` is forwarded to it until it has
+   * been idle long enough to stop again.
+   */
+  server?: AppServer;
+  /**
+   * The URL segment this app answers on: `/apps/<conversation>/<path>/`.
+   *
+   * Required for backends; static apps default to their directory name. Unrelated to `cmd`. It is a name a
+   * person reads in a URL and types when debugging; deriving it from either would mean a
+   * rename silently moving an address. It must not contain a `/`. It may repeat across
+   * conversations — every conversation has its own namespace — and is refused within one.
+   */
+  path?: string;
 }
+
+/** An argv command, run without a shell. $PORT in argv is replaced by the allocated port. */
+export interface AppServer {
+  cmd: string[];
+  /** Relative to, and contained within, the app directory. */
+  cwd?: string;
+  /** Explicit opt-ins, on top of APP_ENV_ALLOWED and an app-local HOME. PORT and APP_BASE_PATH are always managed. */
+  env?: Record<string, string>;
+  /** A substring on stdout/stderr, followed by a successful loopback TCP probe. */
+  ready?: { line?: string; timeoutMs?: number };
+  /** Idle starts at zero in-flight responses; default 5 minutes, zero disables. */
+  idleStopMs?: number;
+}
+
+/** No bridge configuration, credentials, runtime injection options, or user config paths. */
+export const APP_ENV_ALLOWED = ["PATH", "LANG", "LC_ALL", "TZ", "TMPDIR"] as const;
 
 /** One app, as the index needs it. */
 export interface AppEntry {
-  /** The directory name, which is also the URL segment. */
+  /** The directory name. Still the id, because deleting the directory must unpublish it. */
   id: string;
   name: string;
   description: string;
+  /** The URL segment; static apps may default to the directory name. */
+  path: string;
+  /** Whether this app has a backend the bridge starts and proxies to. */
+  server: boolean;
+}
+
+/**
+ * Whether a string may be used as an app's URL segment.
+ *
+ * One segment, and boring characters only. It reaches a URL path, a log line and a
+ * directory of per-app state, so the rule is narrow on purpose — and `..`, `/` and a
+ * leading dot are refused by name rather than by a clever regular expression.
+ */
+export function validAppPath(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  if (raw === "" || raw.length > 64) return false;
+  if (raw.includes("/") || raw.includes("\\") || raw.includes("\0")) return false;
+  if (raw === "." || raw === ".." || raw.startsWith(".")) return false;
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(raw);
+}
+
+/**
+ * Whether an app's `server` block is usable, and why not when it is not.
+ *
+ * Checked when the manifest is read rather than when the server is about to start: a
+ * manifest whose `cmd` is empty is an authoring mistake, and finding it at the first
+ * request means finding it in a proxy timeout rather than in a message about the file.
+ */
+export function serverProblem(server: AppServer | undefined): string | undefined {
+  if (server === undefined) return undefined;
+  if (server === null || typeof server !== "object" || Array.isArray(server)) return "`server` must be an object";
+  if (!Array.isArray(server.cmd) || server.cmd.length === 0 || server.cmd[0] === "") return "`server.cmd` must be a non-empty array";
+  if (!server.cmd.every((part) => typeof part === "string" && !part.includes("\0"))) return "`server.cmd` must be strings without NUL";
+  if (server.cwd !== undefined && (typeof server.cwd !== "string" || server.cwd.includes("\0"))) return "`server.cwd` must be a string without NUL";
+  if (server.env !== undefined) {
+    if (server.env === null || typeof server.env !== "object" || Array.isArray(server.env)) return "`server.env` must be an object";
+    if (!Object.entries(server.env).every(([key, value]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && typeof value === "string" && !value.includes("\0"))) {
+      return "`server.env` must have variable names and strings without NUL";
+    }
+  }
+  const duration = (value: unknown, min: number): boolean => typeof value === "number" && Number.isInteger(value) && value >= min && value <= 2147483647;
+  if (server.idleStopMs !== undefined && !duration(server.idleStopMs, 0)) return "`server.idleStopMs` must be an integer in 0..2147483647";
+  if (server.ready !== undefined) {
+    if (server.ready === null || typeof server.ready !== "object" || Array.isArray(server.ready)) return "`server.ready` must be an object";
+    if (server.ready.line !== undefined && (typeof server.ready.line !== "string" || server.ready.line.length === 0 || server.ready.line.length > 4000)) return "`server.ready.line` must be a non-empty string up to 4000 characters";
+    if (server.ready.timeoutMs !== undefined && !duration(server.ready.timeoutMs, 1)) return "`server.ready.timeoutMs` must be an integer in 1..2147483647";
+  }
+  return undefined;
 }
 
 /**
@@ -126,12 +208,20 @@ export function appDirOf(conversationDir: string, appName: string): string | und
   if (safe === undefined || safe.includes("/")) return undefined;
   const dir = path.join(conversationDir, safe);
   try {
-    if (!fs.statSync(dir).isDirectory()) return undefined;
+    const real = fs.realpathSync(dir);
+    if (!real.startsWith(fs.realpathSync(conversationDir) + path.sep)) return undefined;
+    if (!fs.statSync(real).isDirectory()) return undefined;
     if (!fs.statSync(path.join(dir, APP_MANIFEST)).isFile()) return undefined;
   } catch {
     return undefined;
   }
   return dir;
+}
+
+/** Primary-origin static apps must never expose backend files, even for an invalid server block. */
+export function staticAppDirOf(conversationDir: string, appName: string): string | undefined {
+  const dir = appDirOf(conversationDir, appName);
+  return dir !== undefined && !Object.hasOwn(appManifest(dir), "server") ? dir : undefined;
 }
 
 /** Read an app's manifest, tolerating a file that is absent, empty or not JSON. */
@@ -150,7 +240,30 @@ function readManifest(appDir: string, id: string): AppEntry {
     id,
     name: typeof manifest.name === "string" && manifest.name !== "" ? manifest.name : id,
     description: typeof manifest.description === "string" ? manifest.description : "",
+    path: manifest.path === undefined && manifest.server === undefined ? id : validAppPath(manifest.path) ? manifest.path : "",
+    server: manifest.server !== undefined && serverProblem(manifest.server) === undefined,
   };
+}
+
+/**
+ * Why an app cannot be published, or `undefined` if it can.
+ *
+ * The index shows this instead of a bare "not an app": a directory with an `app.json` that is
+ * missing `path` is somebody halfway through writing one, and "add a `path`" is a different
+ * fact from "there is no app here".
+ */
+export function appProblem(conversationDir: string, id: string): string | undefined {
+  const dir = appDirOf(conversationDir, id);
+  if (dir === undefined) return undefined;
+  const manifest = appManifest(dir);
+  if ((manifest.path !== undefined || manifest.server !== undefined) && !validAppPath(manifest.path)) {
+    return `\`${APP_MANIFEST}\` has no usable \`path\` (one segment, letters/digits/._-, not starting with a dot)`;
+  }
+  const address = manifest.path ?? id;
+  if (appCandidates(conversationDir).filter((app) => app.path === address).length > 1) return `duplicate app path: ${address}`;
+  const problem = serverProblem(manifest.server);
+  if (problem !== undefined) return problem;
+  return undefined;
 }
 
 /**
@@ -159,19 +272,28 @@ function readManifest(appDir: string, id: string): AppEntry {
  * Unreadable entries are skipped rather than thrown: one app with a permissions problem
  * must not take the index down with it.
  */
-export function appsIn(conversationDir: string): AppEntry[] {
-  let names: string[];
+function appCandidates(conversationDir: string): AppEntry[] {
   try {
-    names = fs.readdirSync(conversationDir);
-  } catch {
-    return [];
-  }
-  const apps: AppEntry[] = [];
-  for (const name of names.sort()) {
-    const dir = appDirOf(conversationDir, name);
-    if (dir !== undefined) apps.push(readManifest(dir, name));
-  }
-  return apps;
+    return fs.readdirSync(conversationDir).sort().flatMap((name) => {
+      const dir = appDirOf(conversationDir, name);
+      if (!dir) return [];
+      const entry = readManifest(dir, name);
+      return entry.path === "" ? [] : [entry];
+    });
+  } catch { return []; }
+}
+
+export function appsIn(conversationDir: string): AppEntry[] {
+  const candidates = appCandidates(conversationDir);
+  const counts = new Map<string, number>();
+  for (const app of candidates) counts.set(app.path, (counts.get(app.path) ?? 0) + 1);
+  return candidates.filter((app) => counts.get(app.path) === 1 &&
+    serverProblem(appManifest(path.join(conversationDir, app.id)).server) === undefined);
+}
+
+/** The app a conversation publishes at a URL segment, if exactly one does. */
+export function appByPath(conversationDir: string, segment: string): AppEntry | undefined {
+  return appsIn(conversationDir).find((app) => app.path === segment);
 }
 
 /**

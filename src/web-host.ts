@@ -20,7 +20,7 @@ import { createHost, ipcLink } from "@earendil-works/chord";
 
 import fs from "node:fs";
 import path from "node:path";
-import { appDirOf, resolveAppFile } from "./durable/apps.js";
+import { appManifest, staticAppDirOf, resolveAppFile } from "./durable/apps.js";
 
 import { handleWebRequest } from "./web/routes.js";
 import { logger } from "./logger.js";
@@ -278,7 +278,7 @@ const server = http.createServer(  serveRoutes({
               // The app's files, served from *this* origin. Talking mode needs the app in a frame
               // that inherits this page's cross-origin isolation, and only same-origin frames do.
               appDirFor: (conversationId: number, app: string): string | undefined =>
-                appDirOf(path.join(artifactsDir, "conversation", String(conversationId)), app),
+                staticAppDirOf(path.join(artifactsDir, "conversation", String(conversationId)), app),
               // A clip the built `/talk/` app recorded belongs to no app of this conversation, so
               // its audio goes under the conversation itself. The directory is created on the
               // first write, which is what keeps a conversation with no clips free of it.
@@ -295,7 +295,7 @@ const server = http.createServer(  serveRoutes({
                   ? undefined
                   : path.join(artifactsDir, "conversation", String(conversationId), "reports"),
               appFileFor: (conversationId: number, app: string, relative: string): string | undefined => {
-                const dir = appDirOf(path.join(artifactsDir, "conversation", String(conversationId)), app);
+                const dir = staticAppDirOf(path.join(artifactsDir, "conversation", String(conversationId)), app);
                 return dir === undefined ? undefined : resolveAppFile(dir, relative);
               },
               // `/talk/`: the app the build produced, resolved with the same containment check
@@ -312,9 +312,9 @@ const server = http.createServer(  serveRoutes({
                 }
                 for (const name of names.sort()) {
                   try {
-                    const manifest = JSON.parse(fs.readFileSync(path.join(dir, name, "app.json"), "utf8"));
-                    if (manifest?.speech !== true) continue;
-                    if (!fs.existsSync(path.join(dir, name, "speech.html"))) continue;
+                    const appDir = staticAppDirOf(dir, name);
+                    if (appDir === undefined || appManifest(appDir).speech !== true) continue;
+                    if (resolveAppFile(appDir, "speech.html") === undefined) continue;
                     // Same origin, so the frame is isolated like the page that holds it.
                     return `/apps/${conversationId}/${name}/speech.html`;
                   } catch {

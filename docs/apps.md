@@ -123,13 +123,77 @@ an attacker would like to have.
 
 ## Backends
 
-An app that needs a server is not supported yet, and that is deliberate. Caddy cannot do it
-— `reverse_proxy` forwards to something already listening and has no process lifecycle, no
-reaping and no way to learn the port a child chose. Doing it properly means the bridge
-supervising a child per app, which it already does for `chat-host` and `web-host`.
+An app may declare an HTTP server, started on the first request and stopped after it is idle:
 
-Nothing here needs it yet: the bundled app is entirely client-side, and the WASM does the
-inference in the tab.
+```json
+{
+  "name": "Local preview",
+  "path": "preview",
+  "server": {
+    "cmd": ["./run.sh", "--port", "$PORT"],
+    "cwd": ".",
+    "env": { "MODE": "preview" },
+    "ready": { "line": "LISTENING", "timeoutMs": 120000 },
+    "idleStopMs": 300000
+  }
+}
+```
+
+- `path` is required for backends: one URL segment, letters/digits/`._-`, starting with a
+  letter or digit. Static apps may omit it and keep their existing directory-name URLs.
+  All apps claiming a duplicate path are refused, not resolved by directory order.
+- `cmd` is argv, not shell syntax. `cwd` defaults to the app directory and must resolve inside
+  it. Build explicitly before launching; the bridge is not an app build system.
+- The manager sets `PORT` and `APP_BASE_PATH` **after** manifest environment values.
+  `APP_BASE_PATH` is `/apps/<conversation>/<path>` without a trailing slash. `$PORT` in argv
+  is substituted. The child must listen on that port at `127.0.0.1`.
+- Ports are reserved within the pool while starting/running/stopping; occupied ports are
+  skipped in the 200-port range beginning at `BRIDGE_APP_SERVER_PORT` (default 8090).
+  There is an unavoidable bind/close/spawn race against unrelated processes, not between
+  concurrent starts in this pool. A command can ignore `PORT`; this is trusted code.
+- Cold requests share a start and wait for a loopback TCP connection, plus `ready.line` if
+  supplied. Silent servers work; a line may precede binding or span output chunks.
+  Startup defaults to 120 seconds. Failure returns 502 with bounded diagnostic output;
+  a later request retries. Output is written to app-local `server.log`, truncated per start.
+- Idle defaults to five minutes **after the last response finishes or disconnects**.
+  Streams and uploads hold a lease; zero disables idle stop. Shutdown and leader exit stop
+  the process group with TERM, then KILL after one second if needed. Shutdown rejects new starts
+  and also cancels pending ones. A changed manifest takes effect on the next cold start.
+
+### HTTP contract
+
+The backend owns its entire subtree, including all methods and `/report`; there is no static
+file fallback. Without a configured pool, a backend answers 503 rather than exposing source.
+Static apps retain the bridge's `/report` endpoint, resolved by their public path.
+
+The proxy **retains the full path and query**, e.g. `/apps/1/preview/api/x?q=1`.
+The backend must support its mount prefix for assets, API calls and redirects. There is no HTML
+or Location rewriting. `X-Forwarded-Prefix` and `X-Forwarded-Host` describe the incoming mount;
+caller-supplied forwarding headers are replaced. HTTP streaming and SSE work; WebSocket upgrades
+are not supported. Hop-by-hop headers are removed in both directions. Backend response headers,
+including CSP and streaming headers, are otherwise preserved rather than replaced by static-app CSP.
+
+Ambient `Cookie`, `Authorization`, and `CF-Access-*` request headers are not forwarded to app code.
+This first contract is for local previews without cookie/bearer authentication. Backend apps stay
+on the **artifact origin**, not the primary Chat origin; open a WebUI preview top-level there.
+A manifest declaring `server`, even an invalid one, is excluded from primary-origin static file
+serving, report/clip writes, and speech-app discovery. Existing static speech apps are unchanged.
+A generic command launcher alone does not make the bridge's normal multi-process entrypoint a
+safe checkout preview: it also needs isolated state/configuration and prefix-aware routes.
+
+### Environment and trust
+
+Only ambient `PATH`, `LANG`, `LC_ALL`, `TZ`, and `TMPDIR` are inherited. `HOME` defaults to the
+app directory. Everything else, including `GH_TOKEN`, Google credentials, PubSub settings,
+`BRIDGE_DB`, `NODE_OPTIONS`, and unknown future secrets, is absent unless explicitly supplied in
+`server.env`. Managed `PORT` and `APP_BASE_PATH` cannot be overridden. The tests check the actual
+spawned child's environment, not just a list of credential names.
+
+**Same-user app processes are not sandboxed.** They can read the filesystem, run other programs,
+make network requests, and inspect same-user processes. An app can deliberately load credentials
+from disk or escape its process group; the environment policy prevents accidental inheritance,
+not malicious code. There are no containers or resource limits. Run only trusted self-authored
+apps; the shared artifact-origin authority described above still applies.
 
 ## Testing an app
 

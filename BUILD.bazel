@@ -223,6 +223,7 @@ node_test(
     name = "artifacts-server",
     test = "test/artifacts-server.test.ts",
     deps = [
+        "//src/durable:app-server",
         "//src/durable:artifacts",
         "//src/session-host:api",
         "//src/web:artifacts-server",
@@ -238,6 +239,50 @@ node_test(
     test = "test/artifacts.test.ts",
     deps = [
         "//src/durable:artifacts",
+    ],
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)
+
+node_test(
+    name = "primary-app-boundary",
+    test = "test/primary-app-boundary.test.ts",
+    deps = [
+        "//src/durable:app-server",
+        "//src/session-host:api",
+        "//src/session-host:fork-adapter",
+        "//src/session-host:link",
+        "//src/web:artifacts-server",
+    ],
+    dist = ":dist.tar",
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)
+
+node_test(
+    name = "app-proxy",
+    test = "test/app-proxy.test.ts",
+    deps = [
+        "//src/durable:app-server",
+        "//src/session-host:api",
+        "//src/web:artifacts-server",
+    ],
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)
+
+node_test(
+    name = "app-server",
+    test = "test/app-server.test.ts",
+    deps = [
+        "//src/durable:apps",
+        "//src/durable:app-server",
     ],
     fixtures = ":fixtures",
     runtime_files = ":runtime_files",

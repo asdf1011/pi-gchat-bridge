@@ -34,6 +34,15 @@ ts_module(
 )
 
 ts_module(
+    name = "app-server",
+    src = "app-server.ts",
+    deps = [
+        "//src/durable:apps",
+        "//src:logger",
+    ],
+)
+
+ts_module(
     name = "artifact-overrides-doc",
     src = "artifact-overrides-doc.ts",
 )
@@ -178,6 +187,7 @@ ts_module(
         "//src/durable/extensions:secret-redactor",
         "//src/durable:activity",
         "//src/durable:app-reports",
+        "//src/durable:app-server",
         "//src/durable:artifact-vcs",
         "//src/durable:artifacts",
         "//src/durable:entries",
