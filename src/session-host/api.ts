@@ -112,6 +112,7 @@ export interface NamedConversation {
   preview?: string;
   /** `"provider/modelId"`. */
   model: string;
+  /** Stored thinking level; older bindings may omit it. */
   thinking?: string;
   createdAt: number;
 }

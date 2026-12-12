@@ -144,8 +144,10 @@ ts_module(
         "//src/session-host:api",
         "//src/shared:model-key",
         "//src/web:crop",
+        "//src:constants",
         "//src:logger",
         "//src:secret-store",
+        "//src:settings",
     ],
 )
 
@@ -184,6 +186,7 @@ ts_module(
         "//src/durable:host-routes",
         "//src/durable:ledger",
         "//src/durable:lock",
+        "//src/durable:settings",
         "//src/durable:topic",
         "//src/session-host:api",
         "//src/session-host:fork-adapter",
@@ -273,6 +276,10 @@ ts_module(
 ts_module(
     name = "settings",
     src = "settings.ts",
+    deps = [
+        "//src:constants",
+        "//src:settings",
+    ],
 )
 
 ts_module(

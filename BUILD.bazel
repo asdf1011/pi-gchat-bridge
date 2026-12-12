@@ -353,6 +353,20 @@ node_test(
 )
 
 node_test(
+    name = "creation-thinking",
+    test = "test/creation-thinking.test.ts",
+    deps = [
+        "//src:constants",
+        "//src/durable:bindings-doc",
+        "//src/durable:host",
+    ],
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)
+
+node_test(
     name = "deliver",
     test = "test/deliver.test.ts",
     deps = [

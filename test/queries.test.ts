@@ -14,7 +14,6 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import type { Model } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { clampToSupported } from "../src/settings.js";
 
 import { BridgeHost, totalUsage } from "../src/durable/host.js";
 import { inProcessSessionHost } from "../src/session-host/inprocess.js";
@@ -70,22 +69,6 @@ test("a non-reasoning model supports only 'off'", () => {
 
 test("an unknown model has no level list at all", () => {
   assert.equal(levelsForModel([], "x", "y"), undefined);
-});
-
-test("a requested level is clamped by pi's rule, which the surface shares with the host", () => {
-  // The clamp used to live here as a second implementation that walked *downwards* only, while pi
-  // clamps to the nearest level above the request first. Chat therefore showed "low" for a model
-  // where pi would apply "high" — a card that disagreed with the thing it was describing. There is
-  // one rule now (`settings.ts`), and this pins the behaviour both surfaces get.
-  const clamp = (levels: string[], level: string | undefined) => clampToSupported(levels, level) ?? levels[0];
-  assert.equal(clamp(["off", "low", "high"], "low"), "low");
-  assert.equal(clamp(["off", "low", "high"], "high"), "high");
-  assert.equal(clamp(["off", "low"], "max"), "low");
-  assert.equal(clamp(["off"], "high"), "off");
-  assert.equal(clamp(["off", "high"], undefined), "off");
-  assert.equal(clamp(["off", "high"], "nonsense"), "off");
-  // The case the old implementation got wrong: nothing at or below the request, so pi goes up.
-  assert.equal(clamp(["low", "high"], "medium"), "high");
 });
 
 test("totalUsage sums every model a conversation has used", () => {
@@ -239,4 +222,17 @@ test("rebind points a key at another conversation and keeps the display name", a
   assert.equal(binding?.name, "old thread");
   assert.notEqual(binding?.conversationId, first.conversationId);
   assert.equal(await rebind(seam, "k", 99_999), false);
+});
+
+
+test("applyModelPick reports the stored clamped level when creating a conversation", async () => {
+  const h = await host();
+  const seam = seamOf(h);
+  const result = await applyModelPick(seam, "new-pick", {
+    provider: "llama-local", modelId: "small", thinkingLevel: "high",
+  });
+  assert.equal(result.created, true);
+  assert.equal(result.thinkingLevel, "off");
+  assert.equal(result.clampedFrom, "high");
+  assert.equal((await conversationStatus(seam, "new-pick")).thinkingLevel, "off");
 });

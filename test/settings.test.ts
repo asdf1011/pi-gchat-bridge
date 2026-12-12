@@ -4,7 +4,6 @@ import fs from "node:fs";
 import { modelPickerCard, settingsCard, statusCard } from "../src/chat/cards.js";
 import { MODEL_ACTION, SETTINGS_ACTION, THINKING_KEEP, THINKING_LEVELS, THINKING_LEVELS_ACTION } from "../src/constants.js";
 import type { ModelInfo } from "../src/session-host/api.js";
-import { clampToSupported, supportedThinkingLevels } from "../src/settings.js";
 
 const MODELS: ModelInfo[] = [
   { provider: "deepseek", id: "deepseek-flash", label: "DeepSeek Flash (deepseek)" },
@@ -110,41 +109,23 @@ test("settings card exposes both default dropdowns and preselects the current de
 });
 
 test("an unsupported current level pre-selects the level pi would clamp to", () => {
+  const pick = (thinkingLevel: string, supportedLevels: string[]) => {
+    const card = modelPickerCard(MODELS, "key", undefined, { thinkingLevel, supportedLevels });
+    const thinking = widgets(card, "selectionInput")[1];
+    return {
+      items: thinking.items.map((i: any) => i.value),
+      selected: thinking.items.find((i: any) => i.selected)?.value,
+    };
+  };
   // deepseek-flash-like: off / high / max, so medium clamps UP to high (not down to off).
-  const card = modelPickerCard(MODELS, "key", undefined, {
-    thinkingLevel: "medium",
-    supportedLevels: ["off", "high", "max"],
+  assert.deepEqual(pick("medium", ["off", "high", "max"]), {
+    items: ["off", "high", "max"],
+    selected: "high",
   });
-  const thinking = widgets(card, "selectionInput")[1];
-  assert.deepEqual(thinking.items.map((i: any) => i.value), ["off", "high", "max"]);
-  assert.equal(thinking.items.find((i: any) => i.value === "high").selected, true);
-});
-
-test("supportedThinkingLevels follows pi's reasoning + thinkingLevelMap rule", () => {
-  assert.deepEqual(supportedThinkingLevels({ reasoning: false }), ["off"]);
-  // xhigh/max exist only when explicitly mapped, so a plain reasoning model
-  // offers off → high.
-  assert.deepEqual(supportedThinkingLevels({ reasoning: true }), ["off", "minimal", "low", "medium", "high"]);
-  assert.deepEqual(
-    supportedThinkingLevels({
-      reasoning: true,
-      thinkingLevelMap: { minimal: null, low: null, medium: null, high: "high", max: "max" },
-    }),
-    ["off", "high", "max"],
-  );
-  // xhigh/max exist only when explicitly mapped.
-  assert.deepEqual(
-    supportedThinkingLevels({ reasoning: true, thinkingLevelMap: { xhigh: "xhigh", max: "max" } }),
-    [...THINKING_LEVELS],
-  );
-});
-
-test("clampToSupported clamps up before down, like pi", () => {
-  assert.equal(clampToSupported(["off", "high", "max"], "medium"), "high");
-  assert.equal(clampToSupported(["off", "low"], "high"), "low");
-  assert.equal(clampToSupported(["off"], "max"), "off");
-  assert.equal(clampToSupported(["off", "high"], "high"), "high");
-  assert.equal(clampToSupported(["off"], undefined), undefined);
+  // The other direction: nothing at or above the request, so the nearest below.
+  assert.equal(pick("high", ["off", "low"]).selected, "low");
+  // A stored value that is not a level at all falls back to the model's first.
+  assert.equal(pick("junk", ["off", "high"]).selected, "off");
 });
 
 test("status card shows the thinking level for a conversation and for the defaults", () => {

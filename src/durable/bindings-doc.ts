@@ -26,7 +26,7 @@ export type ConversationBinding = {
   conversationId: number;
   /** "provider/modelId" as the user last chose it, for the `/model` card. */
   model: string;
-  /** Thinking level as last chosen, when the model supports one. */
+  /** Stored thinking level; older bindings may omit it. */
   thinking?: string;
   /** Epoch ms, so a future `/sessions` can sort by recency without opening each conversation. */
   createdAt: number;

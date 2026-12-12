@@ -27,6 +27,7 @@ import type { IncomingMessage } from "../types.js";
 import { attachViewSink, viewFramePainter } from "../session-host/view-sink.js";
 import { runDurableCommand } from "../chat/commands.js";
 import { defaultSettings } from "../chat/commands.js";
+import { defaultThinkingLevel } from "./settings.js";
 import { ActivityFeed } from "./activity.js";
 import { httpPoll } from "../session-host/poll-client.js";
 import { entriesAfter } from "./entries.js";
@@ -82,6 +83,7 @@ async function main(): Promise<void> {
     artifactsDir: config.artifactsDir,
     skipRoots: config.artifactSkipRoots,
     skillsDirs: config.skillsDirs,
+    defaultThinkingLevel: () => defaultThinkingLevel(config.cwd),
   }).catch((error: unknown) => {
     if (error instanceof BridgeLockedError) {
       // Not a crash: the owner is serving Chat right now. Exiting non-zero-and-
@@ -90,6 +92,11 @@ async function main(): Promise<void> {
       process.exit(EXIT_DB_LOCKED);
     }
     throw error;
+  });
+
+  // Backfill before serving, without preventing startup if the store refuses the write.
+  await host.adoptDefaultThinkingLevel().catch((error: unknown) => {
+    logger.warn(`[thinking] adoption skipped: ${(error as Error).message}`);
   });
 
   // --- The seam, and which side of the boundary is asking. ---

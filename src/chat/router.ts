@@ -66,7 +66,6 @@ export interface DeliveredTurn {
 /** The conversation a Chat key talks to, created on first use. */
 export interface RouterDefaults {
   model: { provider: string; modelId: string };
-  thinkingLevel?: string;
 }
 
 export class DurableRouter {
@@ -103,12 +102,9 @@ export class DurableRouter {
     options: { create?: boolean } = {},
   ): Promise<NamedConversation> {
     if (options.create) {
-      return this.seam.getOrCreate(chatKey, {
-        model: this.defaults.model,
-        ...(this.defaults.thinkingLevel === undefined
-          ? {}
-          : { thinkingLevel: this.defaults.thinkingLevel }),
-      });
+      // The thinking level is the host's to apply, not the adapter's: one rule for a
+      // conversation created from Chat, the CLI, `/v1` or `notify`.
+      return this.seam.getOrCreate(chatKey, { model: this.defaults.model });
     }
     const existing = await this.seam.resolve(chatKey);
     if (!existing) throw new Error(`no conversation for ${chatKey}`);

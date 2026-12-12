@@ -145,26 +145,30 @@ test("submitting the form applies both answers in one call", async () => {
   assert.match(response.kind === "text" ? response.text : "", /claude-sonnet-4.*thinking high/);
 });
 
-test("a thinking level the chosen model does not have is clamped, and the answer says so", async () => {
+test("a level the model does not have is asked for as given, and the answer reports what took effect", async () => {
   // A dropdown offered "high"; deepseek-chat tops out at "medium". This used to be *refused* here while
-  // Chat clamped the same request, which is two answers to one question from the surface that knows
-  // least. The rule is pi's, the host applies it, and the surface reports what took effect.
-  const { seam, calls } = fakeSeam();
+  // Chat clamped the same request — two answers to one question from the surface that knows least. The
+  // host clamps now, so the surface's job is the request; this fixture answers with the clamped level a
+  // host would, so the message is tested against a real answer rather than a prediction.
+  const { seam, calls } = fakeSeam({
+    setModel: async (...args: unknown[]) => {
+      calls.setModel.push(args);
+      return { model: "deepseek/deepseek-chat", thinkingLevel: "medium" };
+    },
+  });
   const response = await runCommand(seam, subject, {
     text: "/model",
     values: { model: "deepseek/deepseek-chat", thinking: "high" },
   });
   assert.equal(response.kind, "text");
   const text = response.kind === "text" ? response.text : "";
-  assert.equal((calls.setModel[0] as unknown[])[1] instanceof Object, true);
   assert.deepEqual(
     (calls.setModel[0] as unknown[])[1],
-    { provider: "deepseek", modelId: "deepseek-chat", thinkingLevel: "medium" },
-    "the nearest level the model has is what gets applied",
+    { provider: "deepseek", modelId: "deepseek-chat", thinkingLevel: "high" },
+    "what was asked for is what is sent — the host is what clamps it",
   );
-  // The answer reports what the *host* returned (this fixture always says high), because that is the
-  // level that will actually run — the surface's job is the request, not the confirmation.
-  assert.match(text, /^Model: /);
+  assert.match(text, /thinking medium/);
+  assert.match(text, /"high" is not one of off, low, medium, so it was clamped/);
 });
 
 test("a typed model name is matched, and an ambiguous or unknown one gets a clickable list", async () => {

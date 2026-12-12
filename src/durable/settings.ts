@@ -16,6 +16,16 @@
  * What is left here is genuinely bridge-specific policy.
  */
 import type { Settings } from "@earendil-works/pi-durable";
+import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
+
+import type { ThinkingLevelName } from "../constants.js";
+import { effectiveThinkingLevel } from "../settings.js";
+
+/** Read current settings, falling back to medium before model-specific clamping. */
+export function defaultThinkingLevel(cwd: string): ThinkingLevelName {
+  const settings = SettingsManager.create(cwd, getAgentDir(), { projectTrusted: false });
+  return effectiveThinkingLevel(settings.getDefaultThinkingLevel());
+}
 
 export interface HarnessSettingsOptions {
   /** Bound on one model request, ms. 0 disables. Replaces the stall watchdog's role. */
@@ -24,8 +34,6 @@ export interface HarnessSettingsOptions {
   partialIntervalMs?: number;
   /** Model retries before a generation fails. */
   maxRetries?: number;
-  /** Optional getter, so settings.json edits apply without a restart. */
-  thinkingLevel?: () => string | undefined;
 }
 
 export function harnessSettings(

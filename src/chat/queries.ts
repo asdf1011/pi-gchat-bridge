@@ -16,7 +16,7 @@
  *     coding-agent JSONL, not durable conversations; importing them is the
  *     one-shot M7 tool, not a runtime query.
  */
-import { clampToSupported, type ConversationSettingsResult } from "../settings.js";
+import type { ConversationSettingsResult } from "../settings.js";
 import { THINKING_KEEP } from "../constants.js";
 import type { ConversationState, ModelInfo, NamedConversation, SessionHost } from "../session-host/api.js";
 
@@ -25,10 +25,10 @@ export type { ModelInfo };
 /**
  * The thinking levels one model in this list supports, as the host reported them.
  *
- * A lookup, not a rule: the rule is pi's, and it lives in `settings.ts` (`supportedThinkingLevels`
- * over the model's own `reasoning`/`thinkingLevelMap`) so both surfaces — and the harness that
- * applies it — agree about which levels exist. Named for what it does, because two functions with
- * one name in one call graph is how a clamp gets applied twice.
+ * A lookup, not a rule: the levels are pi-ai's `getSupportedThinkingLevels`, which the host runs
+ * and reports as `ModelInfo.thinkingLevels`, so the surfaces and the harness that applies them
+ * agree about which levels exist. Named for what it does, because two functions with one name in
+ * one call graph is how a clamp gets applied twice.
  */
 export function levelsForModel(
   models: readonly ModelInfo[],
@@ -83,8 +83,9 @@ export async function listModels(seam: SessionHost): Promise<ModelInfo[]> {
 /**
  * Switch one conversation's model (and thinking level).
  *
- * The clamping is policy and lives here; the commit that keeps the agent and the
- * binding in step is the host's, in one operation.
+ * A pass-through, deliberately: the host clamps the level and commits the agent and the binding
+ * together, so the rule has one owner. A surface that wants to *show* what a switch will do reads
+ * the level that comes back — that is the fact, not a second calculation of it.
  */
 export async function switchModel(
   seam: SessionHost,
@@ -93,14 +94,10 @@ export async function switchModel(
   modelId: string,
   thinkingLevel?: string,
 ): Promise<{ model: string; thinkingLevel?: string }> {
-  const binding = await seam.resolve(chatKey);
-  if (!binding) throw new Error(`no conversation for ${chatKey}`);
-  const levels = levelsForModel(await listModels(seam), provider, modelId);
-  const level = levels ? (clampToSupported(levels, thinkingLevel) ?? levels[0]) : undefined;
   return seam.setModel(chatKey, {
     provider,
     modelId,
-    ...(level === undefined ? {} : { thinkingLevel: level }),
+    ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
   });
 }
 
@@ -162,26 +159,26 @@ export async function applyModelPick(
   }
   const label = `${model.label}${request.provider ? ` (${request.provider})` : ""}`;
   const requested = request.thinkingLevel === THINKING_KEEP ? undefined : request.thinkingLevel;
-  const levels = levelsForModel(models, request.provider, request.modelId);
-  // pi clamps to a level the model has; report what it will actually run.
-  const clamped = levels ? clampToSupported(levels, requested) ?? levels[0] : requested;
+  // Report the host's result, including clamping on creation.
+  const clampedFrom = (applied: string | undefined): { clampedFrom?: string } =>
+    requested !== undefined && applied !== undefined && applied !== requested ? { clampedFrom: requested } : {};
 
   try {
     const existing = await seam.resolve(chatKey);
     if (existing) {
-      const result = await switchModel(seam, chatKey, request.provider, request.modelId, clamped);
+      const result = await switchModel(seam, chatKey, request.provider, request.modelId, requested);
       return {
         ok: true,
         modelLabel: label,
         thinkingLevel: result.thinkingLevel,
-        ...(result.thinkingLevel && clamped && result.thinkingLevel !== clamped ? { clampedFrom: clamped } : {}),
+        ...clampedFrom(result.thinkingLevel),
       };
     }
-    await startConversation(seam, chatKey, {
+    const created = await startConversation(seam, chatKey, {
       model: { provider: request.provider, modelId: request.modelId },
-      ...(clamped ? { thinkingLevel: clamped } : {}),
+      ...(requested === undefined ? {} : { thinkingLevel: requested }),
     });
-    return { ok: true, modelLabel: label, thinkingLevel: clamped, created: true };
+    return { ok: true, modelLabel: label, thinkingLevel: created.thinking, created: true, ...clampedFrom(created.thinking) };
   } catch (error) {
     return { ok: false, modelLabel: label, error: (error as Error).message };
   }

@@ -16,7 +16,6 @@ ts_module(
     deps = [
         "//src/session-host:api",
         "//src/shared:model-key",
-        "//src:settings",
     ],
 )
 

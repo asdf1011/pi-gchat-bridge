@@ -20,7 +20,6 @@
  * value that arrived from a form is validated here, not trusted because a surface offered it in a
  * dropdown.
  */
-import { clampToSupported } from "../settings.js";
 import { modelKey } from "../shared/model-key.js";
 import type { ModelInfo, SessionHost } from "../session-host/api.js";
 
@@ -316,22 +315,24 @@ export async function runCommand(
     }
     const wantedLevel = values.thinking ?? (rest.length > 1 ? rest.slice(1).join(" ") : undefined);
     const levels = chosen.thinkingLevels ?? [];
-    // **The same rule the host applies**, not a refusal of our own: pi clamps to the nearest level the
-    // model has, and `clampToSupported` is that rule. This used to refuse instead, so the same request
-    // was clamped in Chat and rejected here — two answers to one question, from the surface that has
-    // the least information. What the level *became* is reported, which is the fact a person needs.
-    // No level asked for means "leave it as it is": the host clamps the current one against the new
-    // model, and sending `levels[0]` here would silently reset a person's choice to the lowest.
-    const thinking = levels.length > 0 ? clampToSupported(levels, wantedLevel) : wantedLevel;
+    // What was asked for is what is sent: pi clamps to the nearest level the model has, and the host
+    // is what runs that clamp — so the level that comes back is the fact, not a second calculation
+    // here. Asking for nothing means "leave it as it is", which the host also owns.
     const applied = await seam.setModel(subject.name, {
       provider: chosen.provider,
       modelId: chosen.id,
-      ...(thinking === undefined ? {} : { thinkingLevel: thinking }),
+      ...(wantedLevel === undefined ? {} : { thinkingLevel: wantedLevel }),
     });
     const clamped = wantedLevel !== undefined && applied.thinkingLevel !== wantedLevel;
+    // A model whose levels the host could not report has an empty list, and "not one of ," is worse
+    // than saying what happened without it.
+    const why = clamped
+      ? levels.length > 0
+        ? ` — "${wantedLevel}" is not one of ${levels.join(", ")}, so it was clamped.`
+        : ` — that model does not offer "${wantedLevel}", so it was clamped.`
+      : "";
     return text(
-      `Model: ${applied.model}${applied.thinkingLevel ? ` (thinking ${applied.thinkingLevel})` : ""}` +
-        (clamped ? ` — "${wantedLevel}" is not one of ${levels.join(", ")}, so it was clamped.` : ""),
+      `Model: ${applied.model}${applied.thinkingLevel ? ` (thinking ${applied.thinkingLevel})` : ""}${why}`,
     );
   }
 

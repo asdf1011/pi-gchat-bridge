@@ -97,12 +97,9 @@ async function defaultModel(): Promise<{ provider: string; modelId: string }> {
 }
 
 const model = await defaultModel();
-const router = new DurableRouter(seam, {
-  model,
-  ...(await defaultSettings(seam)).thinkingLevel
-    ? { thinkingLevel: (await defaultSettings(seam)).thinkingLevel as never }
-    : {},
-});
+// No thinking level: the host applies the deployment's default when it creates the
+// conversation (and clamps it to the model), so Chat cannot disagree with the CLI.
+const router = new DurableRouter(seam, { model });
 logger.info(`[chat-host] default model ${model.provider}/${model.modelId}`);
 
 const painter = await startChatPainter({ seam, config, client: chat, dbPath });

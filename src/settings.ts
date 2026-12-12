@@ -7,9 +7,9 @@
  * registry can be deleted without taking them with it.
  */
 
-/** A session offered in the resume picker. */
-import { THINKING_LEVELS } from "./constants.js";
+import { DEFAULT_THINKING_LEVEL, THINKING_LEVELS, type ThinkingLevelName } from "./constants.js";
 
+/** A session offered in the resume picker. */
 export interface SessionInfo {
   /** Display label (derived from the file name). */
   label: string;
@@ -39,8 +39,8 @@ export interface DefaultSettings {
   modelId?: string;
   /** Display label of the default model. */
   modelLabel?: string;
-  /** `defaultThinkingLevel`; unset means pi falls back to "medium". */
-  thinkingLevel?: string;
+  /** settings.json's `defaultThinkingLevel`, when the file says one — not the level it resolves to. */
+  thinkingLevel?: ThinkingLevelName;
 }
 
 /** Result of changing the global defaults. */
@@ -70,37 +70,12 @@ export interface SessionContext {
   percent: number | null;
 }
 
-/** The thinking levels a model supports — pi's own rule (pi-ai
- *  `getSupportedThinkingLevels`, which the SDK doesn't re-export): a
- *  non-reasoning model is `off` only; otherwise every level except those the
- *  model's `thinkingLevelMap` nulls out, and `xhigh`/`max` only when mapped. */
-export function supportedThinkingLevels(model: {
-  reasoning?: boolean;
-  thinkingLevelMap?: Record<string, string | null>;
-}): string[] {
-  if (!model.reasoning) return ["off"];
-  return THINKING_LEVELS.filter((level) => {
-    const mapped = model.thinkingLevelMap?.[level];
-    if (mapped === null) return false;
-    if (level === "xhigh" || level === "max") return mapped !== undefined;
-    return true;
-  });
+/** Default before model-specific clamping; the settings card separately shows the raw choice. */
+export function effectiveThinkingLevel(configured: ThinkingLevelName | undefined): ThinkingLevelName {
+  return configured ?? DEFAULT_THINKING_LEVEL;
 }
 
-/** pi's clamp rule: the requested level when supported, else the nearest
- *  supported level ABOVE it, else the nearest below (pi-ai
- *  `clampThinkingLevel`, also not re-exported). Used to preview what a model
- *  switch will actually do, so the card never shows a level that can't happen. */
-export function clampToSupported(levels: string[], level: string | undefined): string | undefined {
-  if (!level) return undefined;
-  if (levels.includes(level)) return level;
-  const requestedIndex = THINKING_LEVELS.indexOf(level as (typeof THINKING_LEVELS)[number]);
-  if (requestedIndex === -1) return levels[0];
-  for (let i = requestedIndex; i < THINKING_LEVELS.length; i++) {
-    if (levels.includes(THINKING_LEVELS[i])) return THINKING_LEVELS[i];
-  }
-  for (let i = requestedIndex - 1; i >= 0; i--) {
-    if (levels.includes(THINKING_LEVELS[i])) return THINKING_LEVELS[i];
-  }
-  return levels[0];
+/** Recognize level names at the string-valued adapter boundary. */
+export function asThinkingLevel(value: string | undefined): ThinkingLevelName | undefined {
+  return THINKING_LEVELS.includes(value as ThinkingLevelName) ? (value as ThinkingLevelName) : undefined;
 }

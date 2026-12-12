@@ -8,7 +8,6 @@ import type {
   SessionInfo,
   SessionUsage,
 } from "../settings.js";
-import { clampToSupported } from "../settings.js";
 import type { ModelInfo } from "../session-host/api.js";
 import {
   MODEL_ACTION,
@@ -32,6 +31,21 @@ import {
  */
 export function escapeHtml(text: string | undefined | null): string {
   return String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** Preview pi's up-then-down clamp from the host's level list; only the host applies changes. */
+function clampToSupported(levels: string[], level: string | undefined): string | undefined {
+  if (!level) return undefined;
+  if (levels.includes(level)) return level;
+  const requestedIndex = THINKING_LEVELS.indexOf(level as (typeof THINKING_LEVELS)[number]);
+  if (requestedIndex === -1) return levels[0];
+  for (let i = requestedIndex; i < THINKING_LEVELS.length; i++) {
+    if (levels.includes(THINKING_LEVELS[i])) return THINKING_LEVELS[i];
+  }
+  for (let i = requestedIndex - 1; i >= 0; i--) {
+    if (levels.includes(THINKING_LEVELS[i])) return THINKING_LEVELS[i];
+  }
+  return levels[0];
 }
 
 /**

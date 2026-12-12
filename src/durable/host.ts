@@ -18,6 +18,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  AgentDoc,
   AssistantEntry,
   configure,
   createRegistry,
@@ -39,10 +40,12 @@ import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { getAgentDir, ModelRuntime } from "@earendil-works/pi-coding-agent";
 
+import type { ThinkingLevelName } from "../constants.js";
 import { logger } from "../logger.js";
+import { asThinkingLevel, effectiveThinkingLevel } from "../settings.js";
 import { modelKey } from "../shared/model-key.js";
 import type {
   AdapterEntry,
@@ -190,6 +193,8 @@ export interface BridgeHostOptions {
    * wants: what a deployment installs is not something a test should assert on.
    */
   skillsDirs?: readonly string[];
+  /** Read on creation so settings changes take effect without restarting. Defaults to medium. */
+  defaultThinkingLevel?: () => ThinkingLevelName | undefined;
 }
 
 /** A created conversation plus the binding that records it. */
@@ -263,6 +268,8 @@ export class BridgeHost {
     readonly artifactRootsFor: readonly string[] = [],
     /** Root of the per-conversation artifact directories, when artifacts are tracked. */
     private readonly artifactsDir?: string,
+    /** See `BridgeHostOptions.defaultThinkingLevel`. Absent in a test host built by hand. */
+    private readonly defaultThinkingLevel?: () => ThinkingLevelName | undefined,
   ) {}
 
   static async open(options: BridgeHostOptions): Promise<BridgeHost> {
@@ -493,6 +500,7 @@ export class BridgeHost {
       artifactRepoFor,
       options.artifactRoots ?? [options.cwd, ...(options.artifactsDir ? [options.artifactsDir] : [])],
       options.artifactsDir,
+      options.defaultThinkingLevel,
     );
     // Hand the tools a way back in, now that there is something to hand them.
     self.host = host;
@@ -1411,12 +1419,15 @@ export class BridgeHost {
     agent: CreateAgent,
   ): Promise<BoundConversation> {
     const cwd = agent.cwd ?? this.cwd;
+    // pi-durable defaults to off; all bridge creators use the deployment default instead.
+    const thinkingLevel = this.resolveThinkingLevel(agent.model, agent.thinkingLevel);
     const binding = await this.harness.commit(async (tx) => {
       const record = await tx.createConversation({ ownership: { kind: "ownerless" } });
       // configure() in the same commit: the conversation has its agent from the
       // moment it exists, so the first request never runs with defaults.
       await configure(tx, record.id, {
         ...agent,
+        thinkingLevel,
         tools: agent.tools === undefined ? undefined : toolNames(agent.tools),
         cwd,
       });
@@ -1424,7 +1435,7 @@ export class BridgeHost {
       const value: ConversationBinding = {
         conversationId: record.id as number,
         model: modelKey(agent.model),
-        ...(agent.thinkingLevel ? { thinking: String(agent.thinkingLevel) } : {}),
+        thinking: thinkingLevel,
         createdAt: Date.now(),
       };
       doc.byChatKey[chatKey] = value;
@@ -1438,6 +1449,13 @@ export class BridgeHost {
     if (!conversation) throw new Error(`conversation ${binding.conversationId} vanished`);
     logger.info(`[harness] ${chatKey} → conversation ${binding.conversationId} (${binding.model})`);
     return { conversation, binding };
+  }
+
+  /** Resolve once in the host, using pi's clamp when the model is known. */
+  private resolveThinkingLevel(model: ModelRef | undefined, requested?: ThinkingLevelName): ThinkingLevelName {
+    const level = requested ?? effectiveThinkingLevel(this.defaultThinkingLevel?.());
+    const found = model && this.modelRuntime.getModel(model.provider, model.modelId);
+    return found === undefined ? level : clampThinkingLevel(found, level);
   }
 
   // --- Host-side operations the seam exposes --------------------------------
@@ -1496,39 +1514,33 @@ export class BridgeHost {
     };
   }
 
-  /**
-   * Change a named conversation's model. One commit: agent and binding together.
-   */
+  /** Change the agent and all its bindings atomically; an omitted level keeps the stored choice. */
   async setModel(
     chatKey: string,
     change: { provider: string; modelId: string; thinkingLevel?: string },
   ): Promise<{ model: string; thinkingLevel?: string }> {
-    const binding = await this.bindingFor(chatKey);
-    if (!binding) throw new Error(`no conversation for ${chatKey}`);
-    const model = modelKey(change);
-
-    await this.harness.commit(async (tx) => {
-      await configure(tx, binding.conversationId as ConversationId, {
-        model: { provider: change.provider, modelId: change.modelId },
-        ...(change.thinkingLevel === undefined
-          ? {}
-          : { thinkingLevel: change.thinkingLevel as AgentState["thinkingLevel"] }),
-      });
+    return this.harness.commit(async (tx) => {
       const doc = await tx.doc(BindingsDoc);
-      const current = doc.byChatKey[chatKey];
-      if (current) {
-        doc.byChatKey[chatKey] = {
-          ...current,
-          model,
-          ...(change.thinkingLevel === undefined ? {} : { thinking: change.thinkingLevel }),
-        };
+      const binding = doc.byChatKey[chatKey];
+      if (!binding) throw new Error(`no conversation for ${chatKey}`);
+      const id = binding.conversationId as ConversationId;
+      const stored = await tx.doc(AgentDoc, id);
+      const thinkingLevel = this.resolveThinkingLevel(
+        change,
+        asThinkingLevel(change.thinkingLevel) ?? stored.thinkingLevel,
+      );
+      const model = modelKey(change);
+      await configure(tx, id, {
+        model: { provider: change.provider, modelId: change.modelId },
+        thinkingLevel,
+      });
+      for (const current of Object.values(doc.byChatKey)) {
+        if (current.conversationId !== binding.conversationId) continue;
+        current.model = model;
+        current.thinking = thinkingLevel;
       }
+      return { model, thinkingLevel };
     }, this.context);
-
-    return {
-      model,
-      ...(change.thinkingLevel === undefined ? {} : { thinkingLevel: change.thinkingLevel }),
-    };
   }
 
   /** Start a name on a fresh conversation, leaving the old transcript alone. */
@@ -1553,18 +1565,24 @@ export class BridgeHost {
       this.context,
     );
     if (!conversation) return undefined;
-    const agent = await conversation.agent(this.context);
-    const target = agent.model;
-    if (!target) return undefined;
-    const level = agent.thinkingLevel;
 
     return this.harness.commit(async (tx) => {
+      const id = conversationId as ConversationId;
+      const stored = await tx.doc(AgentDoc, id);
+      const target = stored.model;
+      if (target === undefined) return undefined;
+      const level = this.resolveThinkingLevel(target, stored.thinkingLevel);
       const doc = await tx.doc(BindingsDoc);
+      // A legacy conversation needs the default stored, not just displayed in its new binding.
+      await configure(tx, id, { thinkingLevel: level });
+      for (const current of Object.values(doc.byChatKey)) {
+        if (current.conversationId === conversationId) current.thinking = level;
+      }
       const previous = doc.byChatKey[chatKey];
       const binding: ConversationBinding = {
         conversationId,
         model: modelKey(target),
-        ...(level ? { thinking: String(level) } : {}),
+        thinking: level,
         createdAt: Date.now(),
         ...(previous?.name ? { name: previous.name } : {}),
       };
@@ -1922,6 +1940,36 @@ export class BridgeHost {
     return true;
   }
 
+  /** Backfill unset levels on bound conversations, preserving explicit choices (including off). */
+  async adoptDefaultThinkingLevel(): Promise<number> {
+    const { byChatKey } = await this.bindings();
+    const ids = new Set(Object.values(byChatKey).map((binding) => binding.conversationId));
+    const live: ConversationId[] = [];
+    // Table reads must precede document writes in a harness transaction.
+    for (const id of ids) {
+      if (await this.harness.conversation(id as ConversationId, this.context)) live.push(id as ConversationId);
+    }
+
+    const adopted = await this.harness.commit(async (tx) => {
+      const plans = new Map<number, ThinkingLevelName>();
+      for (const id of live) {
+        const stored = await tx.doc(AgentDoc, id);
+        if (stored.thinkingLevel === undefined) plans.set(id, this.resolveThinkingLevel(stored.model));
+      }
+      const doc = await tx.doc(BindingsDoc);
+      for (const [id, level] of plans) {
+        await configure(tx, id as ConversationId, { thinkingLevel: level });
+      }
+      for (const binding of Object.values(doc.byChatKey)) {
+        const level = plans.get(binding.conversationId);
+        if (level !== undefined) binding.thinking = level;
+      }
+      return plans.size;
+    }, this.context);
+    logger.info(`[harness] thinking level adopted on ${adopted} conversation(s)`);
+    return adopted;
+  }
+
   /**
    * Move stamps out of the version-1 session-wide document, once.
    *
@@ -2252,10 +2300,9 @@ function thinkingLevelsOf(
   modelId: string,
 ): string[] | undefined {
   const model = models.getModel(provider, modelId);
-  if (!model) return undefined;
-  // A non-reasoning model is "off" only; getSupportedThinkingLevels already
-  // applies the model's thinkingLevelMap, so this matches what the TUI offers.
-  return model.reasoning ? getSupportedThinkingLevels(model) : ["off"];
+  // pi's rule already covers both halves: `off` alone for a model that does not reason, and the
+  // model's `thinkingLevelMap` for one that does. This is what the TUI offers, not a copy of it.
+  return model === undefined ? undefined : getSupportedThinkingLevels(model);
 }
 
 /** The counters one `pi.usage.models` bucket may carry (`totalTokens` is the billed sum). */

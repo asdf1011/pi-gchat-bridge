@@ -26,10 +26,12 @@ export const THINKING_LEVELS_ACTION = "thinking_levels_for_model";
 export const SET_DEFAULT_MODEL_ACTION = "set_default_model";
 
 /** pi's thinking levels, in pi's own order (off → max). Which of them are
- *  actually available depends on the model — see `supportedThinkingLevels()`
- *  in agent-sessions.ts (pi's own rule: `reasoning` + `thinkingLevelMap`). */
+ *  actually available depends on the model: the rule is pi-ai's
+ *  `getSupportedThinkingLevels` (`reasoning` + `thinkingLevelMap`), which the host calls. */
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevelName = (typeof THINKING_LEVELS)[number];
+/** Match the TUI default rather than pi-durable's unset-level fallback of off. */
+export const DEFAULT_THINKING_LEVEL: ThinkingLevelName = "medium";
 /** Dropdown value meaning "don't change the thinking level". */
 export const THINKING_KEEP = "keep";
 

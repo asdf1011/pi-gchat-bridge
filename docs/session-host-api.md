@@ -86,8 +86,17 @@ string the adapter chose and will ask for again").
 | `unbind(name) → boolean` | `host.unbind()` | — |
 | `label(name, label)` | `queries.renameConversation()` (`/name`) | — |
 
-`NamedConversation = { conversationId, name, label?, model, thinkingLevel?, createdAt }` — the
-binding record, minus its storage representation.
+`NamedConversation = { conversationId, name, label?, model, thinking?, createdAt }` — the binding
+record, minus its storage representation.
+
+The host stores a thinking level at creation: the caller's choice, otherwise the current
+settings.json `defaultThinkingLevel`, otherwise `medium`. Both explicit and default levels are
+clamped with pi's model rules; unknown models retain the requested level. Model switches keep
+the stored choice when no level is supplied, clamping it for the new model.
+
+At startup, bound conversations with an unset level adopt the default. Explicit choices,
+including `off`, are preserved. Binding a legacy conversation also stores its resolved level;
+older bindings can omit `thinking` until repaired.
 
 ### Turns
 
@@ -123,7 +132,7 @@ between a bounded queue with drop-oldest and a stall.
 | `setModel(conversationId, { provider, modelId, thinkingLevel? }) → AgentInfo` | `queries.switchModel()`: `configure()` **and** the binding update in one commit | Keeping that atomicity is the reason this is one op rather than two |
 | `compact(conversationId, instructions?)` | `conversation.compact()` (`/compact`) | — |
 | `models() → ModelInfo[]` | `host.modelRuntime.getAllAvailable()` (14 `modelRuntime` sites) | Model metadata must be plain data, not a `Model` |
-| `thinkingLevels(model) → string[] \| undefined` | `queries.supportedThinkingLevels()` | — |
+| `thinkingLevels(model) → string[] \| undefined` | `queries.levelsForModel()`, over `ModelInfo.thinkingLevels` — the host runs pi's `getSupportedThinkingLevels` | — |
 | `usage() → UsageTotals` | `harness.usage()` | — |
 
 ### Adapter-scoped durable state

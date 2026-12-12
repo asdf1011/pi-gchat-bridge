@@ -57,7 +57,13 @@ import type { HandleResult } from "../receiver.js";
 import type { StateStore } from "../state.js";
 import type { IncomingMessage } from "../types.js";
 import type { SessionHost } from "../session-host/api.js";
-import type { ConversationSettingsResult, DefaultSettings, DefaultSettingsResult, SessionInfo } from "../settings.js";
+import {
+  effectiveThinkingLevel,
+  type ConversationSettingsResult,
+  type DefaultSettings,
+  type DefaultSettingsResult,
+  type SessionInfo,
+} from "../settings.js";
 import {
   applyModelPick,
   conversationStatus,
@@ -96,7 +102,7 @@ export interface DurableCommandContext {
   text: string;
 }
 
-/** The global default model/thinking, from pi's settings.json (shared with the TUI and cron). */
+/** Raw settings.json choices, shared with the TUI and cron. */
 export async function defaultSettings(seam: SessionHost): Promise<DefaultSettings> {
   const { cwd } = await seam.info();
   const settings = SettingsManager.create(cwd, getAgentDir(), { projectTrusted: false });
@@ -280,7 +286,7 @@ const SLASH_COMMANDS: SlashCommand[] = [
           model: status.model,
           thinkingLevel: status.thinkingLevel,
           defaultModel: defaults.modelLabel,
-          defaultThinkingLevel: defaults.thinkingLevel,
+          defaultThinkingLevel: effectiveThinkingLevel(defaults.thinkingLevel),
           // Durable keeps per-model usage rather than a per-session context
           // counter, so the card shows tokens and cost instead of occupancy.
           usage: status.usage
