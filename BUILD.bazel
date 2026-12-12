@@ -264,6 +264,21 @@ node_test(
 )
 
 node_test(
+    name = "checkout-preview",
+    test = "test/checkout-preview.test.ts",
+    deps = [
+        "//src/durable:app-server",
+        "//src/session-host:api",
+        "//src/web:artifacts-server",
+    ],
+    dist = ":dist.tar",
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)
+
+node_test(
     name = "app-proxy",
     test = "test/app-proxy.test.ts",
     deps = [

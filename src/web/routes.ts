@@ -422,7 +422,7 @@ export async function handleWebRequest(
       // the path: derive it from `sw.js`'s own location rather than from `mountRootOf`, which does
       // not recognise a worker path (it answers `undefined`, and a `?? "/"` there would silently
       // widen the scope of a mounted instance to the whole origin).
-      "Service-Worker-Allowed": swScope(path),
+      "Service-Worker-Allowed": swScope(url.pathname),
     });
     res.end(req.method === "HEAD" ? undefined : WEB_SERVICE_WORKER);
     return true;

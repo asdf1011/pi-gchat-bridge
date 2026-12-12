@@ -178,8 +178,8 @@ This first contract is for local previews without cookie/bearer authentication. 
 on the **artifact origin**, not the primary Chat origin; open a WebUI preview top-level there.
 A manifest declaring `server`, even an invalid one, is excluded from primary-origin static file
 serving, report/clip writes, and speech-app discovery. Existing static speech apps are unchanged.
-A generic command launcher alone does not make the bridge's normal multi-process entrypoint a
-safe checkout preview: it also needs isolated state/configuration and prefix-aware routes.
+For the bridge itself, use the [checkout-preview launcher](checkout-preview.md): its private
+state and prefix-aware WebUI are deliberately separate from the normal multi-process entrypoint.
 
 ### Environment and trust
 

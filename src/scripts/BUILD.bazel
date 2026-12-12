@@ -25,6 +25,16 @@ ts_module(
 )
 
 ts_module(
+    name = "checkout-preview",
+    src = "checkout-preview.ts",
+    deps = [
+        "//src/durable:host",
+        "//src/session-host:inprocess",
+        "//src/web:routes",
+    ],
+)
+
+ts_module(
     name = "secret-get",
     src = "secret-get.ts",
     deps = [
