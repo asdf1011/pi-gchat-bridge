@@ -965,6 +965,7 @@ export const CommentViewSchema = Type.Object({
     }),
   ),
   atRevision: Type.Optional(Type.String()),
+  atCommit: Type.Optional(Type.String()),
   submissions: Type.Optional(Type.Array(Type.Number())),
   replies: Type.Optional(
     Type.Array(

@@ -56,12 +56,16 @@ commits it once per turn that changed anything, described `turn <submissionId>`.
 - **One repo per conversation**, never shared. A shared working copy would
   serialise concurrent turns from different conversations, and `jj log` would
   interleave unrelated histories.
-- **`change_id` is the anchor, never `commit_id`.** Review comments name
-  `(change id, line, content)`; `commit_id` churns under describe/rebase.
+- **Separate logical identity from the reviewed snapshot.** `atRevision` keeps the
+  logical `change_id`; `atCommit` pins the immutable commit selected by the reviewer.
+  Anchors name `(change id, line, content)` within that snapshot. Never normalize a
+  supplied commit back to a mutable change before reading its source or manifest.
 - **Content, not just position.** A comment is only `visible` when its change id,
   line number *and* line text all still match. Change id plus line number alone
   reports false positives: delete line 2 and the old line 3 slides up, still
-  attributed to the same revision.
+  attributed to the same revision. Across amendments, even an exact triple can name
+  a different occurrence: map from `atCommit` through the diff. Text-only fallback
+  is not proof, and disappearing duplicate occurrences are conservatively orphaned.
 - **Annotate is a display witness, never the source of truth.** It cannot prove a
   comment is dead — a deleted or moved line annotates to something else — so a
   miss means `orphaned` (still open, no longer visible). Only an explicit action

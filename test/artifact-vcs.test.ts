@@ -21,12 +21,14 @@ import {
   changedFiles,
   classifyComments,
   commitTurn,
+  contentFingerprint,
   currentRevision,
   forgetRepoRoot,
   initArtifactRepo,
   orphanedComments,
   repoRelativePath,
   revisionDiff,
+  reviewSnapshot,
   showFile,
   type ArtifactComment,
 } from "../src/durable/artifact-vcs.js";
@@ -226,6 +228,120 @@ test("a comment whose line an agent rewrote is mapped to the section that replac
   assert.equal(found?.successor.kind, "replaced");
   assert.deepEqual([found?.successor.start, found?.successor.end], [2, 2]);
   assert.equal(found?.successor.quote, "echo 'two'");
+});
+
+test("a comment follows its line when the change it belongs to renumbers it", { skip }, async () => {
+  // `original_line_number` is the number in the revision that *introduced* the line, so a later
+  // change inserting a line above it leaves the anchor alone. An amendment of the same change does
+  // not: the commented line is now line 4 of that change, the exact anchor misses, and the comment
+  // used to go orphaned although the line it is about had not been touched.
+  const dir = await repo("remap-renumber");
+
+  write(dir, "a.sh", "echo one\necho two\necho three\n");
+  const created = await commitTurn(dir, 61);
+  assert.ok(created);
+  const snapshot = await reviewSnapshot(dir, created);
+  assert.ok(snapshot);
+  assert.deepEqual(await reviewSnapshot(dir, snapshot.commitId), snapshot);
+  const comment: ArtifactComment = {
+    id: "m1",
+    file: "a.sh",
+    anchors: [{ changeId: created, originalLine: 3, content: "echo three" }],
+    text: "should this be quoted?",
+    at: Date.now(),
+  };
+
+  execFileSync("jj", ["edit", created], { cwd: dir, stdio: "ignore" });
+  write(dir, "a.sh", "echo zero\necho one\necho two\necho three\n");
+  execFileSync("jj", ["st"], { cwd: dir, stdio: "ignore" });
+  const after = await annotate(dir, "@", "a.sh");
+  assert.equal(
+    after.find((line) => line.changeId === created && line.originalLine === 3 && line.content === "echo three"),
+    undefined,
+    "fixture: the amendment did not renumber the line, so nothing below is exercised",
+  );
+
+  const resolved = classifyComments([comment], new Map([["a.sh", after]]));
+  assert.equal(resolved[0]!.state, "orphaned", "text alone cannot establish source identity");
+  assert.deepEqual(resolved[0]!.positions, []);
+  const found = await reanchor({ ...comment, atRevision: snapshot.commitId }, {
+    current: async () => (await reviewSnapshot(dir, created))?.commitId,
+    annotate: (revision, file) => annotate(dir, revision, file).catch(() => undefined),
+    diff: (from, to) => revisionDiff(dir, from, to).catch(() => undefined),
+  });
+  assert.equal(found?.successor.kind, "moved");
+  assert.equal(found?.successor.start, 4, "the immutable original diff proves which line moved");
+});
+
+test("the content fingerprint sees an edit that leaves the file names alone", { skip }, async () => {
+  // What this answers, for a reply arriving on a thread: is the code still the code the thread was
+  // about. Fingerprinting `jj diff --summary` answered "which paths changed", so a behaviour change
+  // inside an existing file was invisible and a thread kept being answered as if nothing moved.
+  const dir = await repo("fingerprint");
+
+  write(dir, "a.sh", "echo one\necho two\n");
+  const first = await commitTurn(dir, 71);
+  assert.ok(first);
+  const before = await contentFingerprint(dir, first);
+  assert.match(before ?? "", /^git-v1:[0-9a-f]{64}$/);
+  const legacy = await contentFingerprint(dir, first, "summary");
+  assert.equal(legacy, "A a.sh");
+
+  execFileSync("jj", ["edit", first], { cwd: dir, stdio: "ignore" });
+  write(dir, "a.sh", "echo one\necho 'two'\n");
+  execFileSync("jj", ["st"], { cwd: dir, stdio: "ignore" });
+  const after = await contentFingerprint(dir, "@");
+  assert.notEqual(after, before, "a behavioural edit inside an existing file moved the fingerprint");
+  assert.equal(await contentFingerprint(dir, "@", "summary"), legacy,
+    "legacy path preserves summary semantics rather than comparing different formats");
+
+  // A message edit rewrites the commit and changes nothing a reviewer would read twice.
+  execFileSync("jj", ["describe", "-r", "@", "-m", "the same change, reworded"], { cwd: dir, stdio: "ignore" });
+  assert.equal(await contentFingerprint(dir, "@"), after, "rewording is not a content change");
+});
+
+test("repeated text is not an identity, so an ambiguous anchor stays orphaned", { skip }, async () => {
+  const dir = await repo("remap-ambiguous");
+
+  write(dir, "a.sh", "echo same\necho other\necho same\n");
+  const created = await commitTurn(dir, 62);
+  assert.ok(created);
+  const lines = await annotate(dir, "@", "a.sh");
+
+  // The anchor's own triple still identifies a line among repeated text — history knows which one.
+  const exact = classifyComments(
+    [
+      {
+        id: "m2",
+        file: "a.sh",
+        anchors: [{ changeId: created, originalLine: 1, content: "echo same" }],
+        text: "the first one",
+        at: Date.now(),
+      },
+    ],
+    new Map([["a.sh", lines]]),
+  );
+  assert.equal(exact[0]!.state, "visible");
+  assert.deepEqual(exact[0]!.positions, [1]);
+
+  // With the triple no longer matching, two lines are plausible destinations. Picking one would
+  // pin a finding to a line nobody commented on, so the comment is orphaned — still open, and
+  // still shown where it was written.
+  const ambiguous = classifyComments(
+    [
+      {
+        id: "m3",
+        file: "a.sh",
+        anchors: [{ changeId: created, originalLine: 9, content: "echo same" }],
+        text: "which one?",
+        at: Date.now(),
+      },
+    ],
+    new Map([["a.sh", lines]]),
+  );
+  assert.equal(ambiguous[0]!.state, "orphaned");
+  assert.deepEqual(ambiguous[0]!.positions, []);
+  assert.equal(orphanedComments([...ambiguous]).length, 1, "orphaned is not resolved");
 });
 
 test("a comment mapped through a rename keeps its place in the new path", { skip }, async () => {
@@ -479,4 +595,20 @@ test("a file's key is recovered from the root that contains it", { skip }, async
   assert.equal(artifactKeyForPath(checkout, checkout, "/elsewhere/x.md"), "/elsewhere/x.md");
   // No root at all is the same honest answer.
   assert.equal(artifactKeyForPath(checkout, undefined, "docs/planning/plan.md"), "docs/planning/plan.md");
+});
+
+
+test("a unique surviving duplicate cannot inherit an old anchor, or several anchors", () => {
+  const after = [{ changeId: "new", originalLine: 2, line: 2, content: "return null;" }];
+  for (const anchors of [
+    [{ changeId: "old", originalLine: 2, content: "return null;" }],
+    [{ changeId: "old", originalLine: 2, content: "return null;" },
+     { changeId: "old", originalLine: 6, content: "return null;" }],
+  ]) {
+    const [comment] = classifyComments([{ id: "duplicate", file: "a", anchors, text: "finding", at: 0 }],
+      new Map([["a", after]]));
+    assert.equal(comment?.state, "orphaned");
+    assert.deepEqual(comment?.positions, []);
+    assert.notEqual(comment?.resolved, true);
+  }
 });

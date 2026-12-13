@@ -31,6 +31,7 @@
  *     annotation, not a lost answer.
  */
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 
 import { parseRevisionDiff, type Hunk } from "./successor.js";
 import fs from "node:fs";
@@ -109,18 +110,6 @@ export function forgetRepoRoot(dir: string): void {
 const manifests = new Map<string, ReadonlySet<string> | undefined>();
 
 /**
- * The files a repository holds, by the repository's own root.
- *
- * The only lookup the comments read needs now: a comment names its repository, so the answer is
- * `filesInRepo(repo)` and a membership test — no sibling scan, no root guessing. Exported rather
- * than kept private because the read path lives in the session host, which holds the stored
- * comment and not the manifest cache.
- */
-export function filesInRepoFor(repoDir: string): Promise<ReadonlySet<string> | undefined> {
-  return filesInRepo(repoDir);
-}
-
-/**
  * The revision a repository's manifest describes, cached per repository root.
  *
  * `currentRevision` is two `jj log` spawns and it ran *before* the manifest cache was
@@ -160,7 +149,7 @@ export function forgetManifests(root: string): void {
 }
 
 
-async function filesInRepo(repoDir: string): Promise<ReadonlySet<string> | undefined> {
+async function filesInRepo(repoDir: string, requestedRevision?: string): Promise<ReadonlySet<string> | undefined> {
   const root = await repoRoot(repoDir);
   if (root === undefined) return undefined;
   // The revision an annotate of `@` will read: the last non-empty commit, because
@@ -172,7 +161,7 @@ async function filesInRepo(repoDir: string): Promise<ReadonlySet<string> | undef
   // repository — often the *initial* commit, with nothing in it but `.gitignore` —
   // would answer every question for the rest of the process, and every later comment
   // would be refused.
-  const revision = (await cachedRevision(root, async () =>
+  const revision = requestedRevision ?? (await cachedRevision(root, async () =>
     (await currentRevision(repoDir).catch(() => undefined)) ?? "@",
   )) ?? "@";
   const key = `${root}\u0000${revision}`;
@@ -217,9 +206,9 @@ async function filesInRepo(repoDir: string): Promise<ReadonlySet<string> | undef
  * turns `undefined` into a refusal that says *why*, rather than handing jj a path it
  * will reject with a message about a missing file.
  */
-export async function repoRelativePath(repoDir: string, key: string): Promise<string | undefined> {
+export async function repoRelativePath(repoDir: string, key: string, revision?: string): Promise<string | undefined> {
   if (key === "") return undefined;
-  const files = await filesInRepo(repoDir);
+  const files = await filesInRepo(repoDir, revision);
   if (files === undefined) return undefined;
   const root = await repoRoot(repoDir);
   if (root === undefined) return undefined;
@@ -443,6 +432,8 @@ export interface ArtifactComment {
    * repository. Without it a superseded comment cannot be placed, only reported.
    */
   atRevision?: string;
+  /** Exact commit whose source was selected; never normalized to a mutable change id. */
+  atCommit?: string;
 }
 
 /**
@@ -704,6 +695,10 @@ export async function annotate(
  * Matching is on `(changeId, originalLine, content)`, never on the current line
  * number: a line pushed down by an insertion above it keeps its anchor and is
  * still the same line, which is the case a reviewer actually hits.
+ *
+ * An amendment can change that triple. Text-only fallback is unsafe: deleting one
+ * repeated line can leave a unique, unrelated match. The caller must map misses
+ * through the immutable original snapshot and a diff, or keep them orphaned.
  */
 export function classifyComments(
   comments: readonly ArtifactComment[],
@@ -745,7 +740,7 @@ export function classifyComments(
           line.originalLine === anchor.originalLine &&
           line.content === anchor.content,
       );
-      if (hit) {
+      if (hit && !positions.includes(hit.line)) {
         found += 1;
         positions.push(hit.line);
       }
@@ -758,61 +753,66 @@ export function classifyComments(
 }
 
 /**
- * The change id of the revision a viewer is looking at.
- *
- * Read with `--ignore-working-copy` for the same reason as `annotate`: a display
- * request must not snapshot a half-written file into history. Used to record what a
- * comment was written *against*, which is the input the successor mapping needs.
- */
-/**
  * A change's content, as a fingerprint that changes only when the content does.
  *
  * Not the commit id: editing a change rewrites its commit, and so does a rebase of the stack
  * above it, and neither means "the thing being reviewed changed". What matters is whether the
- * *content* moved — and jj gives that directly, as `@-`'s tree compared against the change's
- * own parent, which is the diff the review is about.
+ * *content* moved — and jj gives that directly, as the change's diff against its own parent,
+ * which is what the review is about.
+ *
+ * Hashed over the whole patch (`--git`), not over `--summary`. The summary lists the paths that
+ * changed and nothing about the change in them, so a reply written before and after a behavioural
+ * edit to an existing file fingerprinted identically — the same "the file names are unchanged"
+ * mistake that carried an approval across unreviewed work, in the one place that warns a thread
+ * it is answering about code that has moved. The patch includes file modes and binary content, and
+ * a hash of it answers the question that is actually being asked.
+ *
+ * The base is not part of it, deliberately: this answers "is the code in this change the code the
+ * thread was about", for a revision named by change id. Whether the *surroundings* moved is the
+ * question an approval has to answer, and it has its own fingerprint (base and head trees) for it.
  *
  * The revision is a jj revset, so this works for any change in a stack, not just the tip. A
  * comment on an older change compares against that change's content, which is where its fixes
  * belong.
  */
-export async function contentFingerprint(dir: string, revision: string): Promise<string | undefined> {
+export async function contentFingerprint(
+  dir: string,
+  revision: string,
+  format: "git-v1" | "summary" = "git-v1",
+): Promise<string | undefined> {
   try {
-    // `diff --summary` is the cheapest thing jj has that is content-sensitive: it lists what
-    // changed without the text of it. Combined with the change id it says "this change, this
-    // content" — and a fingerprint that is equal for two states is a state that has not moved.
-    const summary = await jj(dir, ["diff", "-r", revision, "--summary", "--ignore-working-copy"]);
-    return summary.trim() === "" ? "(empty)" : summary.trim();
+    // Untagged stored fingerprints predate patch hashing. Preserve their comparison
+    // semantics (including the empty sentinel) instead of treating every old thread as moved.
+    const patch = await jj(dir, ["diff", "-r", revision,
+      format === "summary" ? "--summary" : "--git", "--ignore-working-copy"]);
+    if (format === "summary") return patch.trim() || "(empty)";
+    return `git-v1:${createHash("sha256").update(patch).digest("hex")}`;
   } catch {
     return undefined;
   }
 }
 
 /**
- * The change a comment should be recorded against.
- *
- * The caller's answer when it has one — a review of revision R stamps R — and `@`-ish otherwise,
- * which is the person commenting on whatever they are looking at. Deriving it here instead of
- * at the call site was the bug: a stack of changes being reviewed is not "the tip", and a
- * comment on an older change that names the tip can never be shown to be answered.
+ * Resolve a review target once. The logical change identifies its future evolution;
+ * the immutable commit identifies exactly the source selected by the reviewer.
+ * Every read during comment creation must use the latter, never resolve the former again.
  */
-export async function revisionFor(
+export async function reviewSnapshot(
   dir: string,
-  requested: string | undefined,
-): Promise<string | undefined> {
-  if (requested !== undefined && requested.trim() !== "") {
-    // A caller may pass a change id or a revset that resolves to one; normalise to the change id
-    // so two spellings of the same change compare equal.
-    try {
-      const normalised = (
-        await jj(dir, ["log", "--no-graph", "--ignore-working-copy", "-r", requested, "-T", "change_id.short()"])
-      ).trim();
-      return normalised === "" ? undefined : normalised;
-    } catch {
-      return undefined;
-    }
+  requested?: string,
+): Promise<{ commitId: string; changeId: string } | undefined> {
+  try {
+    const ref = requested?.trim() || (await currentRevision(dir));
+    if (!ref) return undefined;
+    const out = (await jj(dir, ["log", "--no-graph", "--ignore-working-copy", "-r", ref,
+      "-T", 'commit_id ++ "\\t" ++ change_id.short() ++ "\\n"'])).trim();
+    if (out.includes("\n")) return undefined;
+    const [commitId, changeId] = out.split("\t");
+    return /^[a-f0-9]{40,64}$/.test(commitId ?? "") && changeId
+      ? { commitId, changeId } : undefined;
+  } catch {
+    return undefined;
   }
-  return currentRevision(dir);
 }
 
 export async function currentRevision(dir: string): Promise<string | undefined> {

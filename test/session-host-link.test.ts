@@ -23,7 +23,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 import { BridgeHost } from "../src/durable/host.js";
 import { inProcessSessionHost } from "../src/session-host/inprocess.js";
-import { linkSessionHost, serveSessionHost } from "../src/session-host/link.js";
+import { CommentViewSchema, linkSessionHost, serveSessionHost } from "../src/session-host/link.js";
 import { runCommand } from "../src/commands/command-surface.js";
 import { createHost } from "@earendil-works/chord";
 
@@ -622,4 +622,18 @@ test("creation categories agree across create, resolve, getOrCreate and listings
   assert.equal((await inProcess.resolve("web:empty"))!.surface, "webui");
   assert.equal((await linked.list())[0]!.surface, "webui");
   assert.equal((await linked.listPage({ offset: 0, limit: 30 })).items[0]!.surface, "webui");
+});
+
+
+test("immutable comment provenance is declared and survives the link", async () => {
+  assert.ok(CommentViewSchema.properties.atCommit, "the snapshot is part of the wire contract");
+  const { host, linked } = await bothEnds();
+  const created = await host.createNamed("threads/snapshot", { model: { provider: "p", modelId: "m" } });
+  await host.addComment(created.conversationId, {
+    id: "pinned-comment", repo: "/tmp", file: "file.md", anchors: [], text: "reviewed source", at: 1, author: "review",
+    atRevision: "logical-change", atCommit: "a".repeat(40),
+  });
+  const [comment] = await linked.comments(created.conversationId) ?? [];
+  assert.equal(comment?.atCommit, "a".repeat(40));
+  assert.equal(comment?.atRevision, "logical-change");
 });

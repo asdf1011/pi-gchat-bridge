@@ -1772,9 +1772,13 @@ export class BridgeHost {
     comment: StoredComment,
   ): Promise<boolean | undefined> {
     if (comment.atRevision === undefined || comment.atFingerprint === undefined) return undefined;
-    const repo = this.artifactRepoFor?.(ownerConversationId);
+    const repo = comment.repo ?? this.artifactRepoFor?.(ownerConversationId);
     if (repo === undefined) return undefined;
-    const now = await contentFingerprint(repo, comment.atRevision).catch(() => undefined);
+    // atCommit pins the original source; atRevision identifies its current evolution.
+    // Compare like formats: old summaries cannot detect same-path edits, but must still
+    // trigger their existing stall guard when nothing changes.
+    const format = comment.atFingerprint.startsWith("git-v1:") ? "git-v1" : "summary";
+    const now = await contentFingerprint(repo, comment.atRevision, format).catch(() => undefined);
     if (now === undefined) return undefined;
     return now !== comment.atFingerprint;
   }

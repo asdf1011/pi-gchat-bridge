@@ -26,7 +26,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 import { BridgeHost } from "../src/durable/host.js";
-import { commitTurn, initArtifactRepo } from "../src/durable/artifact-vcs.js";
+import { commitTurn, contentFingerprint, initArtifactRepo, reviewSnapshot } from "../src/durable/artifact-vcs.js";
 import { inProcessSessionHost } from "../src/session-host/inprocess.js";
 
 function haveJj(): boolean {
@@ -280,4 +280,149 @@ test("a key written against a non-repository parent still resolves", { skip }, a
   });
   assert.ok("comment" in created, `expected a comment, got ${JSON.stringify(created)}`);
   assert.equal(created.comment.anchors[0]!.content, "The job.");
+});
+
+
+test("a draft created after amendment retains the reviewed commit, then maps from that snapshot", { skip }, async () => {
+  const { seam, host, conversationId, repo } = await deployment();
+  host.seamForComments = seam;
+  const original = await reviewSnapshot(repo);
+  assert.ok(original);
+  execFileSync("jj", ["edit", original.changeId], { cwd: repo, stdio: "ignore" });
+  fs.writeFileSync(path.join(repo, "docs/planning/plan.md"), "New introduction.\n# Plan\n\nThe job.\n");
+  execFileSync("jj", ["st"], { cwd: repo, stdio: "ignore" });
+  const amended = await reviewSnapshot(repo, original.changeId);
+  assert.notEqual(amended?.commitId, original.commitId);
+
+  // This is the same host/service path the comment CLI uses, including draft storage.
+  const draft = await host.addDraftComment(conversationId, {
+    repo, revision: original.commitId, file: "docs/planning/plan.md", line: 3,
+    text: "finding against the immutable source", author: "review",
+  }, 7);
+  assert.ok("id" in draft, JSON.stringify(draft));
+  const stored = (await host.comments(conversationId)).find((comment) => comment.id === draft.id);
+  assert.equal(stored?.anchors[0]?.content, "The job.", "not the new blank line at line 3");
+  assert.equal(stored?.atCommit, original.commitId);
+  assert.equal(stored?.atRevision, original.changeId, "logical identity is separate");
+  const displayed = (await seam.comments(conversationId))?.find((comment) => comment.id === draft.id);
+  assert.equal(displayed?.state, "visible");
+  assert.deepEqual(displayed?.positions, [4]);
+  assert.equal(displayed?.atCommit, original.commitId, "remapping does not replace provenance");
+  assert.notEqual(displayed?.resolved, true);
+
+  // Historical lookup must use the same pin, including when the file has disappeared.
+  fs.unlinkSync(path.join(repo, "docs/planning/plan.md"));
+  execFileSync("jj", ["st"], { cwd: repo, stdio: "ignore" });
+  const deleted = await host.addDraftComment(conversationId, {
+    repo, revision: original.commitId, file: "docs/planning/plan.md", line: 3,
+    text: "a finding posted after the file was deleted", author: "review",
+  }, 7);
+  assert.ok("id" in deleted, JSON.stringify(deleted));
+  const historical = (await host.comments(conversationId)).find((comment) => comment.id === deleted.id);
+  assert.equal(historical?.anchors[0]?.content, "The job.");
+  assert.equal(historical?.atCommit, original.commitId);
+});
+
+test("deleting the commented duplicate does not move its finding to the surviving function", { skip }, async () => {
+  const { seam, host, conversationId, repo } = await deployment();
+  const file = "docs/planning/plan.md";
+  fs.writeFileSync(path.join(repo, file), "function first() {\nreturn null;\n}\n\nfunction second() {\nreturn null;\n}\n");
+  assert.ok(await commitTurn(repo, 2));
+  const original = await reviewSnapshot(repo);
+  assert.ok(original);
+  const created = await seam.addComment(conversationId, {
+    repo, revision: original.commitId, file, selection: { line: 2 }, text: "first function only",
+  });
+  assert.ok("comment" in created);
+  execFileSync("jj", ["edit", original.changeId], { cwd: repo, stdio: "ignore" });
+  fs.writeFileSync(path.join(repo, file), "function second() {\nreturn null;\n}\n");
+  execFileSync("jj", ["st"], { cwd: repo, stdio: "ignore" });
+  const displayed = (await seam.comments(conversationId))?.find((comment) => comment.id === created.comment.id);
+  assert.ok(displayed);
+  assert.notEqual(displayed.state, "visible", "even an exact renumbered triple cannot prove survival");
+  assert.deepEqual(displayed.positions, []);
+  assert.notEqual(displayed.resolved, true);
+  const stored = (await host.comments(conversationId)).find((comment) => comment.id === created.comment.id);
+  assert.equal(stored?.atCommit, original.commitId);
+  assert.equal(stored?.anchors[0]?.originalLine, 2, "original evidence is retained");
+});
+
+
+test("legacy summaries and versioned snapshots still warn when a review thread stalls", { skip }, async (t) => {
+  const { host, conversationId, repo } = await deployment();
+  const snapshot = await reviewSnapshot(repo);
+  assert.ok(snapshot);
+  const reviewer = await host.createNamed("threads/reviewer", { model: { provider: "p", modelId: "m" } });
+  const legacy = execFileSync("jj", ["diff", "-r", snapshot.commitId, "--summary", "--ignore-working-copy"],
+    { cwd: repo, encoding: "utf8" }).trim() || "(empty)";
+  const tagged = await contentFingerprint(repo, snapshot.commitId);
+  assert.ok(tagged?.startsWith("git-v1:"));
+  const notices: string[] = [];
+  t.mock.method(host, "notify", async (_id: number, text: string) => {
+    notices.push(text);
+    return { submissionId: 1 };
+  });
+  for (const [id, atFingerprint] of [["legacy-stall", legacy], ["tagged-stall", tagged]] as const) {
+    await host.addComment(conversationId, {
+      id, repo, file: "docs/planning/plan.md", anchors: [], text: "finding", at: 1, author: "review",
+      atRevision: snapshot.changeId, atFingerprint,
+      ...(id === "tagged-stall" ? { atCommit: snapshot.commitId } : {}),
+      subscribers: [String(conversationId)],
+    });
+    notices.length = 0;
+    for (let i = 0; i < 4; i++) await host.addCommentReply(conversationId, id, `reply ${i}`, "review", reviewer.conversationId);
+    assert.ok(notices.some((text) => text.includes("going in circles")), `${id} keeps the stall warning`);
+  }
+});
+
+test("comments share snapshot, annotation and evolution reads within a request", { skip }, async (t) => {
+  const { seam, host, conversationId, repo } = await deployment();
+  const created = await seam.addComment(conversationId, {
+    repo, file: "docs/planning/plan.md", selection: { line: 3 }, text: "one source, many findings",
+  });
+  assert.ok("comment" in created);
+  const original = (await host.comments(conversationId))[0]!;
+  for (let i = 1; i < 10; i++) await host.addComment(conversationId, { ...original, id: `cache-${i}` });
+
+  // A real jj wrapper counts subprocesses; the responses still come from real repositories.
+  const bin = fs.mkdtempSync(path.join(scratch, "count-jj-"));
+  const trace = path.join(bin, "calls");
+  const real = (process.env.PATH ?? "").split(path.delimiter)
+    .map((dir) => path.join(dir, "jj")).find((file) => fs.existsSync(file));
+  assert.ok(real);
+  fs.writeFileSync(path.join(bin, "jj"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$JJ_TRACE_FILE"\nexec "$JJ_REAL_EXE" "$@"\n', { mode: 0o755 });
+  const previous = { PATH: process.env.PATH, JJ_REAL_EXE: process.env.JJ_REAL_EXE, JJ_TRACE_FILE: process.env.JJ_TRACE_FILE };
+  Object.assign(process.env, { PATH: `${bin}${path.delimiter}${process.env.PATH}`, JJ_REAL_EXE: real, JJ_TRACE_FILE: trace });
+  t.after(() => { for (const [key, value] of Object.entries(previous)) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  } });
+  const calls = (command: string) => fs.readFileSync(trace, "utf8").split("\n").filter((line) => line.startsWith(command)).length;
+  const displayed = await seam.comments(conversationId);
+  assert.equal(displayed?.length, 10);
+  assert.equal(calls("log "), 1, "resolve the logical revision once");
+  assert.equal(calls("file annotate "), 1, "annotate one (repo, commit, file) once");
+
+  execFileSync("jj", ["edit", original.atRevision!], { cwd: repo, stdio: "ignore" });
+  fs.writeFileSync(path.join(repo, "docs/planning/plan.md"), "Intro.\n# Plan\n\nThe job.\n");
+  execFileSync("jj", ["st"], { cwd: repo, stdio: "ignore" });
+  fs.writeFileSync(trace, "");
+  const moved = await seam.comments(conversationId);
+  assert.ok(moved?.every((comment) => comment.state === "visible" && comment.positions[0] === 4));
+  assert.equal(calls("log "), 1);
+  assert.equal(calls("file annotate "), 2, "one original and one current annotation for all ten mappings");
+  assert.equal(calls("diff "), 1, "share the original-to-current diff too");
+});
+
+test("an unresolved review revision is named in an actionable refusal", { skip }, async () => {
+  const { seam, conversationId, repo } = await deployment();
+  for (const revision of ["missing-review-ref", "all()"] ) {
+    for (const selection of [{ line: 3 }, {}]) {
+      const result = await seam.addComment(conversationId, {
+        repo, file: "docs/planning/plan.md", revision, selection, text: "finding",
+      });
+      assert.ok("error" in result);
+      assert.ok(result.error.includes(JSON.stringify(revision)));
+      assert.match(result.error, /Re-read the change and pass its full commit SHA/);
+    }
+  }
 });

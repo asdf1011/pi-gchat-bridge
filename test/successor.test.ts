@@ -205,7 +205,7 @@ test("a renamed file is followed into its new path", async () => {
   assert.equal(found?.successor.quote, "new text");
 });
 
-test("an unchanged file yields no successor, because the fast path already answered", async () => {
+test("an unchanged file can be proven against an immutable original snapshot", async () => {
   const found = await reanchor(
     { file: "a.md", anchors: [{ changeId: "c", originalLine: 1, content: "x" }], atRevision: "was" },
     {
@@ -214,5 +214,5 @@ test("an unchanged file yields no successor, because the fast path already answe
       diff: async () => ({ files: new Map(), renames: new Map<string, string>() }),
     },
   );
-  assert.equal(found, undefined);
+  assert.equal(found?.successor.kind, "unchanged");
 });

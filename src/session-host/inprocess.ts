@@ -43,8 +43,7 @@ import {
   classifyComments,
   commitTurn,
   currentRevision,
-  filesInRepoFor,
-  revisionFor,
+  reviewSnapshot,
   contentFingerprint,
   repoRelativePath,
   revisionDiff,
@@ -251,6 +250,7 @@ async function locateInHistory(
   repo: string,
   roots: readonly string[],
   siblings: readonly string[] = [],
+  revision?: string,
 ): Promise<{ repo: string; path: string } | undefined> {
   if (key === "") return undefined;
   // Longest root first: a file under the artifacts directory is inside `PI_CWD` too,
@@ -293,7 +293,7 @@ async function locateInHistory(
       if (tried.has(path.resolve(dir))) continue;
       tried.add(path.resolve(dir));
       for (const absolute of absolutes) {
-        const relative = await repoRelativePath(dir, absolute).catch(() => undefined);
+        const relative = await repoRelativePath(dir, absolute, revision).catch(() => undefined);
         if (relative !== undefined) return { repo: dir, path: relative };
       }
     }
@@ -676,12 +676,26 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       if (!conversation) return undefined;
       const stored = await host.comments(conversationId);
       const repo = options.artifactRepoFor?.(conversationId);
-      // Annotate each commented file once, not once per comment: a conversation
-      // with ten comments on one file pays for one annotate, and a file that
-      // cannot be annotated (deleted, no repository) leaves its comments
-      // orphaned rather than failing the request.
-      const annotated = new Map<string, readonly AnnotatedLine[]>();
+      // Share reads by repository, immutable snapshot and file within this request.
+      // Ten comments on the same source pay for one annotate, including cached failures;
+      // different repositories or snapshots never share evidence. Unreadable sources orphan
+      // their comments rather than failing the request.
+      const annotated = new Map<string, Promise<readonly AnnotatedLine[] | undefined>>();
+      const resolvedSnapshots = new Map<string, ReturnType<typeof reviewSnapshot>>();
+      const diffs = new Map<string, Promise<Awaited<ReturnType<typeof revisionDiff>> | undefined>>();
+      const annotateAt = (repo: string, revision: string, file: string) => {
+        const key = JSON.stringify([repo, revision, file]);
+        if (!annotated.has(key)) annotated.set(key, annotate(repo, revision, file).catch(() => undefined));
+        return annotated.get(key)!;
+      };
+      const diffAt = (repo: string, from: string, to: string) => {
+        const key = JSON.stringify([repo, from, to]);
+        if (!diffs.has(key)) diffs.set(key, revisionDiff(repo, from, to).catch(() => undefined));
+        return diffs.get(key)!;
+      };
       const located = new Map<string, { repo: string; path: string }>();
+      const snapshots = new Map<string, string>();
+      const linesForComment = new Map<string, readonly AnnotatedLine[]>();
       if (repo !== undefined) {
         // **No search.** A comment names its repository now, so the file is at a known place:
         // `comment.repo` and `comment.file`, already relative to it. The scan this replaces —
@@ -695,19 +709,18 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           const where = comment.repo;
           if (where === undefined || where === "") continue;
           try {
-            const manifest = await filesInRepoFor(where);
-            if (manifest !== undefined && !manifest.has(comment.file)) continue; // gone from the revision
-            located.set(comment.file, { repo: where, path: comment.file });
+            located.set(comment.id, { repo: where, path: comment.file });
             // **At the comment's own revision, not `@`.** A finding is about a line in the
             // revision it was written against; annotating the working copy re-pins it whenever
             // the author commits, so a thread would silently drift onto different code. `@`
             // stays the fallback for a comment that named no revision — a person pointing at
             // what they are looking at.
-            const revision = comment.atRevision;
-            annotated.set(
-              comment.file,
-              await annotate(where, revision === undefined || revision === "" ? "@" : revision, comment.file),
-            );
+            const key = JSON.stringify([where, comment.atRevision]);
+            if (!resolvedSnapshots.has(key)) resolvedSnapshots.set(key, reviewSnapshot(where, comment.atRevision));
+            const snapshot = await resolvedSnapshots.get(key);
+            if (!snapshot) continue;
+            snapshots.set(comment.id, snapshot.commitId);
+            linesForComment.set(comment.id, await annotateAt(where, snapshot.commitId, comment.file) ?? []);
           } catch {
             // Orphaned: the anchor is still recorded, the position is not.
           }
@@ -719,9 +732,13 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         // type as line comments: the two shapes differ in exactly one field, which is
         // the whole point — a rectangle is not an anchor. The cast is the seam between
         // two structs that are otherwise identical, not a lie about what is in them.
-        classifyComments(stored as readonly ArtifactComment[], annotated),
+        stored.flatMap((comment) => classifyComments([comment as ArtifactComment],
+          new Map([[comment.file, linesForComment.get(comment.id) ?? []]]))),
         stored,
         located,
+        snapshots,
+        annotateAt,
+        diffAt,
       );
       return classified.map((comment) => ({
         id: comment.id,
@@ -740,6 +757,7 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         positions: comment.positions,
         ...(comment.successor === undefined ? {} : { successor: comment.successor }),
         ...(comment.atRevision === undefined ? {} : { atRevision: comment.atRevision }),
+        ...(comment.atCommit === undefined ? {} : { atCommit: comment.atCommit }),
         ...(comment.submissions === undefined ? {} : { submissions: comment.submissions }),
         ...(comment.replies === undefined ? {} : { replies: comment.replies }),
       }));
@@ -752,6 +770,10 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         return { error: `comment is longer than ${MAX_COMMENT_CHARS} characters` };
       }
       const repo = options.artifactRepoFor?.(conversationId);
+      const snapshotError = {
+        error: `Cannot resolve revision ${JSON.stringify(input.revision ?? "@ (current source)")} to one commit. ` +
+          "Re-read the change and pass its full commit SHA.",
+      };
       // A conversation with no repository of its own can still comment, if the file lives in
       // another conversation's: a reviewer is given no artifacts of its own, and refusing here
       // was the whole reason a reviewer could never anchor a finding. What is *not* possible is
@@ -778,14 +800,16 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           return { error: "that selection is not a rectangle inside the picture; drag across part of it and try again" };
         }
         const id = newCommentId();
-        // A region comment has no line to anchor, so it belongs to no file and no repository: it
-        // is recorded against the conversation, and the revision facts come from whichever repo
-        // this conversation owns (possibly none).
-        const atRevision = repo === undefined ? undefined : await revisionFor(repo, input.revision).catch(() => undefined);
-        // What the change's *content* is now, so a later round can tell whether it moved.
-        const atFingerprint = atRevision === undefined || repo === undefined
+        // Regions have no line anchors, but an explicit review repository/snapshot still
+        // describes their provenance; fall back to the conversation's repository otherwise.
+        const sourceRepo = input.repo ?? repo;
+        const snapshot = sourceRepo === undefined ? undefined : await reviewSnapshot(sourceRepo, input.revision);
+        if (input.revision && !snapshot) return snapshotError;
+        const atRevision = snapshot?.changeId;
+        const atCommit = snapshot?.commitId;
+        const atFingerprint = atCommit === undefined || sourceRepo === undefined
           ? undefined
-          : await contentFingerprint(repo, atRevision).catch(() => undefined);
+          : await contentFingerprint(sourceRepo, atCommit).catch(() => undefined);
         const stored = {
           id,
           repo: input.repo,
@@ -803,6 +827,7 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           // Writing subscribes: this conversation is told about the thread's replies.
           subscribers: [String(conversationId)],
           ...(atRevision === undefined ? {} : { atRevision }),
+          ...(atCommit === undefined ? {} : { atCommit }),
           ...(atFingerprint === undefined ? {} : { atFingerprint }),
         };
         // **The only write.** `addDraftComment` used to store the comment *as well* — its
@@ -830,13 +855,15 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         (input.selection.quote === undefined || input.selection.quote.trim() === "")
       ) {
         const id = newCommentId();
-        // A whole-file note has no line, so no file was located for it: the revision facts come
-        // from this conversation's own repository, when it has one.
-        const atRevision = repo === undefined ? undefined : await revisionFor(repo, input.revision).catch(() => undefined);
-        // What the change's *content* is now, so a later round can tell whether it moved.
-        const atFingerprint = atRevision === undefined || repo === undefined
+        // Whole-file notes retain the same snapshot provenance as line comments.
+        const sourceRepo = input.repo ?? repo;
+        const snapshot = sourceRepo === undefined ? undefined : await reviewSnapshot(sourceRepo, input.revision);
+        if (input.revision && !snapshot) return snapshotError;
+        const atRevision = snapshot?.changeId;
+        const atCommit = snapshot?.commitId;
+        const atFingerprint = atCommit === undefined || sourceRepo === undefined
           ? undefined
-          : await contentFingerprint(repo, atRevision).catch(() => undefined);
+          : await contentFingerprint(sourceRepo, atCommit).catch(() => undefined);
         const stored = {
           id,
           repo: input.repo,
@@ -850,6 +877,7 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           // Writing subscribes: this conversation is told about the thread's replies.
           subscribers: [String(conversationId)],
           ...(atRevision === undefined ? {} : { atRevision }),
+          ...(atCommit === undefined ? {} : { atCommit }),
           ...(atFingerprint === undefined ? {} : { atFingerprint }),
         };
         // Stored, like the other two branches. It was built and returned un-stored, so a
@@ -877,11 +905,15 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       //
       // `repo` stays the fallback, because a person commenting from the pane sends no repository
       // — they are looking at the conversation's own artifacts, and that is unambiguous.
+      // Pin before manifest lookup as well: a reviewed file may already be deleted at HEAD.
+      const requestedSnapshot = input.repo ? await reviewSnapshot(input.repo, input.revision) : undefined;
+      if (input.repo && !requestedSnapshot) return snapshotError;
       const found = await locateInHistory(
         input.file,
         input.repo ?? repo ?? "",
         options.roots,
         await siblingConversationDirs(options.conversationReposDir, repo),
+        requestedSnapshot?.commitId ?? input.revision,
       );
       if (found === undefined) {
         return { error: `cannot annotate ${input.file}: it is not a file in any repository this conversation can see` };
@@ -892,9 +924,11 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       // copy's edit put that number: a review of commit 3 in a seven-commit series anchored its
       // findings onto whatever line 51 meant *now*. `@` stays the default for a comment with no
       // revision, which is a person pointing at what they are looking at.
+      const snapshot = requestedSnapshot ?? await reviewSnapshot(found.repo, input.revision);
+      if (!snapshot) return snapshotError;
       let lines: AnnotatedLine[];
       try {
-        lines = await annotate(found.repo, input.revision === undefined || input.revision === "" ? "@" : input.revision, found.path);
+        lines = await annotate(found.repo, snapshot.commitId, found.path);
       } catch (error) {
         return { error: `cannot annotate ${input.file}: ${(error as Error).message}` };
       }
@@ -933,9 +967,9 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       // a repository that cannot answer is a lost mapping, not a lost comment.
       // The repository this file was *found* in, which may be another conversation's: a finding
       // about a reviewer's subject belongs to the author's history, not the reviewer's.
-      const atRevision = await revisionFor(found.repo, input.revision).catch(() => undefined);
-      const atFingerprint =
-        atRevision === undefined ? undefined : await contentFingerprint(found.repo, atRevision).catch(() => undefined);
+      const atRevision = snapshot.changeId;
+      const atCommit = snapshot.commitId;
+      const atFingerprint = await contentFingerprint(found.repo, atCommit).catch(() => undefined);
       const stored = {
         id,
         repo: found.repo,
@@ -952,7 +986,8 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
         author: input.author ?? "user",
         // Writing subscribes: this conversation is told about the thread's replies.
         subscribers: [String(conversationId)],
-        ...(atRevision === undefined ? {} : { atRevision }),
+        atRevision,
+        atCommit,
         ...(atFingerprint === undefined ? {} : { atFingerprint }),
       };
       await host.addComment(conversationId, stored);
@@ -1265,67 +1300,37 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
 async function reanchorAll(
   repo: string | undefined,
   classified: readonly ResolvedComment[],
-  stored: readonly { id: string; file: string; atRevision?: string }[],
+  stored: readonly { id: string; file: string; atRevision?: string; atCommit?: string }[],
   located: ReadonlyMap<string, { repo: string; path: string }>,
+  snapshots: ReadonlyMap<string, string>,
+  annotateAt: (repo: string, revision: string, file: string) => Promise<readonly AnnotatedLine[] | undefined>,
+  diffAt: (repo: string, from: string, to: string) => Promise<Awaited<ReturnType<typeof revisionDiff>> | undefined>,
 ): Promise<(ResolvedComment & { successor?: CommentSuccessor })[]> {
-  // The conversation's repository is the anchor for "what revision is this conversation
-  // at". Which repository *holds* a given file may be another one, and `located` says
-  // so — but with no version control at all there is nothing to reanchor against.
   if (repo === undefined) return [...classified];
-
-  const annotateAt = new Map<string, readonly AnnotatedLine[] | undefined>();
-  const diffs = new Map<string, Awaited<ReturnType<typeof revisionDiff>> | undefined>();
-  let current: string | undefined | false;
-
-  const deps = {
-    current: async () => {
-      if (current === undefined) current = (await currentRevision(repo)) ?? false;
-      return current === false ? undefined : current;
-    },
-    annotate: async (revision: string, file: string) => {
-      const key = `${revision}\u0000${file}`;
-      if (!annotateAt.has(key)) {
-        // Where the file lives is decided once, when its comment is classified; a file
-        // that was never located has no annotation, which is what `undefined` means.
-        const where = located.get(file);
-        annotateAt.set(
-          key,
-          where === undefined
-            ? undefined
-            : await annotate(where.repo, revision, where.path).catch(() => undefined),
-        );
-      }
-      return annotateAt.get(key);
-    },
-    diff: async (from: string, to: string) => {
-      const key = `${from}\u0000${to}`;
-      if (!diffs.has(key)) diffs.set(key, await revisionDiff(repo, from, to).catch(() => undefined));
-      return diffs.get(key);
-    },
-  };
-
   const out: (ResolvedComment & { successor?: CommentSuccessor })[] = [];
   for (const comment of classified) {
-    // A rectangle is not a line: it does not slide when the file changes, and the diff
-    // that maps one anchor to its successor has nothing to map. An image comment that
-    // went stale stays stale until somebody looks at it again.
-    if (comment.region !== undefined) {
+    const original = stored.find((candidate) => candidate.id === comment.id);
+    const where = located.get(comment.id);
+    const current = snapshots.get(comment.id);
+    if (comment.resolved || comment.region !== undefined || comment.anchors.length === 0 || !where || !current) {
       out.push(comment);
       continue;
     }
-    const atRevision = stored.find((candidate) => candidate.id === comment.id)?.atRevision;
-    if (comment.state !== "orphaned" || atRevision === undefined) {
+    const atRevision = original?.atCommit ?? original?.atRevision;
+    if (atRevision === undefined || atRevision === current ||
+        (original?.atCommit === undefined && comment.state !== "orphaned")) {
       out.push(comment);
       continue;
     }
-    const found = await reanchor({ file: comment.file, anchors: comment.anchors, atRevision }, deps).catch(
-      () => undefined,
-    );
-    if (!found) {
-      out.push(comment);
-      continue;
-    }
-    out.push({ ...comment, ...placeComment(comment.anchors.length, found) });
+    // A triple may accidentally match a different line after an amendment. When we
+    // have the original snapshot, always ask its diff, even if the triple matched.
+    const unknown: ResolvedComment = { ...comment, state: "orphaned", positions: [] };
+    const found = await reanchor({ file: comment.file, anchors: comment.anchors, atRevision }, {
+      current: async () => current,
+      annotate: (revision, file) => annotateAt(where.repo, revision, file),
+      diff: (from, to) => diffAt(where.repo, from, to),
+    }).catch(() => undefined);
+    out.push(found ? { ...comment, ...placeComment(comment.anchors.length, found) } : unknown);
   }
   return out;
 }

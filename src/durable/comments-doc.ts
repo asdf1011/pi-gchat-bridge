@@ -162,16 +162,18 @@ export type StoredComment = {
    * are equal are two states of the same change with the same content — which is what "nothing
    * has changed since" means, and the only thing a progress check can honestly ask.
    */
+  // New values are git-v1:<patch SHA-256>. Untagged values retain legacy summary semantics.
   atFingerprint?: string;
   /**
    * The revision this comment was written against, as a change id.
    *
-   * Recorded so a later edit can be *mapped* rather than guessed at: the successor
-   * of a commented line is the diff between this revision and the one displayed
-   * now (`successor.ts`). Absent on comments that predate the field, which is why
-   * every reader treats it as optional.
+   * Identifies the current evolution of the reviewed change. New comments map from
+   * the immutable atCommit snapshot to that evolution; legacy comments have only
+   * this reference, so readers must allow an unknown/orphaned mapping.
    */
   atRevision?: string;
+  /** Immutable original source snapshot; atRevision remains the logical change identity. */
+  atCommit?: string;
 };
 
 export type ConversationComments = {

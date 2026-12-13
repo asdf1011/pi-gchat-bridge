@@ -230,8 +230,9 @@ export interface ReanchorDeps {
  *
  * Returns `undefined` — never a guess — when: there is no recorded revision (a
  * comment older than the field), the file cannot be read at that revision, the
- * anchors do not resolve there, or the file is not in the diff (unchanged, so the
- * ordinary visibility check already answered).
+ * anchors do not resolve there, the revisions cannot be compared, or survival is
+ * ambiguous. A missing/empty file diff can prove an unchanged range: its original
+ * anchors must still match the displayed lines, with no disappearing duplicates.
  *
  * A renamed file is followed: the mapping continues under the new path, because a
  * rename is not a reason to lose a review.
@@ -252,10 +253,20 @@ export async function reanchor(
   const diff = await deps.diff(comment.atRevision, current);
   if (!diff) return undefined;
   const path = diff.renames.get(comment.file) ?? comment.file;
-  const hunks = diff.files.get(path);
-  if (!hunks || hunks.length === 0) return undefined;
-
-  return { revision: current, successor: mapRange(hunks, range.start, range.end) };
+  const hunks = diff.files.get(path) ?? [];
+  const successor = mapRange(hunks, range.start, range.end);
+  if (successor.kind === "unchanged" || successor.kind === "moved") {
+    const after = await deps.annotate(current, path);
+    if (!after || comment.anchors.some((anchor, index) =>
+      after.find((line) => line.line === successor.start + index)?.content !== anchor.content)) return undefined;
+    // A diff of repeated identical text may choose either occurrence. If occurrences
+    // disappeared, do not claim that the surviving one is the commented occurrence.
+    if (comment.anchors.some((anchor) => {
+      const count = before.filter((line) => line.content === anchor.content).length;
+      return count > 1 && count !== after.filter((line) => line.content === anchor.content).length;
+    })) return undefined;
+  }
+  return { revision: current, successor };
 }
 
 /** Where a comment now stands, once the diff has been asked. */
@@ -312,7 +323,7 @@ export function rangeAtRevision(
         line.originalLine === anchor.originalLine &&
         line.content === anchor.content,
     );
-    if (!hit) return undefined;
+    if (!hit || found.includes(hit.line)) return undefined;
     found.push(hit.line);
   }
   if (found.length === 0) return undefined;

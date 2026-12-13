@@ -235,6 +235,8 @@ export interface CommentView {
   successor?: CommentSuccessor;
   /** The revision this comment was written against, as a change id. */
   atRevision?: string;
+  /** Immutable original source snapshot; atRevision remains the logical change identity. */
+  atCommit?: string;
   /** Submissions this comment started, oldest first. Answers are fetched apart. */
   submissions?: number[];
 }
