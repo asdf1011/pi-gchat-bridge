@@ -1525,3 +1525,64 @@ test("prefixed listing forwards selection and paging without reading every conve
     assert.equal(calls.at(-1)!.surfaces, undefined);
   } finally { await served.close(); }
 });
+
+test('only explicit voice diagnostics get the bounded audio report budget', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-reports-'));
+  const served = await serve({} as SessionHost, undefined, { reportsDirFor: id => id === 7 ? root : undefined });
+  try {
+    const body = JSON.stringify({ report: { mic: 'x'.repeat(16000) }, build: 'test-build' });
+    const post = (kind: string, data: string) => fetch(`${served.base}/api/c/7/report?kind=${kind}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: data,
+    });
+    assert.equal((await post('voice-diagnostics', body)).status, 204);
+    const names = fs.readdirSync(root);
+    assert.equal(names.length, 1);
+    assert.equal(fs.readFileSync(path.join(root, names[0]!), 'utf8'), body);
+    await post('talk-error', body).catch(() => undefined);
+    assert.equal(fs.readdirSync(root).length, 1, 'ordinary report size limit is unchanged');
+    await post('voice-diagnostics', 'x'.repeat(8 * 1024 * 1024 + 1)).catch(() => undefined);
+    assert.equal(fs.readdirSync(root).length, 1, 'an oversized voice report writes nothing');
+  } finally { await served.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('clip storage preserves audio and valid segmentation despite malformed optional provenance', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'segmented-clips-'));
+  const served = await serve({} as SessionHost, undefined, { clipsDirFor: id => id === 7 ? root : undefined });
+  try {
+    const post = (metadata: Record<string, unknown>) => fetch(`${served.base}/api/c/7/clip`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ clipId: 'bad', mic: 'bWlj', ref: 'cmVm', ...metadata }),
+    });
+    for (const [index, reason] of ['capped', 'finished'].entries()) {
+      const meta = { clipId: `part-${index}`, utteranceId: 'one-utterance', index, continued: index > 0, reason };
+      assert.equal((await post(meta)).status, 200);
+      const stored = JSON.parse(fs.readFileSync(path.join(root, 'clips', meta.clipId, 'clip.json'), 'utf8'));
+      assert.equal(stored.utteranceId, meta.utteranceId);
+      assert.equal(stored.index, meta.index);
+      assert.equal(stored.continued, meta.continued);
+      assert.equal(stored.reason, meta.reason);
+    }
+    const valid = { utteranceId: 'one-utterance', index: 1, continued: true, reason: 'finished' };
+    const malformed: Record<string, unknown>[] = [
+      { index: -1 }, { index: 0.5 }, { index: '1' }, { continued: 'true' },
+      { reason: 'silence' }, { utteranceId: {} }, { utteranceId: null },
+    ];
+    for (const [n, metadata] of malformed.entries()) {
+      const clipId = `tolerated-${n}`;
+      assert.equal((await post({ ...valid, ...metadata, clipId })).status, 200);
+      const dir = path.join(root, 'clips', clipId);
+      const stored = JSON.parse(fs.readFileSync(path.join(dir, 'clip.json'), 'utf8'));
+      for (const [field, value] of Object.entries(valid)) {
+        assert.equal(stored[field], field in metadata ? null : value);
+      }
+      assert.equal(fs.readFileSync(path.join(dir, 'mic.flac'), 'utf8'), 'mic');
+      assert.equal(fs.readFileSync(path.join(dir, 'ref.flac'), 'utf8'), 'ref');
+    }
+    assert.equal((await post({ clipId: 'legacy' })).status, 200);
+    const legacy = JSON.parse(fs.readFileSync(path.join(root, 'clips', 'legacy', 'clip.json'), 'utf8'));
+    assert.equal(legacy.utteranceId, null);
+    assert.equal(legacy.index, null);
+    assert.equal(legacy.continued, null);
+    assert.equal(legacy.reason, null);
+  } finally { await served.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});

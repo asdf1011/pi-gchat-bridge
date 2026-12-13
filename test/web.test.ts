@@ -287,3 +287,15 @@ test("a web message steers by default, matching a Chat message", async () => {
   assert.equal(submitted[0].whenBusy, "steer");
   assert.equal(submitted[0].content, "hello");
 });
+
+test('a transcript without an audio id uses ordinary submission, not provisional speech confirmation', async () => {
+  const submitted: SubmitRequest[] = [];
+  const fake = fakeSeam({ submitted });
+  let confirmations = 0;
+  fake.seam.write = async () => { confirmations += 1; throw new Error('unexpected confirmation'); };
+  const result = await webSubmit(options(fake.seam), 1, 'speech without stored audio', 'steer', [], 'webui', '');
+  assert.equal(result.ok, true);
+  assert.equal(submitted.length, 1);
+  assert.equal('clipId' in submitted[0]!, false);
+  assert.equal(confirmations, 0, 'no provisional speech entry was requested, so no confirmation is needed');
+});

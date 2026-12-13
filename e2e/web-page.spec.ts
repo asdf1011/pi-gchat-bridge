@@ -3342,3 +3342,66 @@ test("artifacts: a slow document shows a spinner, a fast one does not", async ({
   // And it goes when the document arrives — a spinner left turning says "wait" for ever.
   await expect.poll(spinners, { timeout: 4000 }).toBe(0);
 });
+
+async function stubSpeechApp(page: Page, delay = 0): Promise<void> {
+  await page.route('**/api/c/*/speech', route => route.fulfill({
+    contentType: 'application/json', body: JSON.stringify({ url: '/voice-test.html' }),
+  }));
+  await page.route('**/voice-test.html', route => route.fulfill({
+    contentType: 'text/html', headers: ARTIFACT_DOCUMENT_HEADERS,
+    body: `<!doctype html><body>waiting<script>
+      setTimeout(() => {
+        window.addEventListener('message', ({data}) => {
+          if (data.type === 'speak') document.body.dataset.spoken = data.text;
+          if (data.type === 'diagnostics-save') parent.postMessage({
+            type: 'diagnostics-saved', requestId: data.requestId,
+            report: {rate: 16000, channels: {}, build: 'fixture'}
+          }, '*');
+        });
+        parent.postMessage({type:'ready',listen:true,diagnostics:true,build:'fixture'}, '*');
+      }, ${delay});
+    </script>`,
+  }));
+}
+
+test('voice: first Read survives a loaded iframe whose module is not ready', async ({ page }) => {
+  const errors = watchErrors(page);
+  await stubApi(page, { history: [{ role: 'assistant', text: 'Read me once.', html: '<p>Read me once.</p>', entryId: 41 }] });
+  await stubSpeechApp(page, 800);
+  await page.goto('/7/');
+  await page.locator('.msg[data-entry="41"] .bubble').click();
+  await page.locator('[data-act="speak"]').click();
+  await expect(page.frameLocator('#speech-host').locator('body')).toHaveAttribute('data-spoken', 'Read me once.');
+  expect(errors).toEqual([]);
+});
+
+test('voice: consent persists across conversations and report saving takes one tap on mobile', async ({ page }) => {
+  const errors = watchErrors(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await stubApi(page);
+  await stubSpeechApp(page);
+  const reports: unknown[] = [];
+  await page.route('**/api/c/*/report?kind=voice-diagnostics', route => {
+    reports.push(route.request().postDataJSON());
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto('/7/');
+  const disclosure = page.locator('#voice-tools summary');
+  const disclosureBounds = await disclosure.boundingBox();
+  expect(disclosureBounds).not.toBeNull();
+  expect(disclosureBounds!.height).toBeGreaterThanOrEqual(44);
+  expect(disclosureBounds!.x + disclosureBounds!.width).toBeLessThanOrEqual(390);
+  await disclosure.click();
+  await page.getByLabel('Save voice diagnostics', { exact: true }).check();
+  await page.goto('/9/');
+  await expect(page.locator('#voice-state')).toHaveText('On');
+  await page.locator('#talk').click();
+  await expect(page.locator('#voice-save')).toBeEnabled();
+  await page.locator('#voice-save').click();
+  await expect(page.locator('#voice-status')).toContainText('Saved');
+  expect(reports.length).toBe(1);
+  const bounds = await page.locator('#voice-save').boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
+  expect(errors).toEqual([]);
+});

@@ -519,3 +519,14 @@ context rather than adding to what surrounds it.
   this design, not part of it.
 - The conversation taking audio as input. If the model ever does, the clip is the thing to hand
   it — but that is a change to the turn's input type, not to this storage.
+
+## Upload endpoint compatibility
+
+The updated WebUI relays every speech clip to `POST /api/c/<conversation>/clip`, and storage
+belongs to the destination conversation, not the app's installation directory.
+
+`/apps/<conversation>/<app>/speech-clip` is retained for previously loaded WebUI pages that
+still use that address, and for listing recordings already stored in app directories. It is
+not the contract for new speech apps: they send clips to their host page, which adds the
+conversation identity. Removing the old write route is a separate compatibility cleanup,
+not a prerequisite for the new relay.

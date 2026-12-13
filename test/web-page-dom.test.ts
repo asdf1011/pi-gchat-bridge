@@ -53,8 +53,10 @@ interface Harness {
   historyRequests: { limit: number; before: number }[];
   /** Every `window.open` the page attempted, as its argument list. */
   opened: unknown[][];
+  /** The page's conversation-opening function, before the window.open new-tab stub replaces it. */
+  openConversation(id: number): void;
   /** Every message the page posted to the speech frame, in order. */
-  spoken: { type: string; text?: string; block?: number; interrupt?: boolean; on?: boolean }[];
+  spoken: { type: string; text?: string; block?: number; interrupt?: boolean; on?: boolean; requestId?: string }[];
   /** Console errors the page produced — an empty list is the pass condition. */
   errors: string[];
   /** Resolve pending microtasks so the page's async work completes. */
@@ -71,6 +73,11 @@ async function loadPage(
   options: {
     pathname?: string;
     conversations?: { conversationId: number; chatKey: string; model: string; name?: string; surface?: string }[];
+    /** Send readiness during navigation, before any load-event wait could install a listener. */
+    speechReadyOnNavigation?: boolean;
+    speechAppOverride?: string;
+    diagnosticsChoice?: 'on' | 'off';
+    voiceReportStatus?: number;
     /** Whether the fake server claims another page exists after this one. */
     more?: boolean;
     /** Persisted filter choice, including an intentional empty selection. */
@@ -147,6 +154,11 @@ async function loadPage(
               configurable: true,
               value: (message: { type: string }) => spoken.push(message),
             });
+            if (options.speechReadyOnNavigation) {
+              win.dispatchEvent(new win.MessageEvent("message", {
+                data: { type: "ready", listen: true }, source: frameWindow as Window,
+              }));
+            }
           }
         },
       });
@@ -187,6 +199,8 @@ async function loadPage(
       }
       (win as unknown as Record<string, unknown>).EventSource = StubEventSource;
 
+      if (options.speechAppOverride) win.localStorage.setItem('pi.talk.app', options.speechAppOverride);
+      if (options.diagnosticsChoice) win.localStorage.setItem('pi.voice.diagnostics.v1', options.diagnosticsChoice);
       // A draft that was saved before a reload, as localStorage would hold it.
       if (options.draft) {
         win.localStorage.setItem(`pi-draft:${options.draft.conversationId}`, options.draft.text);
@@ -325,6 +339,10 @@ async function loadPage(
             ? { ok: false, status, json: async () => ({ ok: false, error: "refused" }) }
             : { ok: true, status, json: async () => ({ ok: true }) };
         }
+        if (url.includes('/report?kind=voice-diagnostics')) {
+          const status = options.voiceReportStatus ?? 204;
+          return { ok: status < 400, status, json: async () => ({}) };
+        }
         // The speech app's address, which talking mode asks for once when it is switched on.
         if (/\/api\/c\/\d+\/speech$/.test(url)) {
           return { ok: true, status: 200, json: async () => ({ url: "/apps/7/webtalk/speech.html" }) };
@@ -339,6 +357,7 @@ async function loadPage(
   // a test assert *which* URL a tab would have opened, which is the part that decides
   // whether an image opens as a picture or as a source page.
   const opened: unknown[][] = [];
+  const openConversation = dom.window.open as unknown as (id: number) => void;
   dom.window.open = ((...args: unknown[]) => {
     opened.push(args);
     return null;
@@ -363,6 +382,7 @@ async function loadPage(
     historyRequests,
     /** Every `window.open` the page attempted, as its argument list. */
     opened,
+    openConversation,
     spoken,
     errors,
     settle,
@@ -3561,7 +3581,7 @@ async function sayReady(h: Harness): Promise<void> {
   assert.ok(frame?.contentWindow, "the speech frame exists before `ready` is sent");
   h.dom.window.dispatchEvent(
     new h.dom.window.MessageEvent("message", {
-      data: { type: "ready", listen: true },
+      data: { type: "ready", listen: true, diagnostics: true, build: 'test-build' },
       source: frame.contentWindow as Window,
     }),
   );
@@ -4040,4 +4060,223 @@ test("a send that fails keeps the message, marked, with a retry", async () => {
   } finally {
     h?.close();
   }
+});
+
+// Directly invoke the real action: jsdom has no innerText/layout, so supply that one browser fact.
+async function readMessage(h: Harness): Promise<void> {
+  const row = h.dom.window.document.querySelector('[data-entry="41"]') as HTMLElement;
+  assert.ok(row);
+  Object.defineProperty(row.querySelector('.bubble'), 'innerText', { value: 'Read me once.', configurable: true });
+  await (h.dom.window as unknown as { speakRow(row: HTMLElement): Promise<void> }).speakRow(row);
+  await h.settle();
+}
+
+test('first Read waits for protocol readiness and needs no second click', async () => {
+  const h = await loadPage({ history: [{ role: 'assistant', text: 'Read me once.', html: '<p>Read me once.</p>', entryId: 41 }] });
+  try {
+    await readMessage(h);
+    assert.equal(spoken(h).length, 0, 'a loaded document is not a listening speech module');
+    await sayReady(h);
+    assert.equal(spoken(h).length, 1);
+    assert.equal(spoken(h)[0]!.text, 'Read me once.');
+    await sayReady(h);
+    assert.equal(spoken(h).length, 1, 'a repeated ready does not repeat Read');
+    assert.equal(listening(h), undefined, 'Read never opens the microphone');
+  } finally { h.close(); }
+});
+
+test('Stop cancels a Read waiting for readiness', async () => {
+  const h = await loadPage({ history: [{ role: 'assistant', text: 'Read me once.', html: '<p>Read me once.</p>', entryId: 41 }] });
+  try {
+    await readMessage(h);
+    await readMessage(h); // same row: Stop
+    await sayReady(h);
+    assert.equal(spoken(h).length, 0);
+  } finally { h.close(); }
+});
+
+test('a ready announcement during iframe navigation is not lost or handled twice', async () => {
+  const h = await loadPage({ speechReadyOnNavigation: true });
+  try {
+    (h.dom.window.document.getElementById('talk') as HTMLElement).click();
+    await h.settle();
+    assert.equal(listening(h), true);
+    assert.equal(h.spoken.filter(message => message.type === 'listen' && message.on).length, 1);
+  } finally { h.close(); }
+});
+
+function diagnosticPosts(h: Harness): Harness['requests'] {
+  return h.requests.filter(request => request.method === 'POST' && request.url.includes('/report?kind=voice-diagnostics'));
+}
+function clipPosts(h: Harness): Harness['requests'] {
+  return h.requests.filter(request => request.method === 'POST' && /\/clip$/.test(request.url));
+}
+function setDiagnostics(h: Harness, on: boolean): void {
+  const toggle = h.dom.window.document.getElementById('voice-diagnostics') as HTMLInputElement;
+  toggle.checked = on;
+  toggle.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+}
+
+test('voice diagnostics are opt-in, persistent, and never open the microphone on their own', async () => {
+  const h = await loadPage();
+  let reopened: Harness | undefined;
+  try {
+    const toggle = h.dom.window.document.getElementById('voice-diagnostics') as HTMLInputElement;
+    assert.equal(toggle.checked, false);
+    setDiagnostics(h, true);
+    assert.equal(h.dom.window.localStorage.getItem('pi.voice.diagnostics.v1'), 'on');
+    assert.equal(h.spoken.length, 0, 'no app or mic is started by opting in');
+    reopened = await loadPage({ pathname: '/8/', diagnosticsChoice: 'on' });
+    assert.equal((reopened.dom.window.document.getElementById('voice-diagnostics') as HTMLInputElement).checked, true);
+    await turnTalkOn(reopened);
+    const configured = reopened.spoken.findIndex(message => message.type === 'diagnostics' && message.on);
+    const listen = reopened.spoken.findIndex(message => message.type === 'listen' && message.on);
+    assert.ok(configured >= 0 && configured < listen, 'consent reaches the app before capture starts');
+  } finally { h.close(); reopened?.close(); }
+});
+
+test('clips need opt-in and an announced identity, use conversation storage, and retain heard metadata', async () => {
+  const h = await loadPage();
+  try {
+    await turnTalkOn(h);
+    const clip = { type: 'clip', clipId: 'first', mic: 'bWlj', ref: 'cmVm', rate: 16000, heard: 'hello',
+      utteranceId: 'utterance-1', index: 1, continued: true, reason: 'capped' }; 
+    await fromSpeech(h, { type: 'clip-start', clipId: 'first' });
+    await fromSpeech(h, clip);
+    assert.equal(clipPosts(h).length, 0);
+    setDiagnostics(h, true);
+    await fromSpeech(h, clip);
+    assert.equal(clipPosts(h).length, 0, 'late pre-consent audio is not accepted');
+    await fromSpeech(h, { type: 'clip-start', clipId: 'second' });
+    await fromSpeech(h, { ...clip, clipId: 'second' });
+    const posts = clipPosts(h);
+    assert.equal(posts.length, 1);
+    assert.match(posts[0]!.url, /api\/c\/7\/clip$/);
+    const envelope = JSON.parse(posts[0]!.body!);
+    assert.equal(envelope.heard, 'hello');
+    assert.equal(envelope.utteranceId, 'utterance-1');
+    assert.equal(envelope.index, 1);
+    assert.equal(envelope.continued, true);
+    assert.equal(envelope.reason, 'capped');
+    assert.equal(h.requests.filter(request => request.url.includes('speech-clip')).length, 0);
+  } finally { h.close(); }
+});
+
+test('one tap saves a correlated diagnostic snapshot and rejects unsolicited replies', async () => {
+  const h = await loadPage({ diagnosticsChoice: 'on' });
+  try {
+    await turnTalkOn(h);
+    const save = h.dom.window.document.getElementById('voice-save') as HTMLButtonElement;
+    assert.equal(save.disabled, false);
+    await fromSpeech(h, { type: 'diagnostics-saved', requestId: 'unsolicited', report: {} });
+    assert.equal(diagnosticPosts(h).length, 0);
+    save.click();
+    assert.equal(save.disabled, true);
+    const request = h.spoken.find(message => message.type === 'diagnostics-save');
+    assert.ok(request?.requestId);
+    await fromSpeech(h, { type: 'diagnostics-saved', requestId: request.requestId, report: { rate: 16000, channels: {} } });
+    assert.equal(diagnosticPosts(h).length, 1);
+    const stored = JSON.parse(diagnosticPosts(h)[0]!.body!);
+    assert.equal(stored.build, 'test-build');
+    assert.equal(stored.report.rate, 16000);
+    assert.match(h.dom.window.document.getElementById('voice-status')!.textContent!, /Saved/);
+    assert.equal(save.disabled, false);
+  } finally { h.close(); }
+});
+
+test('revocation from another tab cancels snapshots and prevents late clips after re-enabling', async () => {
+  const h = await loadPage({ diagnosticsChoice: 'on' });
+  try {
+    await turnTalkOn(h);
+    await fromSpeech(h, { type: 'clip-start', clipId: 'old' });
+    (h.dom.window.document.getElementById('voice-save') as HTMLButtonElement).click();
+    const request = h.spoken.find(message => message.type === 'diagnostics-save')!;
+    h.dom.window.dispatchEvent(new h.dom.window.StorageEvent('storage', { key: 'pi.voice.diagnostics.v1', newValue: 'off' }));
+    assert.equal((h.dom.window.document.getElementById('voice-diagnostics') as HTMLInputElement).checked, false);
+    setDiagnostics(h, true);
+    await fromSpeech(h, { type: 'diagnostics-saved', requestId: request.requestId, report: {} });
+    await fromSpeech(h, { type: 'clip', clipId: 'old', mic: 'bWlj', ref: 'cmVm' });
+    assert.equal(diagnosticPosts(h).length, 0);
+    assert.equal(clipPosts(h).length, 0);
+    assert.ok(h.spoken.some(message => message.type === 'diagnostics' && message.on === false));
+  } finally { h.close(); }
+});
+
+test('a refused diagnostic upload reports failure and can be retried', async () => {
+  const h = await loadPage({ diagnosticsChoice: 'on', voiceReportStatus: 500 });
+  try {
+    await turnTalkOn(h);
+    const save = h.dom.window.document.getElementById('voice-save') as HTMLButtonElement;
+    save.click();
+    const request = h.spoken.find(message => message.type === 'diagnostics-save')!;
+    await fromSpeech(h, { type: 'diagnostics-saved', requestId: request.requestId, report: {} });
+    assert.match(h.dom.window.document.getElementById('voice-status')!.textContent!, /Could not save.*500/);
+    assert.equal(save.disabled, false);
+  } finally { h.close(); }
+});
+
+test('a cross-origin speech override still loads and can acknowledge Read', async () => {
+  const h = await loadPage({ speechAppOverride: 'https://speech.example/speech.html',
+    history: [{ role: 'assistant', text: 'Read me once.', html: '<p>Read me once.</p>', entryId: 41 }] });
+  try {
+    await readMessage(h);
+    const iframe = h.dom.window.document.getElementById('speech-host') as HTMLIFrameElement;
+    assert.equal(iframe.src, 'https://speech.example/speech.html');
+    await sayReady(h);
+    assert.equal(spoken(h)[0]?.text, 'Read me once.');
+  } finally { h.close(); }
+});
+
+test('opening another conversation clears a cancelled save status and rejects its late reply', async () => {
+  const h = await loadPage({ diagnosticsChoice: 'on' });
+  try {
+    await turnTalkOn(h);
+    (h.dom.window.document.getElementById('voice-save') as HTMLButtonElement).click();
+    const request = h.spoken.find(message => message.type === 'diagnostics-save')!;
+    assert.match(h.dom.window.document.getElementById('voice-status')!.textContent!, /Saving/);
+    h.openConversation(8);
+    await h.settle();
+    assert.equal(h.dom.window.document.getElementById('voice-status')!.textContent, '');
+    await fromSpeech(h, { type: 'diagnostics-saved', requestId: request.requestId, report: {} });
+    assert.equal(diagnosticPosts(h).length, 0);
+    assert.equal(h.dom.window.document.getElementById('voice-status')!.textContent, '');
+  } finally { h.close(); }
+});
+
+test('Read events keep a page-relative clock and survive switching talking mode on', async () => {
+  const h = await loadPage({ diagnosticsChoice: 'on',
+    history: [{ role: 'assistant', text: 'Read me once.', html: '<p>Read me once.</p>', entryId: 41 }] });
+  try {
+    await readMessage(h);
+    await sayReady(h);
+    await turnTalkOn(h);
+    (h.dom.window.document.getElementById('voice-save') as HTMLButtonElement).click();
+    const request = h.spoken.find(message => message.type === 'diagnostics-save')!;
+    await fromSpeech(h, { type: 'diagnostics-saved', requestId: request.requestId, report: {} });
+    const report = JSON.parse(diagnosticPosts(h)[0]!.body!);
+    assert.equal(report.eventClock.source, 'host-page');
+    assert.equal(report.eventClock.timeOrigin, h.dom.window.performance.timeOrigin);
+    const events = report.events as { name: string; atMs: number; t?: number }[];
+    const read = events.findIndex(event => event.name === 'read');
+    const mode = events.findIndex(event => event.name === 'requested');
+    assert.ok(read >= 0 && mode > read, 'enabling Talk preserves the preceding Read');
+    assert.equal(events.filter(event => event.name === 'stop').length, 0, 'first Read does not invent a Stop event');
+    assert.ok(events.every(event => Number.isFinite(event.atMs) && event.atMs >= 0 && event.t === undefined));
+    assert.ok(events.slice(1).every((event, i) => event.atMs >= events[i]!.atMs));
+  } finally { h.close(); }
+});
+
+test('opting out sends speech as settled ordinary text without audio provenance', async () => {
+  const h = await loadPage();
+  try {
+    await turnTalkOn(h);
+    await fromSpeech(h, { type: 'heard', text: 'words without a recording', clipId: 'ignored-while-off' });
+    const posts = h.requests.filter(request => request.method === 'POST' && /\/message$/.test(request.url));
+    assert.equal(posts.length, 1);
+    const message = JSON.parse(posts[0]!.body!);
+    assert.equal(message.text, 'words without a recording');
+    assert.equal('clipId' in message, false);
+    assert.equal(h.dom.window.document.querySelectorAll('.msg.me.unsettled').length, 0);
+    assert.equal(clipPosts(h).length, 0);
+  } finally { h.close(); }
 });

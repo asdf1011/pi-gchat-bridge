@@ -773,6 +773,7 @@ export async function handleWebRequest(
       clipId?: unknown; from?: unknown; to?: unknown; seconds?: unknown;
       mic?: unknown; ref?: unknown; encoding?: unknown; rate?: unknown;
       delayMs?: unknown; delayLocked?: unknown; heard?: unknown;
+      utteranceId?: unknown; index?: unknown; continued?: unknown; reason?: unknown;
     };
     try {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -788,6 +789,14 @@ export async function handleWebRequest(
       return true;
     }
 
+    // Optional provenance must not cost the recording: normalize each absent or unrecognized
+    // field to null while retaining the audio and the other fields that do parse. Unlike clipId,
+    // these values are metadata only, never filesystem paths.
+    const utteranceId = typeof body.utteranceId === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(body.utteranceId)
+      ? body.utteranceId : null;
+    const index = typeof body.index === "number" && Number.isSafeInteger(body.index) && body.index >= 0 ? body.index : null;
+    const continued = typeof body.continued === "boolean" ? body.continued : null;
+    const reason = typeof body.reason === "string" && ["finished", "capped", "stopped"].includes(body.reason) ? body.reason : null;
     const base = nodePath.join(dir, "clips", clipId);
     try {
       fs.mkdirSync(base, { recursive: true });
@@ -795,6 +804,7 @@ export async function handleWebRequest(
       fs.writeFileSync(nodePath.join(base, "ref.flac"), Buffer.from(body.ref, "base64"));
       fs.writeFileSync(nodePath.join(base, "clip.json"), JSON.stringify({
         clipId,
+        utteranceId, index, continued, reason,
         conversationId: Number(conv),
         app,
         receivedAt: new Date(now).toISOString(),
@@ -1332,9 +1342,9 @@ export async function handleWebRequest(
       res.end(JSON.stringify({ ok: false, error: "no such conversation" }));
       return true;
     }
-    // Small: a report describes a failure, and the page bounds the timeline inside it. Refused
-    // rather than truncated -- half a report is a report that lies.
-    const body = await readBody(req, 8 * 1024);
+    // Ordinary reports carry a short timeline. An explicit voice snapshot also carries up to
+    // thirty seconds of four lossless channels; keep that larger budget scoped to this kind.
+    const body = await readBody(req, kind === "voice-diagnostics" ? 8 * 1024 * 1024 : 8 * 1024);
     if (body === null) {
       res.writeHead(413, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: false, error: "report too large" }));

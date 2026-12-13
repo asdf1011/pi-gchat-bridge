@@ -771,6 +771,19 @@
      Deliberately larger than a header control. It is the one thing on the page that says the mode
      is on *and* which half of it you are in — speaking, listening, hearing — and at header size a
      reader could not tell from across the room whether the microphone was live. */
+  #voice-tools { display: flex; align-items: start; flex-wrap: wrap; gap: .5rem;
+    /* Leave the right edge to the floating pause/resume control. */
+    padding: .35rem 4.2rem .35rem .75rem; border-bottom: 1px solid #8883; font-size: .8rem; }
+  #voice-tools details { flex: 1; min-width: 8rem; }
+  #voice-tools summary { cursor: pointer; display: flex; align-items: center; gap: .25rem; min-height: 44px; padding: .35rem 0; }
+  #voice-tools summary::before { content: '▸'; }
+  #voice-tools details[open] summary::before { content: '▾'; }
+  #voice-tools label { display: flex; align-items: center; gap: .5rem; min-height: 44px; }
+  #voice-tools input { width: 1.1rem; height: 1.1rem; }
+  #voice-tools p { margin: .25rem 0; max-width: 36rem; }
+  #voice-status { flex-basis: 100%; }
+  #voice-status:empty { display: none; }
+  #voice-save { min-height: 44px; }
   #talk-indicator { position: fixed; top: 3.1rem; right: .9rem; z-index: 40;
     display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
     /* `padding: 0` matters: a button's default padding shrank the flex child to a sliver, which
@@ -1244,6 +1257,19 @@
     </button>
     <button id="artifacts-toggle" title="Files this conversation wrote" hidden aria-label="Artifacts">🗂</button>
   </header>
+  <div id="voice-tools">
+    <details>
+      <summary>Voice diagnostics: <span id="voice-state">Off</span></summary>
+      <label><input id="voice-diagnostics" type="checkbox">Save voice diagnostics</label>
+      <p>Remembered in this browser. While the microphone is open, saves voice clips automatically
+         and keeps the last 30 seconds for a one-tap report. This does not open the microphone.</p>
+      <p>Reports include room audio and playback signals. Switching off clears the unsaved buffer;
+         files already saved on the server remain until deleted. Speech still sends as text,
+         but without a recording to check later.</p>
+    </details>
+    <button id="voice-save" type="button" hidden disabled>Save last 30s</button>
+    <span id="voice-status" role="status" aria-live="polite"></span>
+  </div>
   <form id="search-bar" hidden role="search">
     <input id="search-text" type="search" placeholder="Search past conversations…"
            aria-label="Search past conversations" autocomplete="off">
@@ -2174,8 +2200,11 @@ function syncMessageActions() {
   // Mirror the row: an assistant message reads "pi 10:46 [Copy] [Read]", and one of yours reads
   // "[Copy] [Read] 10:46" — the buttons sit on the side the message hangs from, so they never
   // point back into the middle of the transcript.
-  if (row.classList.contains('me')) meta.prepend(messageActions);
-  else meta.append(messageActions);
+  // Focusing Read during pointerdown must not detach its button before click is dispatched.
+  if (messageActions.parentElement !== meta) {
+    if (row.classList.contains('me')) meta.prepend(messageActions);
+    else meta.append(messageActions);
+  }
   refreshSpeakAction();
 }
 
@@ -2238,22 +2267,34 @@ async function speakRow(row) {
     stopReading();
     return;
   }
-  const frame = await ensureSpeechFrame();
-  if (frame === null) return;
   stopReading();
   speechEntry = entry;
   speechTarget = row.querySelector('.bubble');
-  speechFrame.contentWindow.postMessage(
-    { type: 'speak', text, block: (speechBlock += 1), interrupt: true },
-    '*',
-  );
-
+  const request = { text, entry };
+  pendingRead = request;
   refreshSpeakAction();
+  const frame = await ensureSpeechFrame();
+  if (pendingRead !== request) return; // stopped or replaced while discovering the app
+  if (frame === null) { stopReading(); return; }
+  playPendingRead();
+}
+
+/** A document load is not protocol readiness; keep the first click until the app can hear it. */
+function playPendingRead() {
+  if (!speechReady || pendingRead === undefined) return;
+  const { text, entry } = pendingRead;
+  pendingRead = undefined;
+  recordTalkEvent('read', entry);
+  speechFrame.contentWindow.postMessage(
+    { type: 'speak', text, block: (speechBlock += 1), interrupt: true }, '*');
 }
 
 /** Stop whatever is being read, and forget where it was being shown. */
 function stopReading() {
-  if (speechEntry === undefined && speechTarget === undefined) return;
+  if (pendingRead !== undefined || speechEntry !== undefined || talk.classList.contains('speaking') || talkPaused) {
+    recordTalkEvent('stop', 'requested');
+  }
+  pendingRead = undefined;
   speechFrame?.contentWindow?.postMessage({ type: 'stop' }, '*');
   speechEntry = undefined;
   speechTarget = undefined;
@@ -2479,6 +2520,8 @@ async function loadHistory() {
 }
 
 function open(id) {
+  cancelDiagnosticRequest();
+  voiceStatus.textContent = '';
   if (source) source.close();
   if (catchUpTimer) {
     clearTimeout(catchUpTimer);
@@ -2807,33 +2850,125 @@ let speechFrame;
  * so that is what the control waits for.
  */
 let speechReady = false;
+let speechDiagnosticsSupported = false;
+let speechBuild = '';
+const VOICE_DIAGNOSTICS_KEY = 'pi.voice.diagnostics.v1';
+let voiceDiagnostics = false;
+try { voiceDiagnostics = localStorage.getItem(VOICE_DIAGNOSTICS_KEY) === 'on'; } catch { /* off */ }
+const voiceToggle = document.getElementById('voice-diagnostics');
+const voiceSave = document.getElementById('voice-save');
+const voiceStatus = document.getElementById('voice-status');
+const clipConversations = new Map();
+const voiceUploads = new Set();
+let diagnosticRequest;
+let diagnosticSequence = 0;
+
+function paintVoiceDiagnostics() {
+  voiceToggle.checked = voiceDiagnostics;
+  document.getElementById('voice-state').textContent = voiceDiagnostics ? 'On' : 'Off';
+  voiceSave.hidden = !voiceDiagnostics;
+  voiceSave.disabled = !voiceDiagnostics || !speechReady || !speechDiagnosticsSupported || !current || !!diagnosticRequest;
+  voiceSave.title = !speechReady ? 'Start talking mode first' :
+    !speechDiagnosticsSupported ? 'This speech app needs the diagnostics update' : 'Save a voice problem to this conversation';
+}
+
+function cancelDiagnosticRequest() {
+  if (!diagnosticRequest) return;
+  clearTimeout(diagnosticRequest.timer);
+  diagnosticRequest.controller.abort();
+  diagnosticRequest = undefined;
+  paintVoiceDiagnostics();
+}
+
+function setVoiceDiagnostics(on, persist = true) {
+  voiceDiagnostics = on;
+  let remembered = true;
+  if (persist) {
+    try { localStorage.setItem(VOICE_DIAGNOSTICS_KEY, on ? 'on' : 'off'); }
+    catch { remembered = false; }
+  }
+  if (!on) {
+    cancelDiagnosticRequest();
+    for (const controller of voiceUploads) controller.abort();
+    voiceUploads.clear();
+    clipConversations.clear();
+    pendingClipId = '';
+  }
+  if (speechReady) speechFrame.contentWindow.postMessage({ type: 'diagnostics', on }, '*');
+  voiceStatus.textContent = on
+    ? (remembered ? 'Enabled in this browser.' : 'Enabled for this tab only: browser storage is unavailable.')
+    : 'Off. Unsaved audio cleared; previously saved files are unchanged.';
+  paintVoiceDiagnostics();
+}
+voiceToggle.addEventListener('change', () => setVoiceDiagnostics(voiceToggle.checked));
+window.addEventListener('storage', (event) => {
+  if (event.key === VOICE_DIAGNOSTICS_KEY || event.key === null) {
+    setVoiceDiagnostics(event.key === null ? false : event.newValue === 'on', false);
+  }
+});
+voiceSave.addEventListener('click', () => {
+  if (voiceSave.disabled) return;
+  const requestId = `${Date.now()}-${++diagnosticSequence}`;
+  const request = { requestId, conversationId: current, events: talkEvents.slice(),
+    controller: new AbortController(), timer: undefined };
+  diagnosticRequest = request;
+  request.timer = setTimeout(() => {
+    if (diagnosticRequest !== request) return;
+    cancelDiagnosticRequest();
+    voiceStatus.textContent = 'No report received. Try Save last 30s again.';
+  }, 30_000);
+  voiceStatus.textContent = 'Saving recent voice diagnostics…';
+  paintVoiceDiagnostics();
+  speechFrame.contentWindow.postMessage({ type: 'diagnostics-save', requestId }, '*');
+});
+
+async function receiveVoiceDiagnostics(data) {
+  const request = diagnosticRequest;
+  if (!voiceDiagnostics || !request || request.uploading || data.requestId !== request.requestId || current !== request.conversationId) return;
+  if (data.type === 'diagnostics-error') {
+    cancelDiagnosticRequest();
+    voiceStatus.textContent = `Could not save: ${String(data.message ?? 'capture failed')}`;
+    return;
+  }
+  request.uploading = true;
+  try {
+    if (!data.report || typeof data.report !== 'object' || Array.isArray(data.report)) throw new Error('invalid capture');
+    const body = JSON.stringify({ kind: 'voice-diagnostics', at: new Date().toISOString(),
+      requestId: request.requestId, speechUrl: speechFrame.src, build: speechBuild,
+      eventClock: { source: 'host-page', timeOrigin: performance.timeOrigin },
+      events: request.events, report: data.report });
+    if (new Blob([body]).size > 8 * 1024 * 1024) throw new Error('report exceeds 8 MiB');
+    const response = await apiFetch(rel(`api/c/${request.conversationId}/report?kind=voice-diagnostics`), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      signal: request.controller.signal,
+    });
+    if (!response.ok) throw new Error(`server refused report (${response.status})`);
+    if (diagnosticRequest === request) voiceStatus.textContent = 'Saved to this conversation’s reports.';
+  } catch (error) {
+    if (diagnosticRequest === request) voiceStatus.textContent = `Could not save: ${String(error?.message ?? error)}`;
+  } finally {
+    if (diagnosticRequest === request) cancelDiagnosticRequest();
+  }
+}
+paintVoiceDiagnostics();
 /** Set while the frame is loading and the app has not announced itself yet. */
 let speechLoading = false;
 /** Fires if `ready` never arrives, so a dead frame cannot leave the control disabled forever. */
 let speechReadyTimer;
 /** How long to wait for the app before treating it as broken. Generous: it is a cold model cache. */
 const SPEECH_READY_MS = 20_000;
-/**
- * What talking mode has done so far, in order, and when.
- *
- * A failure with no history says only *that* it broke. The question worth asking is where in the
- * sequence -- did the model never load, or load and then the microphone be refused -- and the page
- * already receives every message needed to answer it. This is that stream, kept.
- *
- * `t` is milliseconds since talking was switched on, on `performance.now()`. One clock, monotonic,
- * and measured where the failure was observed; the app's times are page-relative too, but two
- * clocks in one report is how you get an argument about causality instead of a diagnosis.
+/** Voice events, including one-off Read, on the host page's monotonic clock.
+ * Keep them across mode switches: turning on Talk must not erase a preceding failed Read.
+ * Reports include performance.timeOrigin so this clock is distinguishable from the iframe's.
  */
-let talkEvents = [];
-/** When talking was last switched on. The origin for every `t`, so the numbers stay readable. */
-let talkStartedAt = 0;
+const talkEvents = [];
 /**
  * Bounded on purpose: a session left in talking mode for an hour would otherwise collect an entry
  * per echo-canceller announcement. The last forty before a failure are the ones that explain it.
  */
 const TALK_EVENTS_MAX = 40;
 function recordTalkEvent(name, detail) {
-  talkEvents.push({ t: Math.round(performance.now() - talkStartedAt), name, detail: detail == null ? '' : String(detail) });
+  talkEvents.push({ atMs: Math.round(performance.now()), name, detail: detail == null ? '' : String(detail) });
   if (talkEvents.length > TALK_EVENTS_MAX) talkEvents.shift();
 }
 /** The ranges being highlighted, in reading order, and what they were collected from. */
@@ -3093,8 +3228,8 @@ function reportFailure(kind, detail) {
       body: JSON.stringify({
         message,
         tooltip: talk.title,
-        // Wall clock for "when"; `t` in the events is for "how long after what".
         at: new Date().toISOString(),
+        eventClock: { source: 'host-page', timeOrigin: performance.timeOrigin },
         talkOn,
         speechUrl: speechFrame?.src ?? '',
         readyMs: SPEECH_READY_MS,
@@ -3117,6 +3252,7 @@ function speechNeverStarted() {
   paintTalkReady();
   talk.classList.add('failed');
   talk.title = 'Speech app did not start';
+  if (speechFrame) speechFrame.dataset.loaded = 'false'; // the next click may retry the load
   indicator?.classList.add('failed');
   // The failure replaces the spinner on the indicator rather than sitting under it: a spinner that
   // never stops is the loading state that lies, and `failed` is painted on the same element.
@@ -3125,6 +3261,7 @@ function speechNeverStarted() {
   // The last event says where it stalled: `loading` and nothing else means the frame never loaded
   // at all; `starting: loading models` means it started and then stalled in the download. Those
   // are different bugs that the icon alone cannot tell apart.
+  stopReading();
   reportFailure('talk-no-ready', { message: `no ready within ${SPEECH_READY_MS} ms` });
 }
 
@@ -3136,10 +3273,7 @@ function speechNeverStarted() {
  */
 async function setTalking(on) {
   talkOn = on;
-  // A fresh timeline per session: `t` is relative to when this mode was switched on, so a second
-  // session must not continue the first's numbers, and a stale array would describe a failure that
-  // already happened.
-  if (on) { talkStartedAt = performance.now(); talkEvents = []; recordTalkEvent('requested', 'talk on'); }
+  recordTalkEvent('requested', on ? 'talk on' : 'talk off');
   talk.setAttribute('aria-pressed', on ? 'true' : 'false');
   talk.classList.remove('failed');
   talk.title = on ? 'Stop reading answers aloud' : 'Read answers aloud';
@@ -3172,14 +3306,21 @@ async function setTalking(on) {
     if (speechReady) speechFrame?.contentWindow?.postMessage({ type: 'listen', on: false }, '*');
     return;
   }
-  await ensureSpeechFrame();
+  const wasReady = speechReady;
+  const frame = await ensureSpeechFrame();
+  if (!talkOn) return;
+  if (frame === null) {
+    await setTalking(false);
+    reportFailure('talk-no-app', { message: 'No speech app is configured for this conversation' });
+    return;
+  }
   // An already-loaded frame does not announce itself again — it only says `ready` once, when its
   // module runs. So switching the mode back on has to hand over here, or the second "on" is silent:
   // the frame is loaded, nothing calls through, and the mode looks on with no microphone. The
   // first load takes the other path, where `ready` calls this once the app can hear it.
-  if (speechReady) {
+  if (wasReady) {
     afterSpeechFrame();
-  } else {
+  } else if (!speechReady) {
     // Still starting. `ready` calls `afterSpeechFrame` when it arrives; both controls say so.
     speechLoading = true;
     paintTalkReady();
@@ -3227,24 +3368,23 @@ async function setTalking(on) {
  * streams being separate.
  */
 async function relayClip(data) {
-  if (!current) return;
-  // Where the app lives, from the frame that sent this: `/apps/<conversation>/<app>/speech.html`.
-  // The conversation in the path is the *app's*, which is not the conversation being spoken into.
-  const src = speechFrame?.getAttribute('src') ?? '';
-  const app = /\/apps\/\d+\/([^/]+)\//.exec(src)?.[1] ?? '';
-  // The built talking-mode app is reached at `/talk/`, which has no conversation segment -- so it
-  // is not an app of this conversation and cannot be addressed as one. The conversation-level
-  // route exists for that case; falling through to it is what stops every clip being dropped
-  // before it is sent, which is what happened while only the app-scoped route existed.
-  const url = app === ''
-    ? rel(`api/c/${current}/clip`)
-    : rel(`apps/${current}/${encodeURIComponent(app)}/speech-clip`);
+  if (!voiceDiagnostics) return;
+  const conversationId = clipConversations.get(String(data.clipId ?? ''));
+  if (!conversationId) return;
+  clipConversations.delete(String(data.clipId ?? '')); // consume once, including during an upload
+  const url = rel(`api/c/${conversationId}/clip`);
+  const controller = new AbortController();
+  voiceUploads.add(controller);
   try {
     const response = await apiFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         clipId: data.clipId,
+        utteranceId: data.utteranceId,
+        index: data.index,
+        continued: data.continued,
+        reason: data.reason,
         from: data.from,
         to: data.to,
         seconds: data.seconds,
@@ -3257,18 +3397,26 @@ async function relayClip(data) {
         rate: data.rate,
         delayMs: data.delayMs,
         delayLocked: data.delayLocked,
+        heard: data.heard,
       }),
+      signal: controller.signal,
     });
+    if (response.ok) recordTalkEvent('clip-saved', data.clipId);
     if (!response.ok) {
       // Not retried -- a retry loop against a server that is refusing costs the session -- but
       // reported, because the alternative is a clip that is silently not there and an analysis
       // that cannot be done for a reason nobody can recover afterwards.
+      if (voiceDiagnostics) voiceStatus.textContent = `Voice clip could not be saved (${response.status}). Try Save last 30s.`;
       reportFailure('talk-clip-refused', { message: `server refused clip: ${response.status}` });
       console.warn(`clip ${data.clipId}: the server refused it (${response.status})`);
     }
   } catch (error) {
-    reportFailure('talk-clip-refused', { message: `clip upload failed: ${String(error?.message ?? error)}` });
-    console.warn(`clip ${data.clipId}: ${String(error)}`);
+    if (!controller.signal.aborted) {
+      reportFailure('talk-clip-refused', { message: `clip upload failed: ${String(error?.message ?? error)}` });
+      console.warn(`clip ${data.clipId}: ${String(error)}`);
+    }
+  } finally {
+    voiceUploads.delete(controller);
   }
 }
 
@@ -3359,179 +3507,163 @@ async function ensureSpeechFrame() {
   if (speechFrame === undefined) speechFrame = document.getElementById('speech-host');
   if (speechFrame === null) return null;
   if (speechFrame.dataset.loaded === 'true') return speechFrame;
-  if (speechFrameLoading !== undefined) {
-    await speechFrameLoading;
-    return speechFrame;
-  }
+  if (speechFrameLoading !== undefined) return speechFrameLoading;
   speechFrameLoading = (async () => {
     const url = await talkAppUrl();
-    if (url === '') return;
-    // A cross-origin app would be framed but never *isolated*, so its wasm pthread build could
-    // not start and it would fail with no audio and no error. The discovered URL is same-origin
-    // for exactly this reason; an override is the only way to get here otherwise.
+    if (url === '') return null;
+    // Keep the operator's override: postMessage works cross-origin, although a WASM app that
+    // needs SharedArrayBuffer also needs isolation and may require same-origin hosting.
     try {
       if (new URL(url, location.href).origin !== location.origin) {
-        console.warn(
-          'speech: ' + url + ' is cross-origin, so it will not be cross-origin isolated and a ' +
-          'wasm app that needs SharedArrayBuffer will fail to start. Serve the app from this ' +
-          'origin (/apps/…) instead.',
-        );
+        console.warn('speech: cross-origin app; if WASM isolation fails, serve it from this origin (/apps/…) instead.');
       }
-    } catch { /* not a URL: the frame will simply fail to load */ }
-    // The document has to exist before anything is posted to it: `src` only starts a
-    // navigation, and a message sent now goes to the frame's *initial* empty document and is
-    // thrown away when the real one replaces it. That is how "read this message" loaded the
-    // model and then said nothing.
-    //
-    // Waiting on the frame's own location, not on `readyState`: `about:blank` reports
-    // "complete" immediately, so the obvious guard passes before the navigation has begun.
-    const target = new URL(url, location.href).href;
-    if (speechFrame.src === '' || speechFrame.src === 'about:blank') {
-      speechLoading = true;
-      paintTalkReady();
-      // The other bracket of the timeline. With `ready` below, it is what separates "never loaded"
-      // from "loaded and then stalled" -- which `talk-no-ready` otherwise cannot tell apart.
-      recordTalkEvent('loading', url);
-      // A frame that never announces itself is broken, not slow. Time out into `failed` rather than
-      // leaving the control disabled — "still loading" forever is indistinguishable from a hang.
-      clearTimeout(speechReadyTimer);
-      speechReadyTimer = setTimeout(speechNeverStarted, SPEECH_READY_MS);
-      // A browser does not care, but a test that loads this page under jsdom does: a pending
-      // 20-second timer is a live handle, and 114 tests each leaving one holds the process open
-      // long after the last assertion has run. `unref` says the timer must not be a reason to
-      // keep running -- it still fires, it just does not keep the loop alive.
-      speechReadyTimer?.unref?.();
-      speechFrame.src = url;
-    }
-    const deadline = Date.now() + 20_000;
-    while (Date.now() < deadline) {
-      const href = speechFrame.contentWindow?.location?.href ?? '';
-      if (href.startsWith(target) && speechFrame.contentDocument?.readyState === 'complete') break;
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-    // `same-origin` frames inherit this page's isolation, which is what makes the app's wasm
-    // threads work at all; the protocol carries no secrets, so a wildcard target is honest here.
-    window.addEventListener('message', (event) => {
-      if (event.source !== speechFrame.contentWindow) return;
-      const data = event.data;
-      if (data === null || typeof data !== 'object') return;
-      // The app's own word that its microphone half is listening for `listen`. This is the moment
-      // the mode can actually be told anything, so it is both the point the control becomes usable
-      // and the point a pending "turn the mode on" is finally sent.
-      if (data.type === 'ready') {
-        speechReady = true;
-        speechLoading = false;
-        recordTalkEvent('ready', '');
-        clearTimeout(speechReadyTimer);
-        speechReadyTimer = undefined;
-        talk.classList.remove('failed');
-        paintTalkReady();
-        // The spinner comes off the indicator here, because this is the moment it can hear. A
-        // repaint rather than a removal: `showIndicator` is the only thing that decides which
-        // state the indicator is in, and clearing one class here would leave the other two to be
-        // set by whoever happened to run next.
-        if (talkOn) showIndicator(true);
-        if (talkOn) afterSpeechFrame();
-        return;
-      }
-      if (data.type === 'models') applyModelOptions(data);
-      if (data.type === 'word') highlightWord(Number(data.index));
-      if (data.type === 'started') setSpeaking(true);
-      if (data.type === 'end') {
-        setSpeaking(false);
-        clearHighlight();
-        // Whatever was being read has finished, so the bar goes back to offering to read.
-        speechEntry = undefined;
-        speechTarget = undefined;
-        refreshSpeakAction();
-      }
-      // The microphone's own state, which the app reports rather than this page assuming. `on` is
-      // sent again for every turn (`turn 3: samples …`) as diagnostics, so the state is only taken
-      // from `starting` and `off`; the turn-shaped detail lines leave it alone.
-      if (data.type === 'listening') {
-        // Every milestone the app reports, kept for the report and dropped otherwise: `detail` is
-        // the only place it says which step it reached ("loading models", "opening the
-        // microphone"), and the page used to read `state` and throw that away.
-        recordTalkEvent('listening', data.detail ? `${data.state}: ${data.detail}` : data.state);
-        if (data.state === 'starting') setMicState('off');
-        else if (data.state === 'off') setMicState('off');
-        // A bare `on` with no turn detail is the device being opened: that is the waiting state.
-        // Diagnostic `on`s carry a `turn N:` detail and describe a turn, not the device.
-        else if (data.state === 'on' && !/^turn \d+:/.test(String(data.detail ?? ''))) {
-          setMicState('waiting');
-        }
-        return;
-      }
-      // Speech the app detected, and is now transcribing: the reader is being heard, which is a
-      // different thing from the page talking, and wants a different colour.
-      if (data.type === 'speech-start') {
-        setMicState('hearing');
-        return;
-      }
-      if (data.type === 'speech-end') {
-        if (micState === 'hearing') setMicState('waiting');
-        return;
-      }
-      if (data.type === 'heard') {
-        // The transcript has been handed over, so the microphone is back to waiting. Set before
-        // submitting: submitting resets the composer and may start a turn this page then speaks.
-        if (micState === 'hearing') setMicState('waiting');
-        // The clip this turn came from, so the message can name its audio. May be an id whose
-        // bytes have not arrived yet -- the two streams run on their own clocks, and a message
-        // that waited for its audio would be a message delayed by an upload.
-        pendingClipId = String(data.clipId ?? '') || pendingClipId;
-        submitHeard(data.text);
-        return;
-      }
-      if (data.type === 'clip') {
-        // The audio for a turn that has already happened. Relayed, not interpreted: this page
-        // knows the conversation and the app knows the audio, and the server needs both.
-        void relayClip(data);
-        return;
-      }
-      if (data.type === 'clip-start') {
-        // Minted by the app at speech detection, before either stream can refer to it.
-        pendingClipId = String(data.clipId ?? '');
-        recordTalkEvent('clip-start', data.clipId);
-        return;
-      }
-      // The audio for a turn that already happened failed to encode. The words went; the evidence
-      // did not. Nothing the reader can act on, so no red icon -- but exactly the silence this
-      // report channel exists to end, because otherwise it is indistinguishable from "no audio was
-      // recorded at all", which is what a detector failure should look like.
-      if (data.type === 'clip-error') {
-        reportFailure('talk-clip-error', { message: String(data.message ?? 'clip encoding failed') });
-        console.warn(`clip ${data.clipId}: ${String(data.message)}`);
-        return;
-      }
-      // Two names for one thing. `error` is the speaking half failing; `listen-error` is the
-      // microphone half. Both mean the mode is not doing what its icon claims, so both are shown
-      // the same way — `listen-error` used to match nothing here and a refused microphone was
-      // reported to a page that never read it, which reads exactly like a mode that works.
-      if (data.type === 'error' || data.type === 'listen-error') {
-        const failing = data.type === 'listen-error' ? 'Microphone' : 'Speech';
-        // A microphone that animates while nothing is audible is worse than no icon: say so.
-        if (data.type === 'error') setSpeaking(false);
-        else { setMicState('off'); }
-        talk.classList.add('failed');
-        talk.title = `${failing} failed: ${String(data.message ?? 'unknown error')}`;
-        indicator?.classList.add('failed');
-        refreshIndicatorLabel();
-        // The icon already says so; the report is what makes it findable afterwards, because a
-        // tooltip lives only until the next `ready` or a toggle.
-        reportFailure(data.type === 'listen-error' ? 'talk-listen-error' : 'talk-error', data);
-        console.warn(`speech app ${data.type}:`, data.message);
-      }
-    });
+    } catch { /* a bad override will fail the readiness deadline */ }
+    speechLoading = true;
+    paintTalkReady();
+    recordTalkEvent('loading', url);
+    clearTimeout(speechReadyTimer);
+    speechReadyTimer = setTimeout(speechNeverStarted, SPEECH_READY_MS);
+    speechReadyTimer?.unref?.();
+    // The host listener is already installed. Neither a fast ready nor a slow module import
+    // can race document.onload: that event says nothing about the speech protocol.
+    speechFrame.dataset.loaded = 'true';
+    speechFrame.src = url;
+    return speechFrame;
   })();
-  try { await speechFrameLoading; } finally { speechFrameLoading = undefined; }
-  if (speechFrame.src !== '') speechFrame.dataset.loaded = 'true';
-  // Deliberately *not* `afterSpeechFrame()`: the document being loaded says nothing about whether
-  // `listen.js` has registered the listener that answers `listen`. The app says `ready` when it
-  // has, and that message is what calls through — so there is one moment the mode can start, and
-  // it is the one the app chose. A frame that never gets there is reported rather than assumed.
-  return speechFrame;
+  try { return await speechFrameLoading; } finally { speechFrameLoading = undefined; }
 }
+
+window.addEventListener('message', (event) => {
+  if (!speechFrame || event.source !== speechFrame.contentWindow) return;
+  const data = event.data;
+  if (data === null || typeof data !== 'object') return;
+  // The app's own word that its microphone half is listening for `listen`. This is the moment
+  // the mode can actually be told anything, so it is both the point the control becomes usable
+  // and the point a pending "turn the mode on" is finally sent.
+  if (data.type === 'ready') {
+    if (speechReady) return;
+    speechReady = true;
+    speechFrame.dataset.loaded = 'true';
+    speechDiagnosticsSupported = data.diagnostics === true;
+    speechBuild = String(data.build ?? '');
+    speechFrame.contentWindow.postMessage({ type: 'diagnostics', on: voiceDiagnostics }, '*');
+    paintVoiceDiagnostics();
+    speechLoading = false;
+    recordTalkEvent('ready', '');
+    clearTimeout(speechReadyTimer);
+    speechReadyTimer = undefined;
+    talk.classList.remove('failed');
+    paintTalkReady();
+    // The spinner comes off the indicator here, because this is the moment it can hear. A
+    // repaint rather than a removal: `showIndicator` is the only thing that decides which
+    // state the indicator is in, and clearing one class here would leave the other two to be
+    // set by whoever happened to run next.
+    if (talkOn) showIndicator(true);
+    if (talkOn) afterSpeechFrame();
+    playPendingRead();
+    return;
+  }
+  if (data.type === 'diagnostics-saved' || data.type === 'diagnostics-error') {
+    void receiveVoiceDiagnostics(data);
+    return;
+  }
+  if (['started', 'end', 'speech-start', 'speech-end', 'spoken-into'].includes(data.type)) {
+    recordTalkEvent(data.type, data.at ?? '');
+  }
+  if (data.type === 'models') applyModelOptions(data);
+  if (data.type === 'word') highlightWord(Number(data.index));
+  if (data.type === 'started') setSpeaking(true);
+  if (data.type === 'end') {
+    setSpeaking(false);
+    clearHighlight();
+    // Whatever was being read has finished, so the bar goes back to offering to read.
+    speechEntry = undefined;
+    speechTarget = undefined;
+    refreshSpeakAction();
+  }
+  // The microphone's own state, which the app reports rather than this page assuming. `on` is
+  // sent again for every turn (`turn 3: samples …`) as diagnostics, so the state is only taken
+  // from `starting` and `off`; the turn-shaped detail lines leave it alone.
+  if (data.type === 'listening') {
+    // Every milestone the app reports, kept for the report and dropped otherwise: `detail` is
+    // the only place it says which step it reached ("loading models", "opening the
+    // microphone"), and the page used to read `state` and throw that away.
+    recordTalkEvent('listening', data.detail ? `${data.state}: ${data.detail}` : data.state);
+    if (data.state === 'starting') setMicState('off');
+    else if (data.state === 'off') setMicState('off');
+    // A bare `on` with no turn detail is the device being opened: that is the waiting state.
+    // Diagnostic `on`s carry a `turn N:` detail and describe a turn, not the device.
+    else if (data.state === 'on' && !/^turn \d+:/.test(String(data.detail ?? ''))) {
+      setMicState('waiting');
+    }
+    return;
+  }
+  // Speech the app detected, and is now transcribing: the reader is being heard, which is a
+  // different thing from the page talking, and wants a different colour.
+  if (data.type === 'speech-start') {
+    setMicState('hearing');
+    return;
+  }
+  if (data.type === 'speech-end') {
+    if (micState === 'hearing') setMicState('waiting');
+    return;
+  }
+  if (data.type === 'heard') {
+    // The transcript has been handed over, so the microphone is back to waiting. Set before
+    // submitting: submitting resets the composer and may start a turn this page then speaks.
+    if (micState === 'hearing') setMicState('waiting');
+    // The clip this turn came from, so the message can name its audio. May be an id whose
+    // bytes have not arrived yet -- the two streams run on their own clocks, and a message
+    // that waited for its audio would be a message delayed by an upload.
+    if (voiceDiagnostics) pendingClipId = String(data.clipId ?? '') || pendingClipId;
+    submitHeard(data.text);
+    return;
+  }
+  if (data.type === 'clip') {
+    // The audio for a turn that has already happened. Relayed, not interpreted: this page
+    // knows the conversation and the app knows the audio, and the server needs both.
+    void relayClip(data);
+    return;
+  }
+  if (data.type === 'clip-start') {
+    if (!voiceDiagnostics || !current) return;
+    clipConversations.set(String(data.clipId ?? ''), current);
+    // Bound abandoned starts (encoding failed or no clip arrived). Keep the newest 64 distinct
+    // IDs in announcement order; this is not an LRU cache and duplicates do not refresh it.
+    if (clipConversations.size > 64) clipConversations.delete(clipConversations.keys().next().value);
+    // Minted by the app at speech detection, before either stream can refer to it.
+    pendingClipId = String(data.clipId ?? '');
+    recordTalkEvent('clip-start', data.clipId);
+    return;
+  }
+  // The audio for a turn that already happened failed to encode. The words went; the evidence
+  // did not. Nothing the reader can act on, so no red icon -- but exactly the silence this
+  // report channel exists to end, because otherwise it is indistinguishable from "no audio was
+  // recorded at all", which is what a detector failure should look like.
+  if (data.type === 'clip-error') {
+    reportFailure('talk-clip-error', { message: String(data.message ?? 'clip encoding failed') });
+    console.warn(`clip ${data.clipId}: ${String(data.message)}`);
+    return;
+  }
+  // Two names for one thing. `error` is the speaking half failing; `listen-error` is the
+  // microphone half. Both mean the mode is not doing what its icon claims, so both are shown
+  // the same way — `listen-error` used to match nothing here and a refused microphone was
+  // reported to a page that never read it, which reads exactly like a mode that works.
+  if (data.type === 'error' || data.type === 'listen-error') {
+    const failing = data.type === 'listen-error' ? 'Microphone' : 'Speech';
+    // A microphone that animates while nothing is audible is worse than no icon: say so.
+    if (data.type === 'error') setSpeaking(false);
+    else { setMicState('off'); }
+    talk.classList.add('failed');
+    talk.title = `${failing} failed: ${String(data.message ?? 'unknown error')}`;
+    indicator?.classList.add('failed');
+    refreshIndicatorLabel();
+    // The icon already says so; the report is what makes it findable afterwards, because a
+    // tooltip lives only until the next `ready` or a toggle.
+    reportFailure(data.type === 'listen-error' ? 'talk-listen-error' : 'talk-error', data);
+    console.warn(`speech app ${data.type}:`, data.message);
+  }
+});
 
 /** Every word of a message as a Range, so the highlight can move without touching the DOM. */
 function collectWords(root) {
@@ -3633,6 +3765,7 @@ function clearHighlight() {
 /** Which message is being read aloud, and the bubble whose words are highlighted. */
 let speechEntry;
 let speechTarget;
+let pendingRead;
 let speechBlock = 0;
 
 let talkBlock = '';      // the current block's text, as last seen
@@ -3647,7 +3780,7 @@ let spokenStatus = '';
  * the block being spoken — which is the one on screen and the one being highlighted.
  */
 function speakStreamingBlock(text) {
-  if (!talkOn || speechFrame?.contentWindow === undefined) return;
+  if (!talkOn || !speechReady || speechFrame?.contentWindow === undefined) return;
   const body = text.trim();
   if (body === '') return;
 
@@ -3710,7 +3843,7 @@ function speakStreamingBlock(text) {
  */
 function speakStatus(line) {
   const text = String(line || '').trim();
-  if (!talkOn || speechFrame?.contentWindow === undefined) return false;
+  if (!talkOn || !speechReady || speechFrame?.contentWindow === undefined) return false;
   if (text === '' || text === spokenStatus) return false;
   if (liveText.trim() !== '') return false;
   spokenStatus = text;
@@ -3725,7 +3858,7 @@ function speakStatus(line) {
 
 /** Flush whatever a block ended on, which has no closing punctuation to make it "complete". */
 function speakRemainder(text) {
-  if (!talkOn || speechFrame?.contentWindow === undefined) return;
+  if (!talkOn || !speechReady || speechFrame?.contentWindow === undefined) return;
   // Only the block we were actually reading can have an unfinished tail: if the turn ended on a
   // different block, `talkBlock` is a prefix of nothing and slicing by its length would cut
   // into the middle of a word.
