@@ -105,7 +105,8 @@ test("the extracted tree is the revision: no .git, no runtime state, and a build
   // read the deployment's real one.
   const data = path.join(dir, "data");
   fs.mkdirSync(data, { recursive: true });
-  fs.writeFileSync(path.join(data, ".env.durable"), "BRIDGE_DB=/somewhere/else/bridge.sqlite\nALLOWED_SPACES=\n");
+  fs.writeFileSync(path.join(data, ".env.durable"),
+    "BRIDGE_DB=/somewhere/else/bridge.sqlite\nALLOWED_SPACES=\nBRIDGE_TALK_DIR=/operator/webtalk-build\n");
   // `.env` is copied into the tree, not linked: `dotenv/config` reads it from the tree's cwd,
   // and the deploy refuses a tree without it. A real data root always has one.
   fs.writeFileSync(
@@ -156,6 +157,8 @@ test("the extracted tree is the revision: no .git, no runtime state, and a build
     const env = fs.readFileSync(envPath, "utf8");
     assert.match(env, /^BRIDGE_DB=\//m, "BRIDGE_DB is an absolute path, not whatever the operator last wrote");
     assert.match(env, /^BRIDGE_LEDGER_PATH=\//m);
+    assert.match(env, /^BRIDGE_TALK_DIR=\/operator\/webtalk-build$/m,
+      "the operator's speech build survives deployment; only state paths are rewritten");
 
     // `.env` carries GOOGLE_SERVICE_ACCOUNT_JSON, which the durable engine requires, and
     // `dist/config.js` reads it with dotenv from the tree's cwd. A deploy without it produces a

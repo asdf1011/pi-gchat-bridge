@@ -334,7 +334,7 @@ write_env() {
   # Everything the operator set, except the paths this tree resolves for itself.
   while IFS= read -r line; do
     case "$line" in
-      BRIDGE_DB=*|BRIDGE_LEDGER_PATH=*|BRIDGE_TALK_DIR=*) continue ;;
+      BRIDGE_DB=*|BRIDGE_LEDGER_PATH=*) continue ;;
       *) printf '%s\n' "$line" ;;
     esac
   done < "$src" > "$out"
