@@ -1164,8 +1164,10 @@
        screen and took the comment button with it — it sits at `bottom: .9rem` of a box taller
        than the display. `dvh` is the honest unit: it is what is on screen, chrome or no
        chrome, and it moves for the keyboard as well, which the anchoring already handles. */
+    /* The mobile drawer covers the conversation, including its sticky header/composer (3).
+       Keep it below the global picker/scrim (30/29); desktop remains a side-by-side column. */
     #artifacts { position: fixed; top: 0; left: 0; right: 0; width: 100%; height: 100dvh;
-      border-left: 0; }
+      border-left: 0; z-index: 4; }
     #artifacts-resize { display: none; }
     #new-chat { right: .75rem; bottom: .75rem; }
   }
