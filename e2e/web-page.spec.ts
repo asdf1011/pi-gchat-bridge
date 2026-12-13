@@ -1773,21 +1773,24 @@ test("artifacts: the pane follows the finger while dragging, not only on release
   const transformNow = () =>
     page.evaluate(() => getComputedStyle(document.getElementById("artifact-track")!).transform);
 
-  // Finger down, dragged most of the way — and still down.
+  // Finger down, dragged most of the way — and still down. The same stroke (0.85 of the width
+  // down to 0.21) in four packets, with no waits between them: each call is a host round trip,
+  // and a swipe the product times at over 800ms is a drag rather than a flick. The
+  // image-document swipe above carries the same warning.
   await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + box.width * 0.85, y }] });
-  for (let i = 1; i <= 8; i += 1) {
+  for (let i = 1; i <= 4; i += 1) {
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchMove",
-      touchPoints: [{ x: box.x + box.width * (0.85 - 0.08 * i), y }],
+      touchPoints: [{ x: box.x + box.width * (0.85 - 0.16 * i), y }],
     });
-    await page.waitForTimeout(16);
   }
 
-  // The pane has moved, while the gesture is still in progress.
-  const midDrag = await transformNow();
-  expect(midDrag).not.toBe("matrix(1, 0, 0, 1, 0, 0)");
-  const offset = Number(/matrix\(1, 0, 0, 1, (-?[\d.]+), 0\)/.exec(midDrag)?.[1] ?? "0");
-  expect(offset).toBeLessThan(-40);
+  // The pane has moved, while the gesture is still in progress. Polled rather than sampled
+  // once, because the last packet's message to the drawer can still be in flight — and
+  // bounded to 300ms, because every retry is spent inside the swipe's own 800ms.
+  const offsetNow = async () =>
+    Number(/matrix\(1, 0, 0, 1, (-?[\d.]+), 0\)/.exec(await transformNow())?.[1] ?? "0");
+  await expect.poll(offsetNow, { timeout: 300, intervals: [10, 20, 50, 100] }).toBeLessThan(-40);
 
   // And releasing does not jump it back to the start before sliding on: the step
   // continues from where the finger left it.
