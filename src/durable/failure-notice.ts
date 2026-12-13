@@ -5,7 +5,66 @@
  * a pure formatting decision should be testable without opening a database.
  */
 
+import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
+
 import { classifyModelFailure, type ModelFailure } from "./model-failure.js";
+
+/**
+ * The entry kind of a failure notice: assistant-role text written by the bridge, holding the
+ * explanation of a turn that produced no answer.
+ */
+export const NOTICE_ENTRY_KIND = "app.notice";
+
+/** No provider was asked, so nothing is billed. */
+const NO_USAGE: Usage = {
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+/**
+ * The model-facing half of a failure notice: a complete assistant message that says the
+ * turn produced nothing.
+ *
+ * Complete is the whole point. A failure notice used to be written as a bare
+ * `{ role, content, timestamp }`, which is not an assistant message — it is the shape of
+ * one minus every field that matters to the engine. `estimateContext()` in
+ * pi-durable's `harness/compaction.js` calls `calculateContextTokens(message.usage)` on
+ * every assistant contribution, and `undefined.totalTokens` throws; so one notice written
+ * that way made every later turn in the conversation die in the generation's prepare
+ * step, before the provider was ever asked; every retry died the same way, and nothing
+ * on any surface said why. A conversation in that state was unusable.
+ *
+ * Three things carry the fix:
+ *
+ *   - `stopReason: "error"` — the turn ended in an error and no model text exists. That
+ *     is true, and it is also what drops the message from model context, so the notice is
+ *     never sent to a provider as if the model had said it.
+ *   - `usage` of zeros — a complete record saying no tokens were spent. Even a reader that
+ *     ignores the stop reason gets a number, not a throw.
+ *   - `provider`/`api`/`model` naming the bridge — the words came from here, not from a
+ *     model, and a reader can tell which.
+ *
+ * Nothing else is filled in. `errorMessage` was here and nothing read it — the engine's reads of
+ * that field are on a live summarization response, which a notice never is — and it duplicated
+ * text already carried in `content` and in the entry's `data.text`. A field nobody reads is a
+ * field that looks meaningful to the next reader.
+ */
+export function failureNoticeMessage(text: string): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [{ type: "text", text }],
+    api: "bridge",
+    provider: "bridge",
+    model: "failure-notice",
+    usage: NO_USAGE,
+    stopReason: "error",
+    timestamp: Date.now(),
+  };
+}
 
 /**
  * The distinction that matters to a person reading Chat is not the status name

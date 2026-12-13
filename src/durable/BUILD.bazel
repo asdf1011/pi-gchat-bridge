@@ -144,6 +144,7 @@ ts_module(
         "//src/durable:artifacts",
         "//src/durable:bindings-doc",
         "//src/durable:comments-doc",
+        "//src/durable:failure-notice",
         "//src/durable:lock",
         "//src/durable:model-failure",
         "//src/durable:model-failures-doc",

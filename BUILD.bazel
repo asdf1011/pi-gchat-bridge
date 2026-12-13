@@ -472,6 +472,20 @@ node_test(
 )
 
 node_test(
+    name = "failure-notice-generation",
+    test = "test/failure-notice-generation.test.ts",
+    deps = [
+        "//src/durable:failure-notice",
+        "//src/durable:host",
+        "//src/session-host:inprocess",
+    ],
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)
+
+node_test(
     name = "failure-notice",
     test = "test/failure-notice.test.ts",
     deps = [

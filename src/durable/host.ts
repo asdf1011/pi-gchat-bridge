@@ -76,6 +76,7 @@ import {
   type ProviderFailure,
 } from "./model-failures-doc.js";
 import type { ModelFailure } from "./model-failure.js";
+import { failureNoticeMessage, NOTICE_ENTRY_KIND } from "./failure-notice.js";
 import {
   addComment as addCommentTo,
   appendReply,
@@ -2109,7 +2110,10 @@ export class BridgeHost {
    * started in the browser is reported in the browser.
    *
    * The entry is stamped as assistant-role text with no model call: nothing asked the
-   * model anything, and pretending otherwise would put words in its mouth.
+   * model anything, and pretending otherwise would put words in its mouth. That is why the
+   * message comes from `failureNoticeMessage()` rather than being spelled out here — it is
+   * a complete assistant message (an error stop reason, zero usage, the bridge as its
+   * provenance) so the engine can read it, and so it never enters model context.
    */
   async writeFailureNotice(
     conversationId: number,
@@ -2124,10 +2128,10 @@ export class BridgeHost {
     const written = await conversation.commit(
       (tx) =>
         tx.appendEntry(conversationId as ConversationId, {
-          kind: "app.notice",
+          kind: NOTICE_ENTRY_KIND,
           data: { text, reason: "model_error" },
-          model: [{ role: "assistant", content: [{ type: "text", text }], timestamp: Date.now() }],
-        } as never),
+          model: [failureNoticeMessage(text)],
+        }),
       this.context,
     );
     const entryId = (written as { id?: unknown })?.id;
