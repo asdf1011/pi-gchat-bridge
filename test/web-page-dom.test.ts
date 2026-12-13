@@ -4140,7 +4140,8 @@ test('clips need opt-in and an announced identity, use conversation storage, and
   try {
     await turnTalkOn(h);
     const clip = { type: 'clip', clipId: 'first', mic: 'bWlj', ref: 'cmVm', rate: 16000, heard: 'hello',
-      utteranceId: 'utterance-1', index: 1, continued: true, reason: 'capped' }; 
+      utteranceId: 'utterance-1', index: 1, continued: true, reason: 'ended',
+      from: 1000, to: 4000, gaps: [{ at: 2000, samples: 1000 }] };
     await fromSpeech(h, { type: 'clip-start', clipId: 'first' });
     await fromSpeech(h, clip);
     assert.equal(clipPosts(h).length, 0);
@@ -4157,7 +4158,10 @@ test('clips need opt-in and an announced identity, use conversation storage, and
     assert.equal(envelope.utteranceId, 'utterance-1');
     assert.equal(envelope.index, 1);
     assert.equal(envelope.continued, true);
-    assert.equal(envelope.reason, 'capped');
+    assert.equal(envelope.reason, 'ended');
+    assert.equal(envelope.from, 1000);
+    assert.equal(envelope.to, 4000);
+    assert.deepEqual(envelope.gaps, [{ at: 2000, samples: 1000 }]);
     assert.equal(h.requests.filter(request => request.url.includes('speech-clip')).length, 0);
   } finally { h.close(); }
 });

@@ -500,6 +500,13 @@ context rather than adding to what surrounds it.
 | 4 | is a bad transcript recoverable with a better model? |
 | 5 | does the conversation behave differently for having heard rather than read? |
 
+## Decided: clip offsets use the capture clock
+
+The clip sidecar `clip.json` records `from`/`to` as sample positions on the microphone capture
+clock, at its recorded `rate`, not offsets into decoded audio. Its `gaps` map names missing
+capture intervals, which have no encoded samples. See [voice diagnostics](voice-diagnostics.md)
+for the stored fields and the distinction between known continuity and unknown coverage.
+
 ## Open questions
 
 1. **The verification timeout**, and what it is measured against.
@@ -508,10 +515,6 @@ context rather than adding to what surrounds it.
    record keep it.
 4. **Whether the fast transcript is ever shown to the agent at all.** Today's flow only reaches
    the agent on confirmation, so a `received` message is a promise the agent may never see kept.
-6. **What a segment offset is measured against.** Milliseconds into the clip's *decoded* audio is
-   the obvious answer, and it is stable as long as the clip is never re-encoded or trimmed. If
-   clips are ever normalised, the offsets silently mean something else — so either the encoding is
-   frozen, or the sidecar records what the offsets are relative to.
 
 ## Deliberately not in scope
 

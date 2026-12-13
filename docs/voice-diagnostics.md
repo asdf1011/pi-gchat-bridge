@@ -77,12 +77,19 @@ The verification pipeline in `speech-turns.md` remains a design, not a verifier 
 setting. Opting in supplies audio provenance, not a promise that transcription was checked.
 
 Clip metadata preserves `utteranceId`, zero-based `index`, `continued`, and the closure `reason`
-(`finished`, `capped`, or `stopped`) through the relay into `clip.json`. A long utterance split
+(`finished`, `capped`, `ended`, or `stopped`) through the relay into `clip.json`. `ended` means a
+new onset closed the previous utterance. A long utterance split
 at the capture cap therefore remains identifiable as one utterance. Old clients without these
 fields remain accepted, with null metadata rather than invented segment identities. Invalid or
 unrecognized optional values also become null independently: an unfamiliar closure reason must
 not discard the recording or its other valid metadata. Required clip IDs and audio fields retain
 their existing validation.
+
+Clip `from`/`to` are absolute sample positions on the microphone capture clock, not decoded-file
+offsets. `gaps: [{at, samples}]` identifies missing intervals within that span; no samples for
+those intervals are encoded. The relay and `clip.json` retain this map so later audio does not
+silently move earlier on the timeline. An empty list means no gaps were reported; null means
+coverage was omitted or malformed, not that the recording is known to be continuous.
 
 ## Coordinated release
 

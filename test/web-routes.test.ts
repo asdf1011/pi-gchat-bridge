@@ -1586,3 +1586,36 @@ test('clip storage preserves audio and valid segmentation despite malformed opti
     assert.equal(legacy.reason, null);
   } finally { await served.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('clip storage retains capture gaps and ended closure without losing audio to malformed coverage', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clip-gaps-'));
+  const served = await serve({} as SessionHost, undefined, { clipsDirFor: id => id === 7 ? root : undefined });
+  try {
+    const post = (clipId: string, metadata: Record<string, unknown>) => fetch(`${served.base}/api/c/7/clip`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ clipId, mic: 'bWlj', ref: 'cmVm', reason: 'ended', from: 1000, to: 4000, ...metadata }),
+    });
+    const gaps = [{ at: 2000, samples: 1000 }];
+    const cases: { metadata: Record<string, unknown>; expected: typeof gaps | null }[] = [
+      { metadata: { gaps }, expected: gaps },
+      { metadata: { gaps: [] }, expected: [] },
+      { metadata: {}, expected: null },
+      ...[null, 'unknown', [null], [{ at: -1, samples: 100 }], [{ at: '2000', samples: 100 }],
+        [{ at: 2000, samples: 0 }], [{ at: 2000, samples: 0.5 }],
+        [{ at: Number.MAX_SAFE_INTEGER, samples: 1 }], [...gaps, { at: 3500 }],
+      ].map(value => ({ metadata: { gaps: value }, expected: null })),
+    ];
+    for (const [n, { metadata, expected }] of cases.entries()) {
+      const clipId = `coverage-${n}`;
+      assert.equal((await post(clipId, metadata)).status, 200);
+      const dir = path.join(root, 'clips', clipId);
+      const stored = JSON.parse(fs.readFileSync(path.join(dir, 'clip.json'), 'utf8'));
+      assert.deepEqual(stored.gaps, expected);
+      assert.equal(stored.reason, 'ended');
+      assert.equal(stored.from, 1000);
+      assert.equal(stored.to, 4000);
+      assert.equal(fs.readFileSync(path.join(dir, 'mic.flac'), 'utf8'), 'mic');
+      assert.equal(fs.readFileSync(path.join(dir, 'ref.flac'), 'utf8'), 'ref');
+    }
+  } finally { await served.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});

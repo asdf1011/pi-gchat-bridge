@@ -773,7 +773,7 @@ export async function handleWebRequest(
       clipId?: unknown; from?: unknown; to?: unknown; seconds?: unknown;
       mic?: unknown; ref?: unknown; encoding?: unknown; rate?: unknown;
       delayMs?: unknown; delayLocked?: unknown; heard?: unknown;
-      utteranceId?: unknown; index?: unknown; continued?: unknown; reason?: unknown;
+      utteranceId?: unknown; index?: unknown; continued?: unknown; reason?: unknown; gaps?: unknown;
     };
     try {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -796,7 +796,15 @@ export async function handleWebRequest(
       ? body.utteranceId : null;
     const index = typeof body.index === "number" && Number.isSafeInteger(body.index) && body.index >= 0 ? body.index : null;
     const continued = typeof body.continued === "boolean" ? body.continued : null;
-    const reason = typeof body.reason === "string" && ["finished", "capped", "stopped"].includes(body.reason) ? body.reason : null;
+    const reason = typeof body.reason === "string" && ["finished", "capped", "ended", "stopped"].includes(body.reason) ? body.reason : null;
+    // Missing/invalid coverage is unknown, not an assertion that every block arrived. Keep the
+    // whole map or none: dropping one malformed gap would misplace every later decoded sample.
+    const gaps = Array.isArray(body.gaps) && body.gaps.every(gap =>
+      gap !== null && typeof gap === "object" &&
+      Number.isSafeInteger(gap.at) && gap.at >= 0 &&
+      Number.isSafeInteger(gap.samples) && gap.samples > 0 &&
+      Number.isSafeInteger(gap.at + gap.samples))
+      ? body.gaps.map(gap => ({ at: gap.at, samples: gap.samples })) : null;
     const base = nodePath.join(dir, "clips", clipId);
     try {
       fs.mkdirSync(base, { recursive: true });
@@ -804,12 +812,12 @@ export async function handleWebRequest(
       fs.writeFileSync(nodePath.join(base, "ref.flac"), Buffer.from(body.ref, "base64"));
       fs.writeFileSync(nodePath.join(base, "clip.json"), JSON.stringify({
         clipId,
-        utteranceId, index, continued, reason,
+        utteranceId, index, continued, reason, gaps,
         conversationId: Number(conv),
         app,
         receivedAt: new Date(now).toISOString(),
-        // What the offsets are measured against, so a reader is never guessing: sample positions
-        // in the decoded audio, at the app's rate.
+        // Positions on the microphone capture timeline, at the app's rate. Gaps have no encoded
+        // samples, so these are not decoded-file offsets once a capture block was dropped.
         from: body.from ?? null,
         to: body.to ?? null,
         seconds: body.seconds ?? null,
