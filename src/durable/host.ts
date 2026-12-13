@@ -29,6 +29,7 @@ import {
   type Conversation,
   type ConversationId,
   type Cursor,
+  type EntryId,
   type EntryRecord,
   type ModelRef,
   type Settings,
@@ -76,7 +77,12 @@ import {
   type ProviderFailure,
 } from "./model-failures-doc.js";
 import type { ModelFailure } from "./model-failure.js";
-import { failureNoticeMessage, NOTICE_ENTRY_KIND } from "./failure-notice.js";
+import {
+  failureNoticeMessage,
+  isModelContextSafe,
+  NOTICE_ENTRY_KIND,
+  NOTICE_REPAIR_KIND,
+} from "./failure-notice.js";
 import {
   addComment as addCommentTo,
   appendReply,
@@ -481,10 +487,6 @@ export class BridgeHost {
       throw error;
     });
 
-    // Continue whatever a previous process left unfinished. Safe on a fresh
-    // store, and the only thing that resumes a run interrupted by a restart.
-    harness.resume();
-
     const artifactRepoFor =
       options.artifactsDir === undefined || options.artifactsDir === ""
         ? undefined
@@ -513,7 +515,32 @@ export class BridgeHost {
     await host.backfillOrigins().catch((error: unknown) => {
       logger.warn(`[origins] backfill skipped: ${(error as Error).message}`);
     });
+    // No task may prepare context before legacy notices are repaired, including work
+    // persisted by the previous process that bypasses all new-submission hooks.
+    try {
+      await host.resumeAfterNoticeRepair();
+    } catch (error) {
+      await host.close();
+      throw error;
+    }
     return host;
+  }
+
+  /**
+   * Startup is fail-closed: refuse to schedule poisoned persisted work if repair fails;
+   * the next start retries the idempotent repair. Admission repairs remain best-effort.
+   */
+  async resumeAfterNoticeRepair(): Promise<void> {
+    const work = await this.harness.inspect(this.context);
+    if (work.scheduling !== "paused") throw new Error("Notice recovery requires a paused harness");
+    const conversations = new Set([
+      ...work.tasks.map(({ record }) => record.conversationId),
+      ...work.submissions.map((submission) => submission.conversationId),
+    ]);
+    // Fail startup rather than run known-poisoned persisted work. A later startup can
+    // retry the idempotent repair; idle conversations are handled at admission time.
+    for (const conversationId of conversations) await this.repairFailureNoticesIn(conversationId);
+    this.harness.resume();
   }
 
   /** Current bindings, for `/sessions` and `/resume`. */
@@ -1776,6 +1803,9 @@ export class BridgeHost {
       this.context,
     );
     if (!conversation) return { error: `no such conversation: ${conversationId}` };
+    // A message from another agent is one way a conversation that died on a provider error is
+    // picked up again, so it is one of the places a legacy notice has to be repaired first.
+    await this.repairFailureNotices(conversationId);
     const submission = await conversation.submit(
       {
         type: "input",
@@ -1819,13 +1849,19 @@ export class BridgeHost {
     return recipients;
   }
 
-  /** Compact a conversation's context. */
+  /**
+   * Compact a conversation's context.
+   *
+   * Repaired first: `/compact` is what a failure notice tells the reader to try, and a
+   * conversation whose next turn cannot start cannot follow that advice either.
+   */
   async compact(conversationId: number, instructions?: string): Promise<void> {
     const conversation = await this.harness.conversation(
       conversationId as ConversationId,
       this.context,
     );
     if (!conversation) throw new Error(`no such conversation: ${conversationId}`);
+    await this.repairFailureNotices(conversationId);
     await conversation.compact(instructions, this.context);
   }
 
@@ -2119,6 +2155,7 @@ export class BridgeHost {
     conversationId: number,
     submission: number,
     text: string,
+    reason: "model_error" | "harness_error" = "model_error",
   ): Promise<number | undefined> {
     const conversation = await this.harness.conversation(
       conversationId as ConversationId,
@@ -2129,7 +2166,7 @@ export class BridgeHost {
       (tx) =>
         tx.appendEntry(conversationId as ConversationId, {
           kind: NOTICE_ENTRY_KIND,
-          data: { text, reason: "model_error" },
+          data: { text, reason },
           model: [failureNoticeMessage(text)],
         }),
       this.context,
@@ -2141,6 +2178,108 @@ export class BridgeHost {
     // whoever asked.
     await this.recordAnswerOrigin(conversationId, entryId, submission).catch(() => {});
     return entryId;
+  }
+
+  /**
+   * Take a conversation's legacy failure notices out of model context, leaving them visible.
+   *
+   * A notice written before `failureNoticeMessage()` existed holds a bare
+   * `{ role, content, timestamp }` as its model message. `estimateContext()` in pi-durable's
+   * compaction reads `message.usage` on every assistant contribution, so one such entry made
+   * *every* later turn in that conversation fault in the generation's prepare step — before
+   * the provider was asked — and retrying changed nothing. The fix is not to rewrite stored
+   * entries (they are immutable, and the transcript a person reads is built from them) but to
+   * append what the engine already supports for exactly this: a later entry whose `edits`
+   * omit the notice from model context. The notice, its text and its origin stamp stay where
+   * they are; only its contribution to the next request goes.
+   *
+   * Narrow on purpose: it touches `app.notice` entries stamped `model_error` — the failure
+   * path's own notices — and nothing the engine wrote. Idempotent: an entry already covered by
+   * an edit contributes nothing more to repair, so a second call appends nothing.
+   *
+   * Called at the points where a conversation is about to be used again (see the seam's
+   * `submit`, `notify` and `compact`), which is where a poisoned conversation becomes usable
+   * again: the repair lands before the next generation reads its context. Returns the entry ids
+   * it repaired, or `undefined` when there is no such conversation.
+   */
+  async repairFailureNotices(conversationId: number): Promise<number[] | undefined> {
+    try {
+      return await this.repairFailureNoticesIn(conversationId);
+    } catch (error) {
+      // Admission is best-effort: a conversation that cannot be repaired is in no worse
+      // a state than it was, and a turn that might work must not be blocked by the attempt.
+      // Startup instead calls the strict repair directly, before enabling the scheduler.
+      logger.warn(
+        `[notice-repair] conversation ${conversationId}: ${(error as Error).message}`,
+      );
+      return undefined;
+    }
+  }
+
+  private async repairFailureNoticesIn(conversationId: number): Promise<number[] | undefined> {
+    const conversation = await this.harness.conversation(
+      conversationId as ConversationId,
+      this.context,
+    );
+    if (!conversation) return undefined;
+    // The derived view, not a scan of the whole transcript: it holds exactly the entries in the
+    // active range, so a notice already behind a compaction head marker — which contributes
+    // nothing — is not repaired and does not need to be.
+    const view = await conversation.context(this.context);
+    const edited = new Set<number>();
+    for (const entry of view.entries) {
+      for (const edit of entry.edits ?? []) edited.add(edit.target as unknown as number);
+    }
+    const targets: number[] = [];
+    for (const entry of view.entries) {
+      if (entry.kind !== NOTICE_ENTRY_KIND) continue;
+      if ((entry.data as { reason?: unknown } | undefined)?.reason !== "model_error") continue;
+      const id = entry.id as unknown as number;
+      if (edited.has(id)) continue;
+      if ((entry.model ?? []).every(isModelContextSafe)) continue;
+      targets.push(id);
+    }
+    if (targets.length === 0) return [];
+    const capturedTail = view.entries.reduce((max, entry) => Math.max(max, entry.id), 0) as EntryId;
+    const repaired: number[] = [];
+    await conversation.commit(
+      async (tx) => {
+        // Cover the entire range appended since the captured view. Serialization alone
+        // is insufficient: a racing repair or unrelated writes can fill many pages.
+        const claimed = new Set<number>();
+        let cursor: Cursor | undefined;
+        do {
+          const recent = await tx.scanEntries({
+            conversationId: conversationId as ConversationId,
+            minEntryId: capturedTail,
+          }, 50, cursor);
+          for (const entry of recent.items) {
+            for (const edit of entry.edits ?? []) claimed.add(edit.target as unknown as number);
+          }
+          cursor = recent.next;
+        } while (cursor !== undefined);
+        for (const target of targets) {
+          if (claimed.has(target)) continue;
+          await tx.appendEntry(conversationId as ConversationId, {
+            kind: NOTICE_REPAIR_KIND,
+            // `omit`, not a replacement message: the notice was never model speech, so the
+            // honest contribution is none. The text is still in the entry it points at.
+            edits: [{ target: target as unknown as EntryId, action: "omit" }],
+            data: { target, reason: "legacy_notice_context" },
+          });
+          repaired.push(target);
+        }
+        return undefined;
+      },
+      this.context,
+    );
+    if (repaired.length > 0) {
+      logger.info(
+        `[notice-repair] conversation ${conversationId}: took ${repaired.length} legacy failure ` +
+          `notice${repaired.length === 1 ? "" : "s"} out of model context (${repaired.join(", ")})`,
+      );
+    }
+    return repaired;
   }
 
   /**

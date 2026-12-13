@@ -537,13 +537,16 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
           return;
         }
         const failure = classifyModelFailure(settled.reason, settled.detail);
-        // Not every failed turn is a provider failure — an abort is not, and a
-        // reset is not — so only a classified model error is recorded.
-        if (!failure) return;
-        await host.recordModelFailure(provider, failure, {
-          reason: settled.reason ?? "model_error",
-          conversationId,
-        });
+        // A harness/preparation fault must be visible, but is not a provider outage.
+        // Keep provider-health bookkeeping separate from transcript notices.
+        const harnessFault = settled.reason === "faulted";
+        if (!failure && !harnessFault) return;
+        if (failure) {
+          await host.recordModelFailure(provider, failure, {
+            reason: settled.reason ?? "model_error",
+            conversationId,
+          });
+        }
         // The explanation goes into the transcript as the reply to the prompt, so the
         // surface that asked shows it. Without this a provider outage is silence on the
         // web page: the spin stops, no answer arrives, and nothing says why. Chat has its
@@ -554,6 +557,7 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
             conversationId,
             submissionId,
             failureNotice(settled.status, settled.reason, turnMs, settled.detail),
+            harnessFault ? "harness_error" : "model_error",
           )
           .catch(() => undefined);
       } catch {
@@ -1147,6 +1151,12 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       // Before the turn, not after: the walk looks for files newer than this, so
       // the clock has to be read before the first command can touch anything.
       const startedAt = Date.now();
+      // Before the turn, and before anything else reads this conversation's context: a notice
+      // written by an older bridge poisoned the conversation it was written into, so every
+      // retry died in the generation's prepare step before the provider was asked. Repairing
+      // here is what makes "send it again" work again — this is the single place both surfaces
+      // (Chat and the browser) admit a prompt.
+      await host.repairFailureNotices(conversationId);
       const whenBusy = request.whenBusy ?? "steer";
       const submission = await conversation.submit(
         {

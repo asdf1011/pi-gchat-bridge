@@ -15,6 +15,22 @@ import { classifyModelFailure, type ModelFailure } from "./model-failure.js";
  */
 export const NOTICE_ENTRY_KIND = "app.notice";
 
+/**
+ * The entry kind of a repaired notice: a later entry that takes an earlier notice's
+ * messages out of model context, since an entry cannot be edited.
+ */
+export const NOTICE_REPAIR_KIND = "app.notice-repair";
+
+/**
+ * The stop reasons pi-durable leaves out of model context.
+ *
+ * `harness/context.js` drops an assistant message whose stop reason is one of these
+ * before the request is built (`EXCLUDED_STOP_REASONS` there), and compaction's
+ * `estimateContext()` reads a message's `usage` unguarded — so the filter is what keeps
+ * a message with no usage out of the request, and therefore out of that estimate.
+ */
+const EXCLUDED_STOP_REASONS: ReadonlySet<string> = new Set(["aborted", "error", "deferred"]);
+
 /** No provider was asked, so nothing is billed. */
 const NO_USAGE: Usage = {
   input: 0,
@@ -67,6 +83,31 @@ export function failureNoticeMessage(text: string): AssistantMessage {
 }
 
 /**
+ * Whether one message can be left in model context without breaking a later turn.
+ *
+ * Takes `unknown` on purpose: this answers a question about what a store *holds*, and a
+ * notice written before `failureNoticeMessage()` existed is exactly the message the
+ * `Message` type says cannot occur. Only the usage of an assistant message is read, and
+ * every field of it must be a finite number — the engine's own fallback adds `input`,
+ * `output`, `cacheRead` and `cacheWrite` when there is no `totalTokens`.
+ */
+export function isModelContextSafe(message: unknown): boolean {
+  if (message === null || typeof message !== "object") return false;
+  const record = message as { role?: unknown; stopReason?: unknown; usage?: unknown };
+  // Only assistant messages are searched for usage, so everything else is harmless.
+  if (record.role !== "assistant") return true;
+  if (typeof record.stopReason !== "string" || !EXCLUDED_STOP_REASONS.has(record.stopReason)) {
+    return false;
+  }
+  const usage = record.usage as Record<string, unknown> | undefined;
+  if (usage === null || typeof usage !== "object") return false;
+  return ["totalTokens", "input", "output", "cacheRead", "cacheWrite"].every((field) => {
+    const value = usage[field];
+    return typeof value === "number" && Number.isFinite(value);
+  });
+}
+
+/**
  * The distinction that matters to a person reading Chat is not the status name
  * but whether retrying can help. An aborted turn was stopped on purpose (a
  * model switch, `/abort`); a failed one is worth retrying; a slow answer on a
@@ -90,6 +131,13 @@ export function failureNotice(
   }
   if (status === "done") {
     return "The model finished without producing any text. Try rephrasing, or switch models with **/model**.";
+  }
+
+  if (reason === "faulted") {
+    // Task fault details may contain internal paths or credentials. Keep the transcript
+    // explanation useful without copying arbitrary exception text out of the harness.
+    return `An internal error stopped this turn after ${secs}s. Send your message once more. ` +
+      "If it fails again, stop retrying and ask the person who runs this bridge to check it.";
   }
 
   const failure = classifyModelFailure(reason, detail);

@@ -35,6 +35,12 @@ interface FakeOptions {
   comments?: unknown[];
   /** What `host.addComment` was given, so a test can read the record that was written. */
   addedComments?: unknown[];
+  /**
+   * The seam's calls that lead to a turn, in order. A test that cares only whether the notice
+   * repair ran before the prompt was admitted reads this; "after the turn started" is too late
+   * to be the fix.
+   */
+  calls?: string[];
 }
 
 /** A stand-in for the live host: five fields wide, which is all the seam touches. */
@@ -72,6 +78,13 @@ function fakeHost(options: FakeOptions = {}): BridgeHost {
       conversation: {},
     }),
     comments: async () => options.comments ?? [],
+    // The seam repairs a conversation's legacy failure notices before it admits a prompt into
+    // it, so every fake conversation has to answer this: a host without it is a host the seam
+    // cannot use, which is what the missing method said the moment a submit test ran.
+    repairFailureNotices: async (conversationId: number) => {
+      options.calls?.push(`repair:${conversationId}`);
+      return [];
+    },
     addComment: async (_conversationId: number, comment: unknown) => {
       options.addedComments?.push(comment);
       return true;
@@ -91,6 +104,7 @@ function fakeHost(options: FakeOptions = {}): BridgeHost {
                 },
               }),
               submit: async (draft: unknown) => {
+                options.calls?.push("submit");
                 options.submitted?.push(draft);
                 return { id: 42 };
               },
@@ -263,6 +277,21 @@ test("submit() maps content, defaults whenBusy, and reports a bad conversation",
   assert.equal(draft.content, "hi");
   assert.equal(draft.whenBusy, "steer");
   assert.equal(draft.requestId, "chat/msg/1");
+});
+
+test("submit() repairs the conversation's notices before it admits the prompt", async () => {
+  // Before, not after: a generation reads its context when it starts, so a repair that landed
+  // afterwards would leave the turn it was meant to rescue dying in the prepare step anyway.
+  const calls: string[] = [];
+  const seam = inProcessSessionHost({ host: fakeHost({ conversations: [1], calls }), roots: [] });
+
+  assert.deepEqual(await seam.submit(1, { content: "hi" }), { submissionId: 42 });
+  assert.deepEqual(calls, ["repair:1", "submit"]);
+  // A refused submit never reaches the conversation, so nothing there needs repairing.
+  calls.length = 0;
+  assert.deepEqual(await seam.submit(999, { content: "hi" }), { error: "no such conversation: 999" });
+  assert.deepEqual(await seam.submit(1, { content: "  " }), { error: "empty message" });
+  assert.deepEqual(calls, []);
 });
 
 test("submit() passes an inline image through as a model block", async () => {

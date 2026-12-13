@@ -48,6 +48,15 @@ test("sub-second durations render without a bare .0", () => {
   assert.match(failureNotice("unanswered", undefined, 400), /0\.4s/);
 });
 
+test("an internal fault offers one retry, then help, without exposing exception details", () => {
+  const notice = failureNotice("unanswered", "faulted", 1200, "secret-key: quota error at /private/state");
+  assert.match(notice, /internal error/);
+  assert.match(notice, /1\.2s/);
+  assert.match(notice, /Send your message once more/);
+  assert.match(notice, /If it fails again, stop retrying and ask the person who runs this bridge/);
+  assert.doesNotMatch(notice, /quota|secret-key|\/private\/state|failure was logged/i);
+});
+
 // --- provider failures -------------------------------------------------------
 //
 // The case these were added for: every turn failed on a 402, and the notice said
