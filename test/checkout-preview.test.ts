@@ -22,7 +22,9 @@ test("built checkout preview: prefixed WebUI, isolated fixtures, SSE, local muta
   fs.writeFileSync(path.join(app, "app.json"), JSON.stringify({ path: "preview", server: {
     cmd: [process.execPath, script], idleStopMs: 300,
     env: { BRIDGE_DB: poison, PI_CODING_AGENT_DIR: path.join(root, "must-not-use-agent") },
-    ready: { line: "PREVIEW_READY", timeoutMs: 30000 },
+    // This is a routing/isolation test, not a cold-start performance test. Use the
+    // pool's normal readiness budget when the compiled fixture starts under full-suite load.
+    ready: { line: "PREVIEW_READY" },
   } }));
   let pool = new AppServerPool(24100, () => {});
   const options: ArtifactsServerOptions = { port: 0, seam: {} as SessionHost,
@@ -42,7 +44,7 @@ test("built checkout preview: prefixed WebUI, isolated fixtures, SSE, local muta
     return response.json();
   };
   const slashless = await fetch(base + "?fixture=1", { redirect: "manual" });
-  assert.equal(slashless.status, 308);
+  assert.equal(slashless.status, 308, `preview cold start: ${await slashless.text()}`);
   assert.equal(slashless.headers.get("location"), "/apps/1/preview/?fixture=1");
   const page = await fetch(base + "/");
   assert.equal(page.status, 200);
