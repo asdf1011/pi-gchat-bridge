@@ -141,12 +141,18 @@ export interface V1CommentDeps {
   ): Promise<readonly string[]>;
   /** Every thread on a conversation's files, as the pane draws them. */
   view?(ownerConversationId: number): Promise<readonly unknown[]>;
-  /** Close, or reopen, one thread. True when something changed. */
+  /**
+   * Close, or reopen, one thread — by full id, or by the short id a notification carried.
+   *
+   * An id that names no comment, or two, is an error rather than `changed: false`: this is the
+   * verb a reviewer uses to close a finding, and the two answers are not interchangeable. Every
+   * success names the full id it resolved to, so a no-op is about a comment that exists.
+   */
   resolve?(
     ownerConversationId: number,
     commentId: string,
     resolved: boolean,
-  ): Promise<boolean>;
+  ): Promise<{ changed: boolean; id: string } | { error: string }>;
 }
 
 export interface EntryView {
@@ -795,18 +801,28 @@ export async function handleV1(
     }
 
     if (commentResolve !== null && req.method === "POST") {
-      // Resolving is the reviewer saying it is satisfied, so it is also where its subscription
-      // ends: a finished review must stop being woken by later replies on the same file.
+      // Resolving is the reviewer saying it is satisfied about *this thread*. It does not
+      // unsubscribe anyone: a subscription is a delivery decision with its own route, and a
+      // reviewer that resolves a thread still hears about a reply the owner writes there.
       if (deps.comments.resolve === undefined) {
         json(res, 501, { ok: false, error: "resolving is not configured on this deployment" });
         return true;
       }
-      const changed = await deps.comments.resolve(
+      const result = await deps.comments.resolve(
         Number(commentResolve[1]),
         decodeURIComponent(commentResolve[2]!),
         true,
       );
-      json(res, 200, { ok: true, changed });
+      // A refusal, not a success with `changed: false`: the caller came here to close a thread, and
+      // "no such comment" answered as "already resolved" is how one was reported closed while it
+      // was still open. 400 like the reply route above, because the id is the caller's mistake.
+      if ("error" in result) {
+        json(res, 400, { ok: false, error: result.error });
+        return true;
+      }
+      // The full id, always: `changed: false` without one was the shape that claimed a thread
+      // was already closed when the id had matched nothing at all.
+      json(res, 200, { ok: true, changed: result.changed, id: result.id });
       return true;
     }
   }

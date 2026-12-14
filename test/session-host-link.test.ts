@@ -637,3 +637,33 @@ test("immutable comment provenance is declared and survives the link", async () 
   assert.equal(comment?.atCommit, "a".repeat(40));
   assert.equal(comment?.atRevision, "logical-change");
 });
+
+test("resolving by short id answers over the link, and an unknown id is not coerced to true", async () => {
+  // `Boolean(await ...)` used to sit on this side of the wire, which turns any object — an error
+  // included — into `true`. The answer is now a result, so what crosses is what the host decided:
+  // `{changed}` for a comment it found, `{error}` for one it did not.
+  const { host, linked } = await bothEnds();
+  const created = await host.createNamed("threads/resolve", { model: { provider: "p", modelId: "m" } });
+  await host.addComment(created.conversationId, {
+    id: "2f4f5da0-aaaa-bbbb",
+    repo: "/tmp",
+    file: "a.md",
+    anchors: [],
+    text: "close me",
+    at: 1,
+    author: "review",
+  });
+
+  const closed = { changed: true, id: "2f4f5da0-aaaa-bbbb" };
+  assert.deepEqual(await linked.resolveComment(created.conversationId, "2f4f5da0", true), closed);
+  const [read] = (await linked.comments(created.conversationId)) ?? [];
+  assert.equal(read?.resolved, true, "the far side's state");
+  assert.deepEqual(
+    await linked.resolveComment(created.conversationId, "2f4f5da0", true),
+    { changed: false, id: closed.id },
+    "already resolved, not an error — and the id crosses with it",
+  );
+
+  const refused = await linked.resolveComment(created.conversationId, "ffffffff", true);
+  assert.deepEqual(refused, { error: "no comment with id ffffffff" }, "a refusal crosses as a refusal");
+});

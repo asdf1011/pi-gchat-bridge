@@ -1052,7 +1052,11 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
       };
     },
 
-    async resolveComment(conversationId: number, commentId: string, resolved: boolean): Promise<boolean> {
+    async resolveComment(
+      conversationId: number,
+      commentId: string,
+      resolved: boolean,
+    ): Promise<{ changed: boolean; id: string } | { error: string }> {
       return host.setCommentResolved(conversationId, commentId, resolved);
     },
 

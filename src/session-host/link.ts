@@ -439,9 +439,23 @@ export function linkSessionHost(options: LinkSessionHostOptions): SessionHost {
         (await host.root((ctx) => ref.cropArtifactRegion({ file, region }, ctx))) ?? undefined,
       ),
 
+    // Not `Boolean(...)`: the answer is a result, not a flag. Coercing it is how an error object
+    // became `true` on this side of the link while the host had resolved nothing.
     resolveComment: (conversationId: number, commentId: string, resolved: boolean) =>
-      withRef(host, session, conversationId, false, async (ref) =>
-        Boolean(await host.root((ctx) => ref.resolveComment({ commentId, resolved }, ctx))),
+      withRef(
+        host,
+        session,
+        conversationId,
+        { error: `no such conversation: ${conversationId}` },
+        async (ref) => {
+          const result = (await host.root((ctx) => ref.resolveComment({ commentId, resolved }, ctx))) as
+            | { changed?: boolean; id?: string; error?: string }
+            | null;
+          if (typeof result?.changed === "boolean" && typeof result.id === "string") {
+            return { changed: result.changed, id: result.id };
+          }
+          return { error: result?.error ?? "the session host did not answer" };
+        },
       ),
 
     noteCommentSubmission: (conversationId: number, commentId: string, submissionId: number) =>
@@ -995,6 +1009,21 @@ export const CommentCreateResultSchema = Type.Object({
   error: Type.Optional(Type.String()),
 });
 
+/**
+ * What resolving a thread answered: whether it changed, or why it could not.
+ *
+ * Two fields rather than a boolean, and the distinction is the bug this replaced: an id that
+ * matched nothing came back as `false`, which every caller read as "already resolved" — so a
+ * reviewer closed a thread that stayed open. A resolve that reached no comment is an error, and
+ * an answer that is neither is not evidence of success either.
+ */
+export const CommentResolveResultSchema = Type.Object({
+  changed: Type.Optional(Type.Boolean()),
+  /** The full id the short one resolved to — the target every answer is about. */
+  id: Type.Optional(Type.String()),
+  error: Type.Optional(Type.String()),
+});
+
 /** One conversation, as a remote object: its view is state, its actions are methods. */
 const ConversationContract = remote("pi-bridge.conversation", {
   version: 1,
@@ -1083,7 +1112,7 @@ const ConversationContract = remote("pi-bridge.conversation", {
         ),
         resolveComment: method(
           Type.Object({ commentId: Type.String(), resolved: Type.Boolean() }),
-          Type.Boolean(),
+          CommentResolveResultSchema,
         ),
         noteCommentSubmission: method(
           Type.Object({ commentId: Type.String(), submissionId: Type.Number() }),

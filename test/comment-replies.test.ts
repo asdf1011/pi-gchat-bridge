@@ -176,9 +176,10 @@ test("writing subscribes, and subscribing twice is the same as once", () => {
   assert.deepEqual(second[0]!.subscribers, ["7", "9"], "first subscription stays first");
 });
 
-test("resolving a thread unsubscribes, which is what 'done with this thread' means", () => {
-  // The reason it is a subscription and not a flag: a finished review must stop being
-  // woken by later replies on the same file, while the thread keeps its history.
+test("unsubscribing is its own action, separate from resolving", () => {
+  // Explicit, not a consequence of closing a thread: resolving changes whether a comment is
+  // resolved and touches no subscription. This only exercises the unsubscribe itself — the
+  // thread keeps its history, and who is still told about it is a delivery decision.
   let comments = subscribe([comment("aaaaaaaa-1111")], "aaaaaaaa-1111", 9);
   comments = unsubscribe(comments, "aaaaaaaa-1111", 9);
   assert.deepEqual(comments[0]!.subscribers, []);

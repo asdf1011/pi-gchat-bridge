@@ -1810,13 +1810,21 @@ export async function handleWebRequest(
         // A body-less resolve is the common case; a malformed one resolves too.
       }
     }
-    const changed = await seam.resolveComment(
+    const result = await seam.resolveComment(
       Number(commentResolve[1]),
       decodeURIComponent(commentResolve[2]!),
       resolved,
     );
-    res.writeHead(changed ? 200 : 404, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ ok: changed, resolved }));
+    // Two answers, and they are different: an id that names no comment is a refusal with a reason,
+    // and a request that closed nothing because the thread was already closed is a successful
+    // no-op. Answering 404 to both is how a typo and a no-op became indistinguishable here.
+    if ("error" in result) {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: result.error }));
+      return true;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: true, changed: result.changed, id: result.id, resolved }));
     return true;
   }
 

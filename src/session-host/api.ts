@@ -667,12 +667,20 @@ export interface SessionHost {
     region: CommentRegion,
   ): Promise<CroppedImage | undefined>;
 
-  /** Resolve, or reopen, one comment. True when something changed. */
+  /**
+   * Resolve, or reopen, one comment, by full id or by the short id it was sent under.
+   *
+   * Returns the full id and whether it changed state, or the reason it could not be found — an
+   * unknown or ambiguous id is an error here rather than `changed: false`, because the two answer
+   * different questions and a caller that read the second as the first closed nothing and was
+   * told it had. The id is part of every success for the same reason: a no-op that names nothing
+   * is not evidence about anything.
+   */
   resolveComment(
     conversationId: number,
     commentId: string,
     resolved: boolean,
-  ): Promise<boolean>;
+  ): Promise<{ changed: boolean; id: string } | { error: string }>;
 
   /**
    * Note a submission a comment started.

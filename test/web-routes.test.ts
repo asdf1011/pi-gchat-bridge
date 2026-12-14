@@ -98,7 +98,7 @@ function fakeSeam(options: FakeSeamOptions = {}): SessionHost {
     comments: async (id: number) => (id === 1 ? (options.comments ?? []) : undefined),
     addComment: async () =>
       options.addComment ?? { comment: { ...storedComment, id: "c-new" } },
-    resolveComment: async () => true,
+    resolveComment: async () => ({ changed: true, id: "c1" }),
     noteCommentSubmission: async () => {},
     commentThread: async () => [
       { kind: "answer", text: "Done: switched to vegetable stock.", submissionId: 7 },
@@ -951,6 +951,36 @@ test("a reply and a resolve post to the thread, and the thread carries the answe
     });
     assert.equal(resolved.status, 200);
     assert.equal((await resolved.json() as { resolved: boolean }).resolved, true);
+  } finally {
+    await served.close();
+  }
+});
+
+test("a resolve that reached no comment is a refusal, and a no-op is not", async () => {
+  // The pane's route asked the same question as `/v1`: `changed` false answered 404, so "no such
+  // comment" and "already closed" were the same response and a typo looked like a no-op.
+  const seam = fakeSeam();
+  seam.resolveComment = async (_id: number, commentId: string) =>
+    commentId === "c1" ? { changed: false, id: "c1" } : { error: `no comment with id ${commentId}` };
+  const served = await serve(seam);
+  try {
+    const noop = await fetch(`${served.base}/api/c/1/comments/c1/resolve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resolved: true }),
+    });
+    assert.equal(noop.status, 200);
+    assert.deepEqual(await noop.json(), { ok: true, changed: false, id: "c1", resolved: true });
+
+    const refused = await fetch(`${served.base}/api/c/1/comments/ffffffff/resolve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resolved: true }),
+    });
+    assert.equal(refused.status, 404);
+    const body = (await refused.json()) as { ok: boolean; error: string };
+    assert.equal(body.ok, false);
+    assert.match(body.error, /no comment with id ffffffff/, "the reason, which 404 alone never carried");
   } finally {
     await served.close();
   }

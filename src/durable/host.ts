@@ -1182,19 +1182,40 @@ export class BridgeHost {
     return true;
   }
 
-  /** Resolve, or reopen, one comment. True when it changed something. */
-  async setCommentResolved(conversationId: number, id: string, resolved: boolean): Promise<boolean> {
+  /**
+   * Resolve, or reopen, one comment — by full id or by the short id a reviewer was sent.
+   *
+   * The prefix is resolved here, once, the way `addCommentReply` resolves it: the ids in a
+   * notification are eight characters, so a model or CLI that closes a thread from the message it
+   * was handed passes a prefix. Resolving it in the caller instead is how a short id came to match
+   * nothing and be reported as "already resolved" while the thread stayed open.
+   *
+   * An id that names nothing, or two threads, is refused rather than guessed: the answer says so,
+   * and the document is untouched. `changed: false` therefore means what it says — *this* comment,
+   * the one the answer names, was already in the requested state. Every success carries that full
+   * id: a no-op that names no target is indistinguishable from an id that matched nothing, which
+   * is the reading that closed nothing and called it done.
+   */
+  async setCommentResolved(
+    conversationId: number,
+    shortId: string,
+    resolved: boolean,
+  ): Promise<{ changed: boolean; id: string } | { error: string }> {
+    const existing = await this.comments(conversationId);
+    const found = findByShortId(existing, shortId);
+    if (found === undefined) return { error: `no comment with id ${shortId}` };
+    if ("ambiguous" in found) return { error: `more than one comment starts with ${shortId}` };
     let changed = false;
     await this.harness.commit(async (tx) => {
       const doc = await tx.doc(CommentsDoc);
       const key = String(conversationId);
       const current = doc.byConversation[key]?.comments ?? [];
-      const next = setResolved(current, id, resolved);
+      const next = setResolved(current, found.id, resolved);
       if (!next.changed) return;
       changed = true;
       doc.byConversation[key] = { comments: next.comments };
     }, this.context);
-    return changed;
+    return { changed, id: found.id };
   }
 
   /**

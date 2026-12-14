@@ -140,12 +140,12 @@ export type StoredComment = {
   /**
    * The conversations that are told about this thread's new replies.
    *
-   * A comment thread is a channel: writing a comment or a reply subscribes you, and
-   * resolving unsubscribes, so "resolved" means "this conversation is done with this
-   * thread". Delivery goes to every subscriber except the reply's author — which is
-   * what makes "an agent never answers itself" mechanical rather than a rule in a
-   * prompt, and what lets a reviewer and the conversation that asked for it both see
-   * the same thread.
+   * A comment thread is a channel: writing a comment or a reply subscribes you. Resolving does
+   * *not* unsubscribe — that is a separate action, because a reviewer who is satisfied with the
+   * fix is not asking to stop hearing about the thread. Delivery goes to every subscriber except
+   * the reply's author — which is what makes "an agent never answers itself" mechanical rather
+   * than a rule in a prompt, and what lets a reviewer and the conversation that asked for it both
+   * see the same thread.
    *
    * Conversation ids as strings for the same reason `byConversation` uses them.
    * Absent on comments that predate the field: every reader treats it as optional and
@@ -229,7 +229,13 @@ export function addComment(
   return next.filter((_, index) => !drop.has(index));
 }
 
-/** Mark one comment resolved (or open again). Unknown ids change nothing. */
+/**
+ * Mark one comment resolved (or open again), by its exact id.
+ *
+ * Exact because the id it is given is one: a short id is resolved by the caller
+ * (`findByShortId`), so an unknown id here means the caller looked and found nothing — and it
+ * changes nothing rather than creating a phantom.
+ */
 export function setResolved(
   existing: readonly StoredComment[],
   id: string,

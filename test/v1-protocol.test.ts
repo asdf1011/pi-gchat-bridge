@@ -373,7 +373,7 @@ async function serveComments(
       comments: {
         add,
         reply: async () => ({ id: "x", notified: [] }),
-        resolve: async () => true,
+        resolve: async () => ({ changed: true, id: "x" }),
         drafts: async () => [],
         submit: async () => ({ sent: 0, notified: [] }),
         view: async () => [],
