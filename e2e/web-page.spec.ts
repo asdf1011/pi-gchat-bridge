@@ -437,6 +437,8 @@ test("layout: a long unbreakable line scrolls inside its bubble instead of widen
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/7/");
+  // Navigation can finish before the asynchronous history has painted this content.
+  await expect(page.locator("#log .body pre")).toBeVisible();
 
   const m = await page.evaluate(() => {
     const log = document.getElementById("log") as HTMLElement;
