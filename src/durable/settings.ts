@@ -32,7 +32,7 @@ export interface HarnessSettingsOptions {
   modelTimeoutMs?: number;
   /** How often a streaming partial is committed, ms. This is the Chat typing cadence. */
   partialIntervalMs?: number;
-  /** Model retries before a generation fails. */
+  /** Retries after the initial model request (default four); 0 disables retries. */
   maxRetries?: number;
 }
 
@@ -42,14 +42,21 @@ export function harnessSettings(
   const {
     modelTimeoutMs = Number(process.env.BRIDGE_MODEL_TIMEOUT_MS ?? 0),
     partialIntervalMs = Number(process.env.BRIDGE_PARTIAL_INTERVAL_MS ?? 100),
-    maxRetries = Number(process.env.BRIDGE_MODEL_MAX_RETRIES ?? 3),
+    maxRetries = Number(process.env.BRIDGE_MODEL_MAX_RETRIES ?? 4),
   } = options;
 
   return {
     // A hung provider request is the one failure the harness cannot checkpoint
     // its way out of. 0 leaves pi-durable's own default in place.
     stream: modelTimeoutMs > 0 ? { timeoutMs: modelTimeoutMs } : {},
-    retry: { enabled: maxRetries > 0, maxRetries, baseDelayMs: 1_000 },
+    // pi-ai caps retry delays at one minute by default; override that cap so the
+    // later exponential waits are not flattened.
+    retry: {
+      enabled: maxRetries > 0,
+      maxRetries,
+      baseDelayMs: 60_000,
+      maxAgentDelayMs: 8 * 60_000,
+    },
     // Automatic compaction, with a background summary started well before the
     // blocking threshold so a long turn rarely waits for one. Defaults follow
     // pi-durable's; the numbers are spelled out because they decide when a

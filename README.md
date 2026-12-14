@@ -381,6 +381,7 @@ decision for a bridge with shell access.
 | `PUBSUB_SUBSCRIPTION` | — (required) | `projects/.../subscriptions/...` |
 | `PI_CWD` | bridge dir | Working dir for pi tools |
 | `BRIDGE_DB` | `./bridge.sqlite` | The durable store. One process owns it |
+| `BRIDGE_MODEL_MAX_RETRIES` | `4` | Retries after the initial model request; `0` disables retries |
 | `TRANSCRIPT_INDEX` | `<store>-search.sqlite` | `transcript` index. Derived data; safe to delete |
 | `BRIDGE_BIND` | `127.0.0.1` | Address the HTTP server binds. Loopback by default; a tunnel or proxy goes in front |
 | `BRIDGE_TRUSTED_PROXY` | — | Address identity headers are trusted from. Empty = trust none, even on loopback |
@@ -397,6 +398,14 @@ decision for a bridge with shell access.
 | `BRIDGE_TOPIC_SUMMARY_BASE_URL` | `http://127.0.0.1:8091/v1` | The **titler** server — a second copy of the local model, for the reasons in [docs/architecture.md](docs/architecture.md#titles-and-the-second-local-model). Not the conversation router. |
 | `BRIDGE_TOPIC_SUMMARY_MODEL` | `lfm3-vl-2b-q8` | Model id requested from that endpoint. |
 | `BRIDGE_TOPIC_SUMMARY_TIMEOUT_MS` | `900000` (15 min) | Give up on a title after this long — CPU inference is slow and the server may have one slot. The job is detached, so waiting is free. |
+
+Retryable model failures wait **1, 2, 4 and 8 minutes** before the four default retries:
+15 minutes of waiting in total, plus time spent on the requests themselves. The same policy
+applies to conversation generation and compaction summaries. The durable engine persists the
+retry wait and handles cancellation; `/abort` stops the run. Non-retryable failures keep their
+existing immediate-failure behavior. If `BRIDGE_MODEL_MAX_RETRIES` requests more attempts,
+each additional wait is capped at eight minutes. This changes bridge policy only, not the
+provider libraries or their error classification.
 
 ## Testing
 

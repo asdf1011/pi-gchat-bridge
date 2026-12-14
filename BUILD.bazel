@@ -462,6 +462,18 @@ node_test(
 )
 
 node_test(
+    name = "durable-settings",
+    test = "test/durable-settings.test.ts",
+    deps = [
+        "//src/durable:settings",
+    ],
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)
+
+node_test(
     name = "entries",
     test = "test/entries.test.ts",
     deps = [
