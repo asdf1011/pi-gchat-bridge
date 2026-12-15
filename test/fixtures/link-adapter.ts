@@ -8,21 +8,15 @@
  */
 import http from "node:http";
 
-import { createHost, ipcLink } from "@earendil-works/chord";
+import { ipcLink } from "@earendil-works/chord";
 
-import { linkSessionHost } from "../../src/session-host/link.js";
+import { connectSessionHostClient, linkSessionHost } from "../../src/session-host/link.js";
 
 const port = Number(process.env.FIXTURE_PORT ?? 0);
 
-const client = createHost({
-  self: "fixture-adapter",
-  name: "fixture-adapter",
-  kind: "client",
-  upstream: {
-    link: ipcLink(process as unknown as Parameters<typeof ipcLink>[0]),
-    principal: "session-host",
-  },
-});
+const client = await connectSessionHostClient(
+  ipcLink(process as unknown as Parameters<typeof ipcLink>[0]),
+);
 const seam = linkSessionHost({ host: client });
 
 const server = http.createServer((req, res) => {
@@ -39,9 +33,26 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify({ pid: process.pid, cwd: info.cwd, dbPath: info.dbPath }));
       return;
     }
+    if (req.url === "/large-image") {
+      // Base64 is ~27 MiB: both request and response exceed the untrusted-link
+      // 16 MiB wire-part limit, while staying within Chat's attachment limit.
+      const data = Buffer.alloc(20 * 1024 * 1024, 0x5a).toString("base64");
+      const result = await seam.submit(1, { content: [{ type: "image", mimeType: "image/png", data }] });
+      const image = await seam.image(1, 1, 0);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        ...result,
+        bytes: image ? Buffer.from(image.data, "base64").length : 0,
+        same: image?.data === data,
+      }));
+      return;
+    }
     res.writeHead(404);
     res.end();
-  })();
+  })().catch((error: unknown) => {
+    res.writeHead(500, { "Content-Type": "text/plain" });
+    res.end(error instanceof Error ? error.message : String(error));
+  });
 });
 
 server.listen(port, "127.0.0.1", () => {

@@ -7,13 +7,18 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-import { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";
+import { Harness, MemoryStorage, createRegistry, LiveDoc, type ConversationId } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 import { BridgeHost } from "../src/durable/host.js";
+import { inProcessSessionHost } from "../src/session-host/inprocess.js";
+import type { ProjectedView } from "../src/session-host/projection.js";
 
 async function memoryHost(): Promise<BridgeHost> {
   const harness = await Harness.open(
@@ -278,4 +283,64 @@ test("commentary that produced an image is kept, because the picture is content"
   assert.equal(rows?.length, 1);
   assert.equal(rows?.[0]?.images?.length, 1);
   await host.harness.close(BACKGROUND_CONTEXT);
+});
+
+
+test("titles, artifacts, counts and live projection are not truncated to the watch window", async (t) => {
+  const host = await memoryHost();
+  t.after(() => host.harness.close(BACKGROUND_CONTEXT));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-history-window-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "early.txt");
+  fs.writeFileSync(file, "kept");
+  const { conversationId } = await host.createNamed("web:long", { model: { provider: "p", modelId: "m" } });
+  const append = (kind: string, model: unknown[]) => host.writeEntry(conversationId, { kind, data: {}, model });
+  await append("app.prompt", [{ role: "user", content: "first question" }]);
+  await append("app.answer", [{ role: "assistant", content: [{ type: "text", text: "first answer" }] }]);
+  await append("app.artifact", [{ role: "assistant", content: [{ type: "toolCall", id: "write-1", name: "write", arguments: { path: file } }] }]);
+  await host.writeEntry(conversationId, { kind: "app.state", data: { entryId: 1, state: "received" } });
+  for (let i = 0; i < 120; i++) await host.writeEntry(conversationId, { kind: "app.noise", data: { i } });
+  assert.deepEqual(await host.firstTurn(conversationId), { userText: "first question", assistantText: "first answer" });
+  assert.ok((await host.conversationState(conversationId))!.entries > 120);
+  const seam = inProcessSessionHost({ host, roots: [dir] });
+  assert.ok((await seam.artifacts(conversationId))?.some((artifact) => artifact.key === "early.txt"));
+  const snapshot = await seam.snapshot(conversationId);
+  assert.deepEqual(snapshot?.states, [{ entryId: 1, state: "received" }]);
+});
+
+test("independent real Durable watches survive another viewer detaching", async (t) => {
+  const host = await memoryHost();
+  t.after(() => host.harness.close(BACKGROUND_CONTEXT));
+  const { conversationId } = await host.createNamed("web:watch", { model: { provider: "p", modelId: "m" } });
+  const seam = inProcessSessionHost({ host, roots: [] });
+  const first: ProjectedView[] = [];
+  const second: ProjectedView[] = [];
+  const [a, b] = await Promise.all([
+    seam.attach(conversationId, (view) => first.push(view)),
+    seam.attach(conversationId, (view) => second.push(view)),
+  ]);
+  assert.ok(a && b);
+  t.after(() => { a.detach(); b.detach(); });
+  a.detach();
+  a.detach();
+  const firstLength = first.length;
+  await host.harness.commit(async (tx) => {
+    const live = await tx.doc(LiveDoc, conversationId as ConversationId);
+    live.generation = {
+      attempt: 1,
+      message: {
+        role: "assistant", api: "openai-completions", provider: "p", model: "m",
+        content: [{ type: "text", text: "still streaming" }],
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "stop", timestamp: 1,
+      },
+    };
+  }, BACKGROUND_CONTEXT);
+  // The real watch dispatches asynchronously, unlike a synchronous subscription fake.
+  for (let i = 0; i < 100 && second.at(-1)?.liveText !== "still streaming"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(second.at(-1)?.liveText, "still streaming");
+  assert.equal(first.length, firstLength);
 });

@@ -459,7 +459,7 @@ test("open repairs persisted pending generation before the scheduler resumes", a
       conversationId: conversation.id, type: "input", status: "placed", entry: entry.id,
     });
     const taskId = await tx.createTask(GenerationTask, {}, { ownership: { kind: "conversation" } });
-    (await tx.doc(LiveDoc, conversation.id)).run = { taskId, inputs: [submission.id] };
+    (await tx.doc(LiveDoc, conversation.id)).run = { taskId, inputs: [submission.id], turns: 0 };
     return submission.id;
   }, BACKGROUND_CONTEXT);
   assert.equal((await host.harness.inspect(BACKGROUND_CONTEXT)).scheduling, "paused");

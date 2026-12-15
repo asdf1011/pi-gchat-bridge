@@ -71,3 +71,12 @@ test("extra operator-configured attempts never wait longer than eight minutes", 
     );
   });
 });
+
+
+test("live progress is published at the requested cadence and persisted within one second", () => {
+  assert.deepEqual(harnessSettings({ partialIntervalMs: 125 }).progress, {
+    partialIntervalMs: 125,
+    outputIntervalMs: 125,
+    persistWithinMs: 1_000,
+  });
+});

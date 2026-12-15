@@ -36,7 +36,7 @@ export interface ArtifactEntryLike {
 }
 
 export interface ArtifactMessageLike {
-  content?: readonly ArtifactBlockLike[];
+  content?: string | readonly ArtifactBlockLike[];
 }
 
 export interface ArtifactBlockLike {
@@ -176,8 +176,8 @@ function toolPath(block: ArtifactBlockLike): string | undefined {
 /**
  * Every file one conversation touched, in first-touch order.
  *
- * `entries` are expected in commit order, which is what `viewState()` and the
- * `entries` table both give. Counting is per tool call, so "wrote once, edited
+ * `entries` are expected in commit order, from a paged history walk (not the
+ * bounded live-view window). Counting is per tool call, so "wrote once, edited
  * four times" is visible without reading the transcript.
  */
 export function deriveArtifacts(
@@ -187,7 +187,8 @@ export function deriveArtifacts(
   const byCanonical = new Map<string, ArtifactFile>();
   for (const entry of entries) {
     for (const message of entry.model ?? []) {
-      for (const block of message.content ?? []) {
+      if (!Array.isArray(message.content)) continue;
+      for (const block of message.content) {
         const named = toolPath(block);
         if (named === undefined) continue;
         const keyed = artifactKeyFor(named, roots);

@@ -21,8 +21,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import type { Context } from "@earendil-works/chord";
-import type { AgentChange, ConversationId, UserInput } from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
+import { transcriptEntries } from "../durable/transcript-entries.js";
+import type { AgentChange, Conversation, ConversationId, ConversationView, UserInput } from "@earendil-works/pi-durable";
 
 import {
   deriveArtifacts,
@@ -319,25 +320,17 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
   async function listArtifacts(conversationId: number): Promise<readonly ArtifactFile[] | undefined> {
     const conversation = await conversationOf(conversationId);
     if (!conversation) return undefined;
-    const opened = await conversation.viewState(host.context);
-    try {
-      const entries = (opened.value as { entries?: unknown }).entries ?? [];
-      const derived = deriveArtifacts(entries as readonly ArtifactEntryLike[], options.roots);
-      // Plus whatever the filesystem saw change during this conversation's
-      // turns: `bash` edits leave no path in the transcript to derive from.
-      // `presentArtifacts`: a file the transcript names may since have been renamed
-      // or deleted, and offering it is offering a 404.
-      const merged = presentArtifacts(
-        mergeArtifacts(derived, await host.observedFiles(conversationId), options.roots),
-      );
-      // Last, because an addition or a removal is authored: something inferred should have
-      // found the file and did not, or a person decided it does not belong.
-      return options.withOverrides
-        ? await options.withOverrides(conversationId, merged)
-        : merged;
-    } finally {
-      opened.dispose();
-    }
+    const entries: ArtifactEntryLike[] = [];
+    for await (const entry of transcriptEntries(conversation, host.context)) entries.push(entry);
+    const derived = deriveArtifacts(entries, options.roots);
+    // Keep artifacts older than the live view's 50-entry window, as well as
+    // files changed by bash and explicit additions/removals.
+    const merged = presentArtifacts(
+      mergeArtifacts(derived, await host.observedFiles(conversationId), options.roots),
+    );
+    return options.withOverrides
+      ? await options.withOverrides(conversationId, merged)
+      : merged;
   }
 
   // 0 = no cap: whoever built the seam decided unbounded tool runs are their
@@ -350,50 +343,11 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
   const conversationOf = (conversationId: number) =>
     host.harness.conversation(conversationId as unknown as ConversationId, host.context);
 
-  // --- shared view attachments ------------------------------------------------
-  //
-  // `viewState()` hands back an `AttachedReplicatedState`, whose `dispose()` "releases the
-  // source attachment" once. Two adapters watching one conversation need two *listeners* but
-  // only one source, and releasing that source from whichever viewer left first stopped frames
-  // for whoever stayed. So the source is opened once per conversation here and released when
-  // the last listener goes.
-  //
-  // This is what makes a second web adapter safe: with one viewer the behaviour is identical --
-  // open on first attach, release on detach -- and with two, neither can silence the other.
-  type OpenedView = Awaited<ReturnType<NonNullable<Awaited<ReturnType<typeof conversationOf>>>['viewState']>>;
-  const viewAttachments = new Map<number, { opened: OpenedView; listeners: Set<(value: unknown) => void> }>();
-  const viewOpening = new Map<number, Promise<OpenedView>>();
-
-  async function sharedView(
-    conversationId: number,
-    conversation: NonNullable<Awaited<ReturnType<typeof conversationOf>>>,
-  ): Promise<OpenedView> {
-    const existing = viewAttachments.get(conversationId);
-    if (existing) return existing.opened;
-    // Two attaches racing the first open must share one source, or the loser would leak a second.
-    const pending = viewOpening.get(conversationId);
-    if (pending) return pending;
-    const opening = (async () => {
-      const opened = await conversation.viewState(host.context);
-      viewAttachments.set(conversationId, { opened, listeners: new Set() });
-      viewOpening.delete(conversationId);
-      return opened;
-    })();
-    viewOpening.set(conversationId, opening);
-    return opening;
-  }
-
-  function sharedListeners(conversationId: number): Set<(value: unknown) => void> {
-    const entry = viewAttachments.get(conversationId);
-    if (entry === undefined) throw new Error(`no view attachment for conversation ${conversationId}`);
-    return entry.listeners;
-  }
-
-  function releaseView(conversationId: number): void {
-    const entry = viewAttachments.get(conversationId);
-    if (entry === undefined) return;
-    viewAttachments.delete(conversationId);
-    entry.opened.dispose();
+  // Pin context to the watch's last visible entry. An unbounded context read can
+  // race an append and mix a future answer with this frame's older live docs.
+  async function activeEntries(conversation: Conversation, view: ConversationView) {
+    const last = view.entries?.at(-1);
+    return last === undefined ? [] : (await conversation.context(host.context, { at: last.id })).entries;
   }
 
   const named = (name: string, binding: {
@@ -622,11 +576,12 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
     async snapshot(conversationId: number): Promise<ProjectedView | undefined> {
       const conversation = await conversationOf(conversationId);
       if (!conversation) return undefined;
-      const opened = await conversation.viewState(host.context);
+      const opened = await conversation.watch(host.context);
       try {
-        return projectView(opened.value as unknown as ViewLike);
+        const entries = await activeEntries(conversation, opened.value);
+        return projectView({ ...opened.value, entries } as unknown as ViewLike);
       } finally {
-        opened.dispose();
+        await opened.stop();
       }
     },
 
@@ -636,37 +591,37 @@ export function inProcessSessionHost(options: InProcessOptions): SessionHost {
     ): Promise<ViewHandle | undefined> {
       const conversation = await conversationOf(conversationId);
       if (!conversation) return undefined;
-      const opened = await sharedView(conversationId, conversation);
+      // Each watch owns its attachment; detaching one viewer cannot stop another.
+      // The watch's entries are only a window now. Projection still needs the
+      // active transcript (a turn or an unsettled state can be older than 50
+      // entries). Reload it when entries change, not on every streamed partial.
+      const opened = await conversation.watch(host.context);
       let attached = true;
-      // The listener is this viewer's own; only the *source attachment* is shared. That is the
-      // distinction `dispose()` blurs: it releases the source once, so releasing it from one
-      // viewer stops frames for every other viewer of the same conversation.
-      const listeners = sharedListeners(conversationId);
-      const listener = (value: unknown) => {
-        if (!attached) return;
-        onFrame(projectView(value as unknown as ViewLike));
-      };
-      listeners.add(listener);
-      opened.subscribe(listener);
-      // The current state as the first frame, which is what the seam promises. It is emitted *after*
-      // subscribing so a frame that arrives during the attach is not lost — a later frame supersedes
-      // this paint, and a frame is a whole snapshot, so painting this one over a newer commit costs
-      // one redundant repaint rather than a wrong screen. (An earlier comment here claimed the
-      // opposite ordering was what made it safe; both implementations have always subscribed first,
-      // which is the ordering that cannot *drop* anything.)
-      const snapshot = projectView(opened.value as unknown as ViewLike);
-      onFrame(snapshot);
-      return {
-        snapshot,
-        detach() {
-          if (!attached) return;
-          attached = false;
-          listeners.delete(listener);
-          // The source goes only when the last viewer has: with one adapter that is the same
-          // moment as before, and with two it is the moment that was missing.
-          if (listeners.size === 0) releaseView(conversationId);
-        },
-      };
+      try {
+        let window = opened.value.entries;
+        let entries = await activeEntries(conversation, opened.value);
+        const snapshot = projectView({ ...opened.value, entries } as unknown as ViewLike);
+        onFrame(snapshot);
+        opened.start(async (call) => {
+          if (!attached || call.kind !== "value") return;
+          if (call.value.entries !== window) {
+            entries = await activeEntries(conversation, call.value);
+            window = call.value.entries;
+          }
+          if (attached) onFrame(projectView({ ...call.value, entries } as unknown as ViewLike));
+        });
+        return {
+          snapshot,
+          detach() {
+            if (!attached) return;
+            attached = false;
+            void opened.stop();
+          },
+        };
+      } catch (error) {
+        await opened.stop();
+        throw error;
+      }
     },
 
     artifacts: listArtifacts,

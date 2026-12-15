@@ -38,7 +38,7 @@ test("primary origin refuses backend source and speech discovery; artifact backe
   const port = (probe.address() as net.AddressInfo).port;
   await new Promise<void>((resolve) => probe.close(() => resolve()));
   const child = fork(new URL("../dist/web-host.js", import.meta.url), [], {
-    execArgv: [], stdio: ["ignore", "pipe", "pipe", "ipc"],
+    execArgv: [], stdio: ["ignore", "pipe", "pipe", "ipc"], serialization: "advanced",
     env: { PATH: process.env.PATH, HOME: root, BRIDGE_WEB_PORT: String(port), BRIDGE_ARTIFACTS_DIR: root,
       BRIDGE_WEB_DEFAULT_PROVIDER: "preview", BRIDGE_WEB_DEFAULT_MODEL: "disabled" },
   });

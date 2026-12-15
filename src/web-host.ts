@@ -16,7 +16,7 @@
  */
 import http from "node:http";
 
-import { createHost, ipcLink } from "@earendil-works/chord";
+import { ipcLink } from "@earendil-works/chord";
 
 import fs from "node:fs";
 import path from "node:path";
@@ -24,7 +24,7 @@ import { appManifest, staticAppDirOf, resolveAppFile } from "./durable/apps.js";
 
 import { handleWebRequest } from "./web/routes.js";
 import { logger } from "./logger.js";
-import { linkSessionHost, LINK_PING_TIMEOUT_MS } from "./session-host/link.js";
+import { connectSessionHostClient, linkSessionHost } from "./session-host/link.js";
 import { serveRoutes } from "./shared/serve-routes.js";
 
 const port = Number(process.env.BRIDGE_WEB_PORT ?? 0);
@@ -94,27 +94,9 @@ if (!provider || !modelId) {
   process.exit(2);
 }
 
-const client = createHost({
-  self: "web-adapter",
-  name: "web-adapter",
-  kind: "client",
-  // The IPC channel is a forked Node channel, not the isomorphic shape chord
-  // types it against; the cast is the whole cost.
-  // The child-side value is about *this* process's view of the host: without it a starved
-  // adapter declares a host that is merely slow to be dead. The parent no longer needs it to
-  // tell a close from a crash -- it decides on the readiness marker. See `LINK_PING_TIMEOUT_MS`.
-  // During a boot this is the *shorter* of the two clocks: the parent gives every generation
-  // `max(pingTimeout, ADAPTER_BOOT_GRACE_MS)`, because chord cannot change a keepalive after accept.
-  // So a child-side expiry is the normal case for a long boot, and it is not survivable either --
-  // but not because this end kills it: `onClose` sees `ready` false and only logs. The generation
-  // finishes loading, announces itself on a link that is already gone, and is replaced when the
-  // boot budget expires.
-  upstream: {
-    link: ipcLink(process as unknown as Parameters<typeof ipcLink>[0]),
-    principal: "session-host",
-    pingTimeout: LINK_PING_TIMEOUT_MS,
-  },
-});
+const client = await connectSessionHostClient(
+  ipcLink(process as unknown as Parameters<typeof ipcLink>[0]),
+);
 const seam = linkSessionHost({ host: client });
 const model = { provider, modelId };
 

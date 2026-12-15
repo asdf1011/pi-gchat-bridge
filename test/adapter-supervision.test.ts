@@ -19,11 +19,17 @@ import http from "node:http";
 import net from "node:net";
 import test from "node:test";
 
-import { createHost, memoryLinkPair } from "@earendil-works/chord";
+import { memoryLinkPair } from "@earendil-works/chord";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 
 import { ADAPTER_BOOT_GRACE_MS, acceptAdapterLink, forkAdapter } from "../src/session-host/fork-adapter.js";
-import { serveSessionHost, LINK_PING_TIMEOUT_MS } from "../src/session-host/link.js";
-import type { SessionHost } from "../src/session-host/api.js";
+import {
+  connectSessionHostClient,
+  serveSessionHost,
+  sessionPrincipal,
+  LINK_PING_TIMEOUT_MS,
+} from "../src/session-host/link.js";
+import type { SessionHost, SubmitRequest } from "../src/session-host/api.js";
 
 /** A seam with no store behind it: two facts a child can read back. */
 function fakeSeam(): SessionHost {
@@ -44,9 +50,9 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 
-async function get(port: number, path: string): Promise<{ status: number; body: string }> {
+async function get(port: number, path: string, timeout = 2000): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const req = http.get({ host: "127.0.0.1", port, path, timeout: 2000 }, (res) => {
+    const req = http.get({ host: "127.0.0.1", port, path, timeout }, (res) => {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (chunk) => (body += chunk));
@@ -145,7 +151,7 @@ test("a link that dies is treated as a crash: the stranded adapter is replaced",
     // running and still accepting HTTP, so nothing but this wiring can notice that it can no longer
     // reach the host — the exact state that left the web and Chat adapters serving 500s until the
     // bridge was restarted by hand.
-    await objectHost.invalidatePrincipal((principal: unknown) => principal === "fixture-adapter");
+    objectHost.revoke("fixture-adapter", BACKGROUND_CONTEXT);
 
     // Not just "answers again" — it answered before, by hanging. The proof is a new pid: the host
     // killed the stranded generation and the supervisor forked one with a fresh channel.
@@ -202,7 +208,9 @@ test("a boot that outlives the keepalive is not replaced while its budget runs",
   //
   // That limit is the price of not leaving a wedged web adapter unbounded, and it is written down in
   // `acceptAdapterLink` rather than asserted away here.
-  const objectHost = serveSessionHost(fakeSeam());
+  const objectHost = serveSessionHost(fakeSeam(), {
+    heartbeat: { ping: 200, close: 1_000 },
+  });
   const port = await freePort();
   const ready = Promise.withResolvers<void>();
   const lines: string[] = [];
@@ -218,8 +226,6 @@ test("a boot that outlives the keepalive is not replaced while its budget runs",
     },
     (child, readiness) =>
       acceptAdapterLink(objectHost, child, "boot-adapter", readiness, {
-        pingTimeout: 1_000,
-        pingInterval: 200,
         bootGraceMs: 60_000,
       }),
   );
@@ -272,8 +278,6 @@ test("a marker that arrives after the link has gone is not a serving adapter", {
     },
     (child, readiness) =>
       acceptAdapterLink(objectHost, child, "boot-adapter", readiness, {
-        pingTimeout: 500,
-        pingInterval: 100,
         // Above `resetAfterMs` (60 s) on purpose: below it the generation is a failure on duration
         // alone and this test could not tell whether the marker guard did anything. Here it lives
         // past 60 s, so only the guard keeps it from counting as a healthy run.
@@ -323,7 +327,6 @@ test("a child that never announces itself is replaced when its boot budget expir
     },
     (child, readiness) =>
       acceptAdapterLink(objectHost, child, "boot-adapter", readiness, {
-        pingTimeout: 5_000,
         bootGraceMs: 3_000,
       }),
   );
@@ -403,16 +406,17 @@ test("a chord host accepts more than one generation, one link each", async () =>
   // The narrower claim, without a process: two links from one host, both usable. If `accept` were
   // once-only, the second adapter generation would start and then fail every call.
   const objectHost = serveSessionHost(fakeSeam());
-  const clients = [0, 1].map(() => {
-    const [down, up] = memoryLinkPair();
-    objectHost.accept(down, { principal: "fixture-adapter", kind: "client" });
-    return createHost({
-      self: "fixture-adapter",
-      name: "fixture-adapter",
-      kind: "client",
-      upstream: { link: up, principal: "session-host" },
-    });
-  });
+  const clients = await Promise.all(
+    [0, 1].map(async () => {
+      const [down, up] = memoryLinkPair();
+      objectHost.accept(
+        down,
+        { principal: sessionPrincipal("fixture-adapter") },
+        BACKGROUND_CONTEXT,
+      );
+      return connectSessionHostClient(up);
+    }),
+  );
 
   const { linkSessionHost } = await import("../src/session-host/link.js");
   for (const client of clients) {
@@ -485,5 +489,39 @@ test("a blanked variable really is blank in the child", { timeout: 60_000 }, asy
   } finally {
     supervisor.stop();
     delete process.env.FIXTURE_INHERITED;
+  }
+});
+
+
+test("own-process IPC carries an accepted 20 MiB image in both directions", { timeout: 120_000 }, async () => {
+  let received: string | undefined;
+  const objectHost = serveSessionHost({
+    ...fakeSeam(),
+    exists: async () => true,
+    submit: async (_id: number, request: SubmitRequest) => {
+      const image = Array.isArray(request.content) ? request.content.find((part) => part.type === "image") : undefined;
+      received = image?.type === "image" ? image.data : undefined;
+      return { submissionId: 1 };
+    },
+    image: async () => received === undefined ? undefined : { mimeType: "image/png", data: received },
+  });
+  const port = await freePort();
+  const supervisor = forkAdapter({
+    entry: new URL("./fixtures/link-adapter.ts", import.meta.url),
+    execArgv: ["--import", "tsx"],
+    env: { FIXTURE_PORT: String(port) },
+    marker: "FIXTURE_ADAPTER_LISTENING ",
+    log: () => {},
+  }, (child, readiness) => acceptAdapterLink(objectHost, child, "fixture-adapter", readiness));
+  try {
+    await eventually(port, "/state");
+    // No retries: a rejected or truncated submission/reply must fail this check.
+    const response = await get(port, "/large-image", 60_000);
+    assert.equal(response.status, 200, response.body);
+    assert.deepEqual(JSON.parse(response.body), { submissionId: 1, bytes: 20 * 1024 * 1024, same: true });
+    assert.equal(received?.length, Math.ceil(20 * 1024 * 1024 / 3) * 4);
+  } finally {
+    supervisor.stop();
+    await objectHost.close(BACKGROUND_CONTEXT);
   }
 });

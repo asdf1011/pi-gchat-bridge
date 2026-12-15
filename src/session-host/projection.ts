@@ -29,7 +29,7 @@ export interface EntryLike {
 
 export interface MessageLike {
   role?: string;
-  content?: readonly ContentLike[];
+  content?: string | readonly ContentLike[];
 }
 
 export interface ContentLike {
@@ -43,7 +43,7 @@ export interface ContentLike {
 export interface ToolLike {
   callId: string;
   name: string;
-  status: "pending" | "running" | "done";
+  status: "pending" | "running" | "sleeping" | "waiting" | "done";
   output?: string;
   arguments?: unknown;
 }
@@ -112,6 +112,7 @@ function statesOf(entries: readonly EntryLike[]): readonly { entryId?: number; s
 }
 
 export function messageText(message: MessageLike | undefined): string {
+  if (typeof message?.content === "string") return message.content;
   return (message?.content ?? [])
     .flatMap((block) => (block.type === "text" && typeof block.text === "string" ? [block.text] : []))
     .join("");
@@ -126,7 +127,7 @@ export function messageText(message: MessageLike | undefined): string {
  */
 export function toolCallsOf(message: MessageLike | undefined): Map<string, { name: string; arguments: unknown }> {
   const calls = new Map<string, { name: string; arguments: unknown }>();
-  for (const block of message?.content ?? []) {
+  for (const block of Array.isArray(message?.content) ? message.content : []) {
     if (block.type === "toolCall" && typeof block.id === "string") {
       calls.set(block.id, { name: block.name ?? "", arguments: block.arguments });
     }

@@ -4,21 +4,15 @@
  * `FIXTURE_CRASH_AFTER_MS` is its lifetime after the marker; the interesting value is one under
  * `ADAPTER_SERVED_SETTLE_MS`. Its point is in `adapter-supervision.test.ts`.
  */
-import { createHost, ipcLink } from "@earendil-works/chord";
+import { ipcLink } from "@earendil-works/chord";
 
-import { linkSessionHost } from "../../src/session-host/link.js";
+import { connectSessionHostClient, linkSessionHost } from "../../src/session-host/link.js";
 
 const crashAfterMs = Number(process.env.FIXTURE_CRASH_AFTER_MS ?? 50);
 
-const client = createHost({
-  self: "crash-adapter",
-  name: "crash-adapter",
-  kind: "client",
-  upstream: {
-    link: ipcLink(process as unknown as Parameters<typeof ipcLink>[0]),
-    principal: "session-host",
-  },
-});
+const client = await connectSessionHostClient(
+  ipcLink(process as unknown as Parameters<typeof ipcLink>[0]),
+);
 linkSessionHost({ host: client });
 
 process.stdout.write("CRASH_ADAPTER_LISTENING 127.0.0.1:0\n");

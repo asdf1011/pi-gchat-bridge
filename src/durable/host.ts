@@ -24,6 +24,7 @@ import {
   createRegistry,
   Harness,
   LiveDoc,
+  UsageDoc,
   type AgentChange,
   type AgentState,
   type Conversation,
@@ -39,8 +40,7 @@ import {
 
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Context } from "@earendil-works/chord";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { getAgentDir, ModelRuntime } from "@earendil-works/pi-coding-agent";
 
@@ -48,6 +48,7 @@ import type { ThinkingLevelName } from "../constants.js";
 import { logger } from "../logger.js";
 import { asThinkingLevel, effectiveThinkingLevel } from "../settings.js";
 import { modelKey } from "../shared/model-key.js";
+import { transcriptEntries } from "./transcript-entries.js";
 import type {
   AdapterEntry,
   ConversationState,
@@ -469,13 +470,13 @@ export class BridgeHost {
         // each use — so a conversation that changes cwd sees the change.
         env: ({ cwd }: { cwd?: string }) =>
           new NodeExecutionEnv({ cwd: cwd ?? options.cwd }),
-        onReport: (error: unknown, info: { type?: string; task?: { kind?: string } }) => {
+        onReport: (report) => {
           // Storage errors end the harness by design; everything else is a
           // faulted task, hook, tool or host callback. Neither is fatal to the
           // process, so both are logged rather than thrown.
           logger.error(
-            `[harness] ${info?.type ?? "report"}${info?.task?.kind ? ` (${info.task.kind})` : ""}:`,
-            error instanceof Error ? error.message : String(error),
+            `[harness] ${report.kind}${"task" in report && report.task ? ` (${report.task.kind})` : ""}:`,
+            report.error instanceof Error ? report.error.message : String(report.error),
           );
         },
       },
@@ -1569,13 +1570,12 @@ export class BridgeHost {
     if (!conversation) return undefined;
 
     const agent = await conversation.agent(this.context);
-    const view = await conversation.viewState(this.context);
-    const value = view.value as unknown as { entries?: readonly unknown[]; docs?: Record<string, unknown> };
-    view.dispose();
+    const usageState = await this.harness.snapshot(UsageDoc, conversation.id, this.context);
+    const { entries } = await conversation.context(this.context);
 
     const model = agent.model;
     if (!model) return undefined;
-    const usage = totalUsage(value.docs?.["pi.usage"]);
+    const usage = totalUsage(usageState);
     return {
       conversationId,
       model: modelKey(model),
@@ -1584,7 +1584,7 @@ export class BridgeHost {
       ...(agent.thinkingLevel ? { thinkingLevel: String(agent.thinkingLevel) } : {}),
       supportedLevels: thinkingLevelsOf(this.modelRuntime, model.provider, model.modelId),
       ...(usage === undefined ? {} : { usage }),
-      entries: value.entries?.length ?? 0,
+      entries: entries.length,
     };
   }
 
@@ -2361,20 +2361,11 @@ export class BridgeHost {
   private async userEntryIds(conversationId: number): Promise<number[]> {
     const conversation = await this.harness.conversation(conversationId as ConversationId, this.context);
     if (!conversation) return [];
-    const view = await conversation.viewState(this.context);
-    try {
-      const entries = (view.value as { entries?: readonly unknown[] }).entries ?? [];
-      const ids: number[] = [];
-      for (const raw of entries) {
-        const id = (raw as { id?: unknown }).id;
-        if (typeof id !== "number") continue;
-        const model = (raw as { model?: readonly { role?: string }[] }).model ?? [];
-        if (model.some((message) => message.role === "user")) ids.push(id);
-      }
-      return ids;
-    } finally {
-      view.dispose();
+    const ids: number[] = [];
+    for await (const entry of transcriptEntries(conversation, this.context)) {
+      if (entry.model?.some((message) => message.role === "user")) ids.push(entry.id);
     }
+    return ids;
   }
 
   /**
@@ -2464,10 +2455,18 @@ export class BridgeHost {
       this.context,
     );
     if (!conversation) return undefined;
-    const view = await conversation.viewState(this.context);
-    const entries = (view.value as { entries?: readonly unknown[] }).entries ?? [];
-    view.dispose();
-    return firstTurnOf(entries);
+    let userText = "";
+    for await (const entry of transcriptEntries(conversation, this.context)) {
+      for (const message of entry.model ?? []) {
+        const text = textOf(message);
+        if (!text) continue;
+        if (message.role === "user" && !userText) userText = text;
+        else if (message.role === "assistant" && userText) {
+          return { userText, assistantText: text };
+        }
+      }
+    }
+    return userText ? { userText, assistantText: "" } : undefined;
   }
 
   async close(): Promise<void> {
@@ -2662,25 +2661,6 @@ function messagesOfEntry(
     });
   }
   return out;
-}
-
-/** The first user message and the assistant reply that followed it. */
-function firstTurnOf(entries: readonly unknown[]): { userText: string; assistantText: string } | undefined {
-  let userText = "";
-  let assistantText = "";
-  for (const raw of entries) {
-    const messages = (raw as { model?: readonly { role?: string; content?: unknown }[] }).model ?? [];
-    for (const message of messages) {
-      const text = textOf(message);
-      if (!text) continue;
-      if (message.role === "user" && !userText) userText = text;
-      else if (message.role === "assistant" && userText && !assistantText) {
-        assistantText = text;
-        return { userText, assistantText };
-      }
-    }
-  }
-  return userText ? { userText, assistantText } : undefined;
 }
 
 /** Image blocks of one message, as `{mimeType, data}`. */

@@ -599,7 +599,7 @@ test("a dead link is reported once, and a host's refusal is not a dead link", as
     ledger,
     owns: () => true,
     conversations: async () => {
-      throw new ChordError("unavailable", "no route to session-host");
+      throw new ChordError({ code: "unavailable", message: "no route to session-host" });
     },
     entriesSince: async () => [],
     busy: async () => false,
@@ -622,7 +622,7 @@ test("a dead link is reported once, and a host's refusal is not a dead link", as
     ledger,
     owns: () => true,
     conversations: async () => {
-      throw new ChordError("invalid", "malformed argument");
+      throw new ChordError({ code: "invalid", reason: "args", message: "malformed argument" });
     },
     entriesSince: async () => [],
     busy: async () => false,

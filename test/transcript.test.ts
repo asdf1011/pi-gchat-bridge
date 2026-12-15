@@ -14,6 +14,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { applySqliteMigrations, SQLITE_MIGRATIONS } from "@earendil-works/pi-durable/storage/sqlite";
+import { openNodeSqliteDatabase, openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 
 import {
   catchUp,
@@ -659,8 +662,8 @@ test("readOrigins reads each conversation's stamps and ignores what it cannot pa
   db.exec(`
     CREATE TABLE documents (id INTEGER PRIMARY KEY, kind TEXT, scope_kind TEXT, owner_id INTEGER, retired_at INTEGER);
     CREATE TABLE document_revisions (document_id INTEGER, seq INTEGER, content TEXT);
-    INSERT INTO documents VALUES (1, '"gchat.origins"', 'conversation', 7, NULL);
-    INSERT INTO documents VALUES (2, '"gchat.origins"', 'conversation', 8, NULL);
+    INSERT INTO documents VALUES (1, 'gchat.origins', 'conversation', 7, NULL);
+    INSERT INTO documents VALUES (2, 'gchat.origins', 'conversation', 8, NULL);
     INSERT INTO document_revisions VALUES (1, 1, '{"byEntry":{"11":{"origin":"webui"}}}');
     INSERT INTO document_revisions VALUES (2, 1, 'not json');
   `);
@@ -800,7 +803,7 @@ test("readConversationNames reads the stored `name`, not the adapter's `label`",
   db.exec(`
     CREATE TABLE documents (id INTEGER PRIMARY KEY, kind TEXT, scope_kind TEXT, owner_id INTEGER, retired_at INTEGER);
     CREATE TABLE document_revisions (document_id INTEGER, seq INTEGER, content TEXT);
-    INSERT INTO documents VALUES (1, '"gchat.bindings"', 'session', 0, NULL);
+    INSERT INTO documents VALUES (1, 'gchat.bindings', 'session', 0, NULL);
   `);
   db.prepare("INSERT INTO document_revisions VALUES (1, 1, ?)").run(
     JSON.stringify({
@@ -824,7 +827,7 @@ test("readConversationNames prefers a title over a preview, and cleans both", ()
   db.exec(`
     CREATE TABLE documents (id INTEGER PRIMARY KEY, kind TEXT, scope_kind TEXT, owner_id INTEGER, retired_at INTEGER);
     CREATE TABLE document_revisions (document_id INTEGER, seq INTEGER, content TEXT);
-    INSERT INTO documents VALUES (1, '"gchat.bindings"', 'session', 0, NULL);
+    INSERT INTO documents VALUES (1, 'gchat.bindings', 'session', 0, NULL);
   `);
   db.prepare("INSERT INTO document_revisions VALUES (1, 1, ?)").run(
     JSON.stringify({
@@ -841,4 +844,44 @@ test("readConversationNames prefers a title over a preview, and cleans both", ()
   assert.equal(names.get(27202), "Ledger sync", "the title wins, and whitespace is collapsed");
   assert.equal(names.get(8508), "I don't see any names yet", "the preview is the fallback");
   assert.equal(names.has(9), false);
+});
+
+
+test("transcript metadata survives the real Durable v1-to-v3 SQLite migration", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "transcript-migration-"));
+  const file = path.join(dir, "store.sqlite");
+  try {
+    // Use the library's immutable old schema, not a hand-written approximation.
+    const old = await openNodeSqliteDatabase(file);
+    try {
+      await applySqliteMigrations(old, SQLITE_MIGRATIONS.slice(0, 1));
+      for (const [id, kind, scope, owner, content] of [
+        [2, "gchat.origins", "conversation", 7, { byEntry: { "11": { origin: "webui", at: 1 } } }],
+        [3, "gchat.bindings", "session", 0, { byChatKey: { "web:test": { conversationId: 7, name: "Migrated title" } } }],
+      ] as const) {
+        const record = { id, kind, createdAt: 1, scope: scope === "session" ? { kind: scope } : { kind: scope, conversationId: owner } };
+        await old.run(
+          "INSERT INTO documents (id, kind, family, key_value, scope_kind, owner_id, created_at, record) VALUES (?, ?, 0, ?, ?, ?, 1, ?)",
+          id, JSON.stringify(kind), JSON.stringify(""), scope, owner, JSON.stringify(record),
+        );
+        await old.run("INSERT INTO document_revisions VALUES (?, 1, 'base', 1, ?)", id, JSON.stringify(content));
+      }
+    } finally {
+      await old.close();
+    }
+    // This is exactly the storage open the upgraded bridge uses, on an isolated fixture.
+    const migrated = await openNodeSqliteStorage(file);
+    await migrated.close(BACKGROUND_CONTEXT);
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      assert.equal(db.prepare("SELECT version FROM durable_schema").get()?.version, 3);
+      assert.equal(db.prepare("SELECT kind FROM documents WHERE id = 2").get()?.kind, "gchat.origins");
+      assert.equal(readOrigins(db).get("7:11"), "webui");
+      assert.equal(readConversationNames(db).get(7), "Migrated title");
+    } finally {
+      db.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

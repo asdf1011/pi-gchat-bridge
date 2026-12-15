@@ -47,7 +47,7 @@ interface FakeOptions {
 function fakeHost(options: FakeOptions = {}): BridgeHost {
   const conversations = options.conversations ?? [1];
   const counters = { disposed: 0, subscribed: 0 };
-  const subscribers: ((value: unknown) => void)[] = [];
+  const subscribers = new Set<(value: unknown) => void>();
   (globalThis as Record<string, unknown>).__seamCounters = counters;
   (globalThis as Record<string, unknown>).__seamEmit = (value: unknown) => {
     for (const fn of subscribers) fn(value);
@@ -93,16 +93,33 @@ function fakeHost(options: FakeOptions = {}): BridgeHost {
       conversation: async (id: number) =>
         conversations.includes(id)
           ? {
-              viewState: async () => ({
-                value: options.view ?? {},
-                subscribe: (fn: (value: unknown) => void) => {
-                  counters.subscribed += 1;
-                  subscribers.push(fn);
-                },
-                dispose: () => {
-                  counters.disposed += 1;
-                },
+              context: async (_context: unknown, query?: { at?: number }) => ({
+                entries: (options.entries ?? (options.view as { entries?: readonly ArtifactEntryLike[] } | undefined)?.entries ?? [])
+                  .filter((entry) => query?.at === undefined || entry.id === undefined || entry.id <= query.at),
               }),
+              entries: async (_query: unknown, limit: number, cursor: number | undefined) => {
+                const entries = options.entries ?? (options.view as { entries?: readonly unknown[] } | undefined)?.entries ?? [];
+                const start = cursor ?? 0;
+                return { items: entries.slice(start, start + limit), ...(start + limit < entries.length ? { next: start + limit } : {}) };
+              },
+              watch: async () => {
+                let listener: ((value: unknown) => void) | undefined;
+                let stopped = false;
+                return {
+                  value: options.view ?? {},
+                  start: (fn: (call: unknown) => Promise<void>) => {
+                    counters.subscribed += 1;
+                    listener = (value: unknown) => { void fn({ kind: "value", value }); };
+                    subscribers.add(listener);
+                  },
+                  stop: async () => {
+                    if (!stopped) counters.disposed += 1;
+                    stopped = true;
+                    if (listener) subscribers.delete(listener);
+                    return { kind: "stopped" };
+                  },
+                };
+              },
               submit: async (draft: unknown) => {
                 options.calls?.push("submit");
                 options.submitted?.push(draft);
@@ -188,6 +205,7 @@ test("attach() delivers the current state first, then frames, and detaches once"
   assert.equal(frames.length, 1, "the snapshot arrives as the first frame");
 
   emit({ entries: [], docs: {} });
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(frames.length, 2);
 
   handle.detach();
@@ -604,5 +622,27 @@ test("a comment with no position at all is about the whole file", async () => {
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+test("snapshot pins active entries to the acquired watch, not a later appended answer", async () => {
+  const old = { id: 1, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "old answer" }] }] };
+  const later = { id: 2, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text: "later answer" }] }] };
+  const seam = inProcessSessionHost({
+    host: fakeHost({ view: { entries: [old], docs: {} }, entries: [old, later] }),
+    roots: [],
+  });
+  assert.equal((await seam.snapshot(1))?.lastAssistantText, "old answer");
+  const frames: string[] = [];
+  const attached = await seam.attach(1, (frame) => frames.push(frame.lastAssistantText));
+  assert.ok(attached);
+  try {
+    assert.deepEqual(frames, ["old answer"]);
+    emit({ entries: [old, later], docs: {} });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(frames, ["old answer", "later answer"]);
+  } finally {
+    attached.detach();
   }
 });

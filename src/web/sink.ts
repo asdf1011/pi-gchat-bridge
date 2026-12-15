@@ -3,7 +3,7 @@
  *
  * Chat and a browser are both clients of one conversation; neither owns it. The Chat sink paints a message via
  * `ReplyStream`, this one paints a `text/event-stream`, and both subscribe to
- * the same `viewState()`. A turn started in Chat streams into the browser, and a
+ * the same `watch()`. A turn started in Chat streams into the browser, and a
  * turn started in the browser appears in Chat, because they are not two
  * conversations being synchronised — they are one conversation being watched.
  *

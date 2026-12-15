@@ -23,9 +23,15 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 import { BridgeHost } from "../src/durable/host.js";
 import { inProcessSessionHost } from "../src/session-host/inprocess.js";
-import { CommentViewSchema, linkSessionHost, serveSessionHost } from "../src/session-host/link.js";
+import {
+  CommentViewSchema,
+  connectSessionHostClient,
+  linkSessionHost,
+  serveSessionHost,
+  sessionPrincipal,
+} from "../src/session-host/link.js";
 import { runCommand } from "../src/commands/command-surface.js";
-import { createHost } from "@earendil-works/chord";
+import type { SessionHost } from "../src/session-host/api.js";
 
 /** A host over in-memory storage with a model lookaside: no SQLite, no model. */
 async function memoryHost(): Promise<BridgeHost> {
@@ -64,13 +70,8 @@ async function bothEnds() {
 
   const server = serveSessionHost(inProcess);
   const [down, up] = memoryLinkPair();
-  server.accept(down, { principal: "owner", kind: "client" });
-  const client = createHost({
-    self: "client",
-    name: "client",
-    kind: "client",
-    upstream: { link: up, principal: "server" },
-  });
+  server.accept(down, { principal: sessionPrincipal("owner") }, BACKGROUND_CONTEXT);
+  const client = await connectSessionHostClient(up);
 
   return { host, inProcess, linked: linkSessionHost({ host: client }) };
 }
@@ -165,6 +166,116 @@ test("an unbound conversation is undefined, not an error", async () => {
   assert.equal(await linked.artifacts(999_999), undefined);
 });
 
+/** Poll until `ready()` or fail with the last state. */
+async function waitFor(ready: () => boolean, ms = 3000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (ready()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.ok(ready(), "condition did not become true in time");
+}
+
+test("state watching carries the full projection and detach stops its frames", async () => {
+  let emit: ((view: unknown) => void) | undefined;
+  let detached = 0;
+  const snapshot = {
+    liveText: "",
+    turnText: "",
+    busy: false,
+    lastAssistantText: "",
+    tools: [
+      { callId: "c1", name: "bash", status: "running" as const, arguments: { command: "ls" } },
+      { callId: "c2", name: "poll", status: "sleeping" as const },
+      { callId: "c3", name: "wait", status: "waiting" as const },
+    ],
+    states: [{ entryId: 3, state: "received" }, { state: "orphan" }],
+  };
+  const seam = {
+    exists: async () => true,
+    attach: async (_id: number, onFrame: (view: unknown) => void) => {
+      emit = onFrame;
+      return {
+        snapshot,
+        detach() {
+          detached += 1;
+        },
+      };
+    },
+  } as unknown as SessionHost;
+  const server = serveSessionHost(seam);
+  const [down, up] = memoryLinkPair();
+  server.accept(down, { principal: sessionPrincipal("owner") }, BACKGROUND_CONTEXT);
+  const linked = linkSessionHost({ host: await connectSessionHostClient(up) });
+
+  const frames: unknown[] = [];
+  const handle = await linked.attach(7, (frame) => frames.push(frame));
+  assert.ok(handle);
+  assert.deepEqual(frames[0], snapshot, "the whole projection crosses, including entry states");
+  assert.equal((frames[0] as { states: unknown[] }).states.length, 2);
+
+  const next = { ...snapshot, liveText: "streaming", busy: true };
+  emit?.(next);
+  await waitFor(() => frames.length >= 2);
+  assert.deepEqual(frames[1], next);
+
+  handle.detach();
+  await waitFor(() => detached === 1);
+  const before = frames.length;
+  emit?.({ ...next, liveText: "after detach" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(frames.length, before, "no frame arrives after detach");
+});
+
+test("a state watch follows a conversation across a replaced link", async () => {
+  let emit: ((view: unknown) => void) | undefined;
+  let current = {
+    liveText: "before",
+    turnText: "",
+    busy: false,
+    lastAssistantText: "",
+    tools: [],
+    states: [],
+  };
+  let attaches = 0;
+  const seam = {
+    exists: async () => true,
+    attach: async (_id: number, onFrame: (view: unknown) => void) => {
+      attaches += 1;
+      emit = onFrame;
+      return {
+        snapshot: current,
+        detach() {},
+      };
+    },
+  } as unknown as SessionHost;
+  const server = serveSessionHost(seam);
+  const [firstDown, firstUp] = memoryLinkPair();
+  server.accept(firstDown, { principal: sessionPrincipal("owner") }, BACKGROUND_CONTEXT);
+  const client = await connectSessionHostClient(firstUp);
+  const linked = linkSessionHost({ host: client });
+
+  const frames: { liveText: string }[] = [];
+  const handle = await linked.attach(1, (frame) => frames.push(frame));
+  assert.ok(handle);
+  assert.equal(frames[0]?.liveText, "before");
+
+  // The adapter's link dies and comes back as a fresh pair to the same host.
+  firstDown.close();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  const [secondDown, secondUp] = memoryLinkPair();
+  server.accept(secondDown, { principal: sessionPrincipal("owner") }, BACKGROUND_CONTEXT);
+  client.connect(secondUp, { principal: { kind: "session-host" } }, BACKGROUND_CONTEXT);
+
+  current = { ...current, liveText: "after reconnect" };
+  // The host may either keep the object (delivering the change) or attach it
+  // again on the new link (starting from the current value).
+  emit?.(current);
+  await waitFor(() => frames.some((frame) => frame.liveText === "after reconnect"), 5000);
+  handle.detach();
+  assert.ok(attaches >= 1);
+});
+
 test("a dead link is an error, not an empty store", async () => {
   // The other half of the 23 Nov outage (the restart half is in `adapter-supervision.test.ts`).
   //
@@ -181,14 +292,10 @@ test("a dead link is an error, not an empty store", async () => {
   const host = await memoryHost();
   const server = serveSessionHost(inProcessSessionHost({ host, roots: [] }));
   const [down] = memoryLinkPair();
-  server.accept(down, { principal: "owner", kind: "client" });
-  down.close("ping timeout");
+  server.accept(down, { principal: sessionPrincipal("owner") }, BACKGROUND_CONTEXT);
+  down.close();
 
-  const client = createHost({
-    self: "client",
-    name: "client",
-    kind: "client",
-    upstream: { link: down, principal: "server" },
+  const client = await connectSessionHostClient(down, {
     // What this test is about is that the failure arrives *as* unreachable rather than as data.
     // How long it waits first is chord's `readyTimeout`, defaulting to 60 s, and this file asserts
     // three such failures in sequence: left at the default it spent three minutes proving something
@@ -422,10 +529,8 @@ test("a tool allowlist rides the wire and reaches `configure`", async () => {
   const inProcess = inProcessSessionHost({ host, roots: [] });
   const server = serveSessionHost(inProcess);
   const [down, up] = memoryLinkPair();
-  server.accept(down, { principal: "owner", kind: "client" });
-  const linked = linkSessionHost({
-    host: createHost({ self: "client", name: "client", kind: "client", upstream: { link: up, principal: "server" } }),
-  });
+  server.accept(down, { principal: sessionPrincipal("owner") }, BACKGROUND_CONTEXT);
+  const linked = linkSessionHost({ host: await connectSessionHostClient(up) });
 
   // Through the link, so the schema is what carries it: a field missing from `AgentConfigSchema` would
   // be dropped silently and the conversation would be unrestricted.
@@ -494,17 +599,14 @@ async function twoAdapters() {
   const inProcess = inProcessSessionHost({ host, roots: [] });
 
   const server = serveSessionHost(inProcess);
-  const ends = ["web-adapter", "web-adapter-dev"].map((principal) => {
-    const [down, up] = memoryLinkPair();
-    server.accept(down, { principal, kind: "client" });
-    const client = createHost({
-      self: principal,
-      name: principal,
-      kind: "client",
-      upstream: { link: up, principal: "server" },
-    });
-    return { principal, linked: linkSessionHost({ host: client }) };
-  });
+  const ends = await Promise.all(
+    ["web-adapter", "web-adapter-dev"].map(async (principal) => {
+      const [down, up] = memoryLinkPair();
+      server.accept(down, { principal: sessionPrincipal(principal) }, BACKGROUND_CONTEXT);
+      const client = await connectSessionHostClient(up);
+      return { principal, linked: linkSessionHost({ host: client }) };
+    }),
+  );
 
   return { host, inProcess, primary: ends[0]!.linked, dev: ends[1]!.linked };
 }
@@ -626,7 +728,10 @@ test("creation categories agree across create, resolve, getOrCreate and listings
 
 
 test("immutable comment provenance is declared and survives the link", async () => {
-  assert.ok(CommentViewSchema.properties.atCommit, "the snapshot is part of the wire contract");
+  assert.ok(
+    JSON.stringify(CommentViewSchema).includes('"atCommit"'),
+    "the snapshot is part of the wire contract",
+  );
   const { host, linked } = await bothEnds();
   const created = await host.createNamed("threads/snapshot", { model: { provider: "p", modelId: "m" } });
   await host.addComment(created.conversationId, {

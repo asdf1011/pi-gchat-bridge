@@ -177,3 +177,14 @@ test("an idle conversation has said nothing this turn", () => {
   const projected = projectView({ entries: [user("hi"), assistant("done")], docs: {} });
   assert.equal(projected.turnText, "");
 });
+
+
+test("string messages and parked tool calls retain their Pi 1.10 shapes", () => {
+  assert.equal(messageText({ content: "plain text" }), "plain text");
+  assert.equal(toolCallsOf({ content: "plain text" }).size, 0);
+  for (const status of ["sleeping", "waiting"] as const) {
+    const projected = projectView({ docs: { "pi.live": { tools: [{ callId: "parked", name: "wait", status }] } } });
+    assert.equal(projected.tools[0]?.status, status);
+    assert.equal(activeTool(projected.tools)?.callId, "parked");
+  }
+});

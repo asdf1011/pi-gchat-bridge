@@ -126,6 +126,7 @@ ts_module(
     name = "host",
     src = "host.ts",
     deps = [
+        "//src/durable:transcript-entries",
         "//src/durable/extensions:artifact-guidance",
         "//src/durable/extensions:artifact-list-tools",
         "//src/durable/extensions:chat-format",
@@ -336,4 +337,9 @@ ts_module(
 filegroup(
     name = "all_sources",
     srcs = glob(["*.ts"]),
+)
+
+ts_module(
+    name = "transcript-entries",
+    src = "transcript-entries.ts",
 )

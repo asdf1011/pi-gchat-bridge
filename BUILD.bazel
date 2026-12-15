@@ -540,6 +540,8 @@ node_test(
     name = "host-history",
     test = "test/host-history.test.ts",
     deps = [
+        "//src/session-host:inprocess",
+        "//src/session-host:projection",
         "//src/durable:host",
     ],
     fixtures = ":fixtures",

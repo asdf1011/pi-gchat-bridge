@@ -30,7 +30,7 @@ export function defaultThinkingLevel(cwd: string): ThinkingLevelName {
 export interface HarnessSettingsOptions {
   /** Bound on one model request, ms. 0 disables. Replaces the stall watchdog's role. */
   modelTimeoutMs?: number;
-  /** How often a streaming partial is committed, ms. This is the Chat typing cadence. */
+  /** How often a streaming partial is published, ms. This is the Chat typing cadence. */
   partialIntervalMs?: number;
   /** Retries after the initial model request (default four); 0 disables retries. */
   maxRetries?: number;
@@ -76,13 +76,12 @@ export function harnessSettings(
     // silently dropping or auto-continuing them: the user can see what happened
     // and decide. The old bridge behaved the same way (replies stayed queued).
     afterFailedRun: "continue",
-    // After this many crashes in a row the task is parked instead of looping.
+    // After this many crashes in a row the task ends instead of looping.
     restartLimit: 5,
-    // Partials are committed at this cadence and become the text the Chat sink
-    // paints. Committing faster costs storage writes and buys nothing: Google
-    // Chat tolerates roughly one PATCH per second per message anyway (see
-    // stream.ts), so the sink throttles independently.
-    progress: { partialIntervalMs, outputIntervalMs: partialIntervalMs },
+    // Publish partials at the Chat typing cadence. Durable batches their storage
+    // for at most one second (its default); final answers and tool results flush
+    // immediately. A crash can lose that last second of streaming progress.
+    progress: { partialIntervalMs, outputIntervalMs: partialIntervalMs, persistWithinMs: 1_000 },
     // Tool calls in one assistant message are independent reads/writes by
     // construction (the old bridge ran pi's default, which is parallel).
     toolExecution: "parallel",

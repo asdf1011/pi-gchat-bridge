@@ -34,6 +34,7 @@ ts_module(
     name = "inprocess",
     src = "inprocess.ts",
     deps = [
+        "//src/durable:transcript-entries",
         "//src/durable:artifact-revisions",
         "//src/durable:artifact-vcs",
         "//src/durable:artifacts",
@@ -66,11 +67,11 @@ ts_module(
 ts_module(
     name = "link",
     src = "link.ts",
-    npm = ["typebox"],
     deps = [
         "//src/durable:artifacts",
         "//src/session-host:api",
         "//src/session-host:projection",
+        "//src:logger",
     ],
 )
 

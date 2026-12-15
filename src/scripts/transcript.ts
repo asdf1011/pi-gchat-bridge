@@ -432,7 +432,7 @@ export function readOrigins(store: DatabaseSync): Map<string, string> {
         `SELECT id, owner_id FROM documents
           WHERE kind = ? AND scope_kind = 'conversation' AND retired_at IS NULL`,
       )
-      .all('"gchat.origins"') as { id: number; owner_id: number }[];
+      .all('gchat.origins') as { id: number; owner_id: number }[];
   } catch {
     return origins;
   }
@@ -874,7 +874,7 @@ export function readConversationNames(store: DatabaseSync): Map<number, string> 
           WHERE kind = ? AND scope_kind = 'session' AND retired_at IS NULL
           ORDER BY id DESC LIMIT 1`,
       )
-      .get('"gchat.bindings"') as { id: number } | undefined;
+      .get('gchat.bindings') as { id: number } | undefined;
   } catch {
     return names;
   }

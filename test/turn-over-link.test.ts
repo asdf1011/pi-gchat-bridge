@@ -16,6 +16,7 @@ import type { AddressInfo } from "node:net";
 
 import { handleV1 } from "../src/session-host/v1-routes.js";
 import { observeTurn } from "../src/durable/observe.js";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { SessionHost } from "../src/session-host/api.js";
 
 /** A conversation whose turn is driven by the test, one step at a time. */
@@ -218,8 +219,8 @@ test("a painter driven over a link paints a turn end to end", async () => {
   // happened. Both failures were in the hops, not the operations — an `origin` the wire dropped, and
   // a `busy` read before the turn existed — so this drives the whole thing through one link pair and
   // asserts what the thread would have shown.
-  const { createHost, memoryLinkPair } = await import("@earendil-works/chord");
-  const { serveSessionHost, linkSessionHost } = await import("../src/session-host/link.js");
+  const { memoryLinkPair } = await import("@earendil-works/chord");
+  const { connectSessionHostClient, serveSessionHost, linkSessionHost, sessionPrincipal } = await import("../src/session-host/link.js");
   const { Painter } = await import("../src/durable/painter.js");
   const { Ledger } = await import("../src/durable/ledger.js");
   const fs = await import("node:fs");
@@ -229,13 +230,8 @@ test("a painter driven over a link paints a turn end to end", async () => {
   const host = turnHost();
   const server = serveSessionHost(host.seam);
   const [down, up] = memoryLinkPair();
-  server.accept(down, { principal: "chat-adapter", kind: "client" });
-  const client = createHost({
-    self: "chat-adapter",
-    name: "chat-adapter",
-    kind: "client",
-    upstream: { link: up, principal: "session-host" },
-  });
+  server.accept(down, { principal: sessionPrincipal("chat-adapter") }, BACKGROUND_CONTEXT);
+  const client = await connectSessionHostClient(up);
   const seam = linkSessionHost({ host: client });
 
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "turn-link-"));

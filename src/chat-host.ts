@@ -19,7 +19,7 @@
  */
 import http from "node:http";
 
-import { createHost, ipcLink } from "@earendil-works/chord";
+import { ipcLink } from "@earendil-works/chord";
 
 import { loadConfig } from "./config.js";
 import { logger } from "./logger.js";
@@ -35,7 +35,7 @@ import { startChatPainter } from "./chat/painter.js";
 import { handleDurableNotify } from "./durable/notify.js";
 import { nameUntitledConversations } from "./durable/naming.js";
 import { readBody } from "./web/routes.js";
-import { linkSessionHost, LINK_PING_TIMEOUT_MS } from "./session-host/link.js";
+import { connectSessionHostClient, linkSessionHost } from "./session-host/link.js";
 import { serveRoutes } from "./shared/serve-routes.js";
 
 const port = Number(process.env.BRIDGE_CHAT_PORT ?? 0);
@@ -46,25 +46,9 @@ if (!port) {
   process.exit(2);
 }
 
-const client = createHost({
-  self: "chat-adapter",
-  name: "chat-adapter",
-  kind: "client",
-  upstream: {
-    link: ipcLink(process as unknown as Parameters<typeof ipcLink>[0]),
-    principal: "session-host",
-    // The child-side value is about *this* process's view of the host: without it a starved adapter
-    // declares a host that is merely slow to be dead. The parent no longer needs it to tell a close
-    // from a crash -- it decides on the readiness marker. See `LINK_PING_TIMEOUT_MS`.
-    // During a boot this is the *shorter* of the two clocks: the parent gives every generation
-    // `max(pingTimeout, ADAPTER_BOOT_GRACE_MS)`, because chord cannot change a keepalive after
-    // accept. So a child-side expiry is the normal case for a long boot, and it is not survivable --
-    // not because this end kills it: `onClose` sees `ready` false and only logs. The generation
-    // then finishes loading, announces itself on a link that is already gone, and is replaced when
-    // the boot budget expires.
-    pingTimeout: LINK_PING_TIMEOUT_MS,
-  },
-});
+const client = await connectSessionHostClient(
+  ipcLink(process as unknown as Parameters<typeof ipcLink>[0]),
+);
 const seam = linkSessionHost({ host: client });
 
 /**

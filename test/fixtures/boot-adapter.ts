@@ -6,9 +6,9 @@
  */
 import http from "node:http";
 
-import { createHost, ipcLink } from "@earendil-works/chord";
+import { ipcLink } from "@earendil-works/chord";
 
-import { linkSessionHost } from "../../src/session-host/link.js";
+import { connectSessionHostClient, linkSessionHost } from "../../src/session-host/link.js";
 
 const port = Number(process.env.FIXTURE_PORT ?? 0);
 const bootMs = Number(process.env.FIXTURE_BOOT_MS ?? 0);
@@ -20,18 +20,10 @@ const booted = new Promise<void>((resolve) => {
 
 await booted;
 
-// Held so the fixture can close its own side, which is what a child's `pingTimeout` does on a boot
+// Held so the fixture can close its own side, which is what the child's keepalive does on a boot
 // longer than its own limit.
 const ownLink = ipcLink(process as unknown as Parameters<typeof ipcLink>[0]);
-const client = createHost({
-  self: "boot-adapter",
-  name: "boot-adapter",
-  kind: "client",
-  upstream: {
-    link: ownLink,
-    principal: "session-host",
-  },
-});
+const client = await connectSessionHostClient(ownLink);
 const seam = linkSessionHost({ host: client });
 
 const server = http.createServer((req, res) => {
@@ -48,15 +40,15 @@ const server = http.createServer((req, res) => {
 });
 
 // `FIXTURE_CLOSE_LINK_MS` makes the child close its *own* side of the link and then announce itself
-// anyway. That is the real path for it: both adapters pass `pingTimeout: LINK_PING_TIMEOUT_MS` on
-// their upstream, so a boot longer than two minutes closes from the child's end first -- and the
-// parent then sees a marker for a generation nobody can call.
+// anyway. That is the real path for it: the adapter client heartbeat closes after
+// `LINK_PING_TIMEOUT_MS`, so a boot longer than two minutes closes from the child's end first -- and
+// the parent then sees a marker for a generation nobody can call.
 const closeLinkMs = Number(process.env.FIXTURE_CLOSE_LINK_MS ?? 0);
 
 server.listen(port, "127.0.0.1", () => {
   if (closeLinkMs > 0) {
     setTimeout(() => {
-      ownLink.close("fixture: boot gave up");
+      ownLink.close();
       process.stdout.write(`BOOT_ADAPTER_LISTENING 127.0.0.1:${port}\n`);
     }, closeLinkMs).unref();
     return;

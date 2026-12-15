@@ -4,8 +4,9 @@
  * Both adapters need exactly this, and it was written twice — once for the web child and once for the
  * Chat child — with the same three parts in the same order:
  *
- *   1. `fork(entry, [], { stdio: ["ignore","pipe","inherit","ipc"] })`, because the IPC channel is
- *      the chord link and stdout is the only safe place to announce readiness;
+ *   1. `fork(entry, [], { stdio: ["ignore","pipe","pipe","ipc"], serialization: "advanced" })`, because
+ *      the IPC channel is the chord link (whose binary codec sends `Uint8Array` frames) and stdout is
+ *      the only safe place to announce readiness;
  *   2. a `supervise()` loop, so a crashed adapter comes back with backoff instead of leaving its
  *      surface down until someone restarts the bridge;
  *   3. `objectHost.accept(ipcLink(child), …)` per generation, because a dead child's channel is gone
@@ -27,10 +28,13 @@
  */
 import { fork, type ChildProcess } from "node:child_process";
 
-import { ipcLink } from "@earendil-works/chord";
+import { ipcLink, TellingLink } from "@earendil-works/chord";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 
 import { logger } from "../logger.js";
-import { LINK_PING_TIMEOUT_MS } from "./link.js";
+import { ADAPTER_BOOT_GRACE_MS } from "./link.js";
+
+export { ADAPTER_BOOT_GRACE_MS };
 import { supervise, type Supervisor } from "./supervisor.js";
 import type { Host } from "@earendil-works/chord";
 
@@ -86,6 +90,9 @@ export function forkAdapter(
         // no readable cause, only "child exited (code 1)". A dying adapter has to say why in the
         // log that is being watched.
         stdio: ["ignore", "pipe", "pipe", "ipc"],
+        // Chord 1.10's binary link codec sends Uint8Array frames; Node's default JSON IPC turns
+        // those into plain objects, which `ipcLink` skips as non-link messages.
+        serialization: "advanced",
         env: { ...process.env, ...(options.env ?? {}) },
         ...(options.execArgv ? { execArgv: options.execArgv } : {}),
       }),
@@ -183,27 +190,6 @@ function stallNote(): string {
   return ` (this process had not run for ${Math.round(stalled / 1_000)} s, so the link was lost to starvation, not to a dead adapter)`;
 }
 
-/**
- * How long a generation may take to announce itself before it is replaced.
- *
- * A *boot* budget, deliberately not the keepalive: "has a serving peer gone quiet" and "how long may
- * loading a module graph take" are different questions. Ten minutes, against a worst measured boot of
- * 220 s on this machine.
- *
- * It is armed once in `acceptAdapterLink` rather than inside `onClose`: a close before the marker
- * goes down the log-only branch below, so without a timer of its own a generation that never
- * announces itself would never be replaced.
- *
- * What it does *not* cover: a child that hangs inside `createHost` and loses its channel, which
- * `onClose` kills well before the budget. What it does cover is a child that keeps its link and
- * never announces itself.
- *
- * It is also this end's keepalive, for every generation rather than only while booting: chord cannot
- * change a keepalive after `accept`, so `acceptAdapterLink` hands it `max(pingTimeout, bootGraceMs)`.
- * The adapters pass their own `LINK_PING_TIMEOUT_MS` upstream and can still close from that side; a
- * close without a marker only logs, and this budget keeps running until it expires.
- */
-export const ADAPTER_BOOT_GRACE_MS = 600_000;
 
 /**
  * How long a generation must stay up after announcing itself to count as having served.
@@ -259,33 +245,61 @@ export function acceptAdapterLink(
   child: ChildProcess,
   principal: string,
   readiness: AdapterReadiness,
-  // Overridden only by tests, which cannot wait two minutes for a keepalive close or ten for a boot.
-  // Production passes nothing, and the defaults are the real policy.
-  limits: { pingTimeout?: number; pingInterval?: number; bootGraceMs?: number } = {},
+  // Overridden only by tests, which cannot wait ten minutes for a boot budget.
+  limits: { bootGraceMs?: number } = {},
 ): void {
-  const pingTimeout = limits.pingTimeout ?? LINK_PING_TIMEOUT_MS;
-  const pingInterval = limits.pingInterval;
   const bootGraceMs = limits.bootGraceMs ?? ADAPTER_BOOT_GRACE_MS;
-  const link = ipcLink(child as unknown as Parameters<typeof ipcLink>[0]);
+  const raw = ipcLink(child as unknown as Parameters<typeof ipcLink>[0]);
+  let closedBy: "local" | "peer" | undefined;
+  const handleLinkGone = (reason: string): void => {
+    if (readiness.linkGone === true) return;
+    // Mark the record: a marker that arrives after this cannot make the generation serve, because
+    // chord has abandoned the link and the child cannot open another. `forkAdapter`'s marker handler
+    // reads this before it reports the adapter ready.
+    readiness.linkGone = true;
+    // A child that merely died closes its channel first and is reaped a few milliseconds later.
+    // Waiting for that turn keeps the log honest — a crash says so once, from the supervisor — and
+    // stops a second SIGKILL being sent to a process that is already gone.
+    setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      if (readiness.ready) {
+        // A serving generation whose link has gone: the child closed, the channel dropped, or the
+        // host's keepalive expired. Chord leaves it bound to a dead link and it cannot reopen one, so
+        // it is replaced -- which is also what `stallNote()` reports on.
+        logger.warn(
+          `[supervisor] ${principal} lost its link to the session host (${reason}) — restarting the adapter${stallNote()}`,
+        );
+        // SIGKILL, not SIGTERM: the link is usually closed *because* the peer could not answer for
+        // long enough to run its own exit handlers, so asking it to exit politely may never be heard.
+        child.kill("SIGKILL");
+        return;
+      }
+      // Never announced itself: say what happened. The deadline is the boot timer's, not this one's.
+      logger.warn(
+        `[supervisor] ${principal} closed its link after ${Math.round((Date.now() - readiness.startedAt) / 1_000)} s ` +
+          `without announcing itself (${reason}); the boot budget is still running`,
+      );
+    }, 25).unref();
+  };
+  const link = new TellingLink(raw, {
+    linkLost: () => {
+      closedBy = "local";
+      handleLinkGone("closed by this end");
+    },
+    linkClosed: () => {
+      if (closedBy === undefined) closedBy = "peer";
+      handleLinkGone("closed by the peer");
+    },
+  });
   // Not `Infinity`: the parent is the only thing that can replace some adapters. `chat/painter.ts`
   // exits when its link is unreachable, but `web-host.ts` has no such path, so a web adapter whose
   // link dies would keep serving errors until someone restarted the bridge.
-  // `readyAt` is always undefined here -- `acceptAdapterLink` is only reached from `onStart`, before
-  // anything has been read from stdout -- so this is not the conditional it looks like: every
-  // generation gets `bootGraceMs` as its keepalive for its whole life.
   //
-  // That is a deliberate trade, not an oversight. Chord gives no way to change a link's keepalive
-  // after `accept` (a second `accept` builds a fresh `Connection` whose ack counters trip the
-  // protocol check), so a boot allowance and a serving bound cannot be two numbers on one link. The
-  // choice is between a wedged adapter noticed in two minutes and a slow boot killed at two minutes;
-  // the incident says the second is worse. The cost is stated: a generation that serves and then
-  // wedges is replaced in `bootGraceMs`, not in `pingTimeout`.
-  objectHost.accept(link, {
-    principal,
-    kind: "client",
-    pingTimeout: Math.max(pingTimeout, bootGraceMs),
-    ...(pingInterval === undefined ? {} : { pingInterval }),
-  });
+  // The heartbeat itself lives on the host (`serveSessionHost` gives it a close bound of the boot
+  // budget), because Chord 1.10 configures keepalive per host rather than per accepted link.
+  // This is our own fork, not a network peer. Keep the principal restricted,
+  // but do not impose Chord's untrusted 16 MiB part cap on accepted attachments.
+  objectHost.accept(link, { principal: { kind: principal }, trusted: true }, BACKGROUND_CONTEXT);
 
   // One deadline, armed once. It bounds "how long a generation may take to announce itself" whether
   // or not the child also closed its link: two branches ending in the same SIGKILL on two different
@@ -305,36 +319,6 @@ export function acceptAdapterLink(
     child.kill("SIGKILL");
   }, bootGraceMs);
   boot.unref();
-
-  link.onClose((reason) => {
-    // Mark the record: a marker that arrives after this cannot make the generation serve, because
-    // chord has abandoned the link and the child cannot open another. `forkAdapter`'s marker handler
-    // reads this before it reports the adapter ready.
-    readiness.linkGone = true;
-    // A child that merely died closes its channel first and is reaped a few milliseconds later.
-    // Waiting for that turn keeps the log honest — a crash says so once, from the supervisor — and
-    // stops a second SIGKILL being sent to a process that is already gone.
-    setTimeout(() => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      if (readiness.ready) {
-        // A serving generation whose link has gone: the child closed, the channel dropped, or this
-        // end's keepalive expired. Chord leaves it bound to a dead link and it cannot reopen one, so
-        // it is replaced -- which is also what `stallNote()` reports on.
-        logger.warn(
-          `[supervisor] ${principal} lost its link to the session host (${reason}) — restarting the adapter${stallNote()}`,
-        );
-        // SIGKILL, not SIGTERM: the link is usually closed *because* the peer could not answer for
-        // long enough to run its own exit handlers, so asking it to exit politely may never be heard.
-        child.kill("SIGKILL");
-        return;
-      }
-      // Never announced itself: say what happened. The deadline is the boot timer's, not this one's.
-      logger.warn(
-        `[supervisor] ${principal} closed its link after ${Math.round((Date.now() - readiness.startedAt) / 1_000)} s ` +
-          `without announcing itself (${reason}); the boot budget is still running`,
-      );
-    }, 25).unref();
-  });
 
   child.once("exit", () => clearTimeout(boot));
 }
