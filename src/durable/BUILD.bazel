@@ -151,6 +151,7 @@ ts_module(
         "//src/durable:model-failures-doc",
         "//src/durable:observed-files",
         "//src/durable:origins-doc",
+        "//src/durable:package-providers",
         "//src/durable:settings",
         "//src/session-host:api",
         "//src/shared:model-key",
@@ -273,6 +274,14 @@ ts_module(
 ts_module(
     name = "origins-doc",
     src = "origins-doc.ts",
+)
+
+ts_module(
+    name = "package-providers",
+    src = "package-providers.ts",
+    deps = [
+        "//src:logger",
+    ],
 )
 
 ts_module(

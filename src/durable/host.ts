@@ -48,6 +48,7 @@ import type { ThinkingLevelName } from "../constants.js";
 import { logger } from "../logger.js";
 import { asThinkingLevel, effectiveThinkingLevel } from "../settings.js";
 import { modelKey } from "../shared/model-key.js";
+import { registerPackageProviders } from "./package-providers.js";
 import { transcriptEntries } from "./transcript-entries.js";
 import type {
   AdapterEntry,
@@ -284,6 +285,14 @@ export class BridgeHost {
   static async open(options: BridgeHostOptions): Promise<BridgeHost> {
     const context = options.context ?? BACKGROUND_CONTEXT;
     const modelRuntime = options.modelRuntime ?? (await ModelRuntime.create());
+    if (options.modelRuntime === undefined) {
+      // OAuth backends installed as pi packages (`pi install npm:pi-antigravity`)
+      // register their provider from an extension, which `ModelRuntime.create()`
+      // never runs. Without this the models exist for the TUI and not for `/model`
+      // here. Only model registrations are taken; see package-providers.ts.
+      // An injected runtime is the caller's to configure (tests, previews).
+      await registerPackageProviders(modelRuntime, { cwd: options.cwd });
+    }
 
     // Before the harness, and before the Pub/Sub subscription: a second bridge
     // on the same database would answer the same Chat messages from a fresh

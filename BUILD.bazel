@@ -743,6 +743,18 @@ node_test(
 )
 
 node_test(
+    name = "package-providers",
+    test = "test/package-providers.test.ts",
+    deps = [
+        "//src/durable:package-providers",
+    ],
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)
+
+node_test(
     name = "painter",
     test = "test/painter.test.ts",
     deps = [
