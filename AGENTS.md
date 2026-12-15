@@ -141,3 +141,9 @@ npx tsx --test test/prepare-deploy-directory.test.ts          # the one that can
   ```
   python3 bazel/audit.py
   ```
+- **`node_modules` is cached by content, not by its directory path.** `@npm` writes a digest of
+  `package.json`, `package-lock.json` and the host platform/arch into its marker
+  (`bazel/dependency_identity.mjs`), and `//:node_modules` keys its tree artifact on that marker,
+  so a lockfile change invalidates typechecks and test runtime instead of reusing an older tree
+  from the shared disk cache. `bazel test //:dependency-identity-test` verifies both the marker
+  identity and that installed package versions match `package-lock.json`.

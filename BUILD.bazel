@@ -11,7 +11,7 @@ mean reproducing TypeScript's module graph in Bazel, and `tsc` would then be run
 against declarations it had to be told about -- reimplementing the compiler to cache it.
 """
 
-load("//bazel:deps.bzl", "dir_artifact")
+load("//bazel:deps.bzl", "dependency_identity_test", "dir_artifact")
 load("//bazel:test.bzl", "node_test", "RUNTIME_FILES")
 load("//bazel:tsc.bzl", "tsc_build", "tsc_check")
 
@@ -39,11 +39,24 @@ filegroup(
 )
 
 # The installed packages as one opaque directory artifact rather than 17,678 declared files.
-# Nothing in this repository edits them; `tsc` reads the tree by module resolution.
+# Nothing in this repository edits them; `tsc` reads the tree by module resolution. The
+# repository marker is a digest of the dependency inputs and platform, so this action and
+# everything downstream invalidate when the lockfile changes. `//:dependency-identity-test`
+# asserts that identity and the installed versions against the lockfile.
 dir_artifact(
     name = "node_modules",
     anchor = "@npm//:root",
     subdir = "node_modules",
+)
+
+dependency_identity_test(
+    name = "dependency-identity-test",
+    node_modules = ":node_modules",
+    identity = "@npm//:root",
+    package_json = "package.json",
+    package_lock = "package-lock.json",
+    identity_script = "//bazel:dependency_identity.mjs",
+    test_script = "//bazel:dependency_identity_test.mjs",
 )
 
 # The compiled tree, for the deploy and for `//:secret-get`.

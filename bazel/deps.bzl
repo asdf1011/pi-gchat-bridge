@@ -7,7 +7,9 @@ platform packages, and install scripts.
 
 `npm ci` installs exactly what the lock names and nothing else, so the tree is reproducible
 from two committed files. Bazel caches the result in the output base: a rebuild reuses it, and
-only a lockfile change refetches.
+only a lockfile change refetches. The repository's marker carries a digest of those committed
+inputs (plus host platform/arch) so the shared disk cache keys the tree artifact by content
+rather than by an empty file.
 """
 
 _DEPS = [
@@ -42,17 +44,42 @@ def _node_modules_impl(rctx):
     if result.return_code != 0:
         fail("npm ci failed:\n%s\n%s" % (result.stdout[-4000:], result.stderr[-4000:]))
 
-    rctx.file("marker", "")
+    # A declared action input has to identify the bytes it represents, and this directory is
+    # deliberately one opaque tree rather than thousands of declared files. The marker is that
+    # identity: a deterministic digest of package.json, package-lock.json and the host
+    # platform/arch that selects optional packages. Without it the marker would be empty, the
+    # `dir_artifact` action key would be identical across lockfiles, and the shared disk cache
+    # would serve an older `node_modules` -- a false pass for typechecks and tests that ran
+    # against 1.4 while the lock named 1.10.
+    identity_script = rctx.path(rctx.attr.identity_script)
+    rctx.watch(identity_script)
+    identity = rctx.execute(
+        [
+            "node",
+            str(identity_script),
+            str(rctx.path("package.json")),
+            str(rctx.path("package-lock.json")),
+        ],
+        timeout = 60,
+        quiet = True,
+    )
+    if identity.return_code != 0:
+        fail("could not compute node_modules identity:\n%s\n%s" % (identity.stdout[-4000:], identity.stderr[-4000:]))
+    digest = identity.stdout.strip()
+    if not digest:
+        fail("node_modules identity was empty")
+    rctx.file("marker", digest + "\n")
     rctx.file(
         "BUILD.bazel",
         "\n".join([
             'package(default_visibility = ["//visibility:public"])',
             "",
-            "# The installed tree, as ONE file: `marker`, an empty file, representing the whole",
-            "# directory. Nothing reads it. Its purpose is that a `glob([\"node_modules/**\"])`",
-            "# makes 17,678 declared inputs, and every server start then spends half a minute",
-            "# walking them -- for a tree that is never edited file by file and is only ever read",
-            "# as a blob by the compiler.",
+            "# The installed tree, as ONE file: `marker`, whose contents are the content identity",
+            "# of package.json + package-lock.json for this platform/arch. That is what makes",
+            "# the tree artifact safe to cache: its action key changes whenever dependencies",
+            "# change. It also keeps a `glob([\"node_modules/**\"])` from making 17,678 declared",
+            "# inputs, where every server start would spend half a minute walking a tree the",
+            "# compiler only reads as a blob.",
             'filegroup(',
             '    name = "root",',
             '    srcs = ["marker"],',
@@ -91,9 +118,12 @@ def _dir_impl(ctx):
         # where the repository was written.
         #
         # The cost is honest to state: the action reads a path beside its declared input rather
-        # than the input itself, so Bazel cannot verify the bytes it copies. That is acceptable
-        # only because the tree is produced by this build's own repo rule and is read-only
-        # afterwards -- no other action writes to it.
+        # than the input itself, so Bazel cannot verify the bytes it copies. What keeps the
+        # cache honest is that `anchor` carries a content identity for `subdir` (for `@npm`, a
+        # digest of the dependency inputs and platform, not an empty marker); an empty anchor
+        # would make the action key constant and let the shared disk cache reuse a stale
+        # directory across lockfile changes. The tree is produced by this build's own repo rule
+        # and is read-only afterwards -- no other action writes to it.
         execution_requirements = {"no-sandbox": "1"},
     )
     return [DefaultInfo(files = depset([out]))]
@@ -120,10 +150,63 @@ node_modules = repository_rule(
         # than defaulted to a path: where npm caches is a property of the machine, and a path
         # written here would pin every checkout to this deployment's layout.
         "npm_cache": attr.string(default = ""),
+        "identity_script": attr.label(
+            default = Label("//bazel:dependency_identity.mjs"),
+            allow_single_file = True,
+            doc = "Deterministic dependency-identity script used to stamp the tree artifact.",
+        ),
     },
     doc = """The `node_modules` tree for this repository, from `npm ci`.
 
     Cached by Bazel per output base. Nothing about the build's inputs is invented here: they
-    are the lockfile npm already maintains.
+    are the lockfile npm already maintains. The exposed marker carries a content identity for
+    those inputs so `dir_artifact` and everything downstream invalidate when dependencies
+    change, not only when the marker file's path changes.
     """,
+)
+
+
+def _dependency_identity_test_impl(ctx):
+    out = ctx.actions.declare_file(ctx.attr.name + ".sh")
+    node_modules = ctx.attr.node_modules[DefaultInfo].files.to_list()[0]
+    files = [
+        ctx.file.identity_script,
+        ctx.file.test_script,
+        ctx.file.identity,
+        ctx.file.package_json,
+        ctx.file.package_lock,
+        node_modules,
+    ]
+    ctx.actions.write(
+        out,
+        "\n".join([
+            "#!/bin/bash",
+            "set -euo pipefail",
+            'R="${TEST_SRCDIR}/${TEST_WORKSPACE}"',
+            'node "$R/%s" "$R/%s" "$R/%s" "$R/%s" "$R/%s"' % (
+                ctx.file.test_script.short_path,
+                node_modules.short_path,
+                ctx.file.identity.short_path,
+                ctx.file.package_json.short_path,
+                ctx.file.package_lock.short_path,
+            ),
+            "",
+        ]),
+        is_executable = True,
+    )
+    return [DefaultInfo(executable = out, runfiles = ctx.runfiles(files = files))]
+
+
+dependency_identity_test = rule(
+    implementation = _dependency_identity_test_impl,
+    test = True,
+    attrs = {
+        "node_modules": attr.label(mandatory = True, doc = "The installed tree artifact."),
+        "identity": attr.label(allow_single_file = True, mandatory = True, doc = "The repository marker carrying the dependency identity."),
+        "package_json": attr.label(allow_single_file = True, mandatory = True, doc = "The manifest the identity covers."),
+        "package_lock": attr.label(allow_single_file = True, mandatory = True, doc = "The lockfile the installed tree must match."),
+        "identity_script": attr.label(allow_single_file = True, mandatory = True, doc = "The deterministic identity implementation."),
+        "test_script": attr.label(allow_single_file = True, mandatory = True, doc = "The assertions run by this test."),
+    },
+    doc = "Asserts the npm marker identifies the dependency inputs and the installed tree matches the lockfile.",
 )

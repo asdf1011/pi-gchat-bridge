@@ -1,1 +1,1 @@
-exports_files(["audit.py"])
+exports_files(["audit.py", "dependency_identity.mjs", "dependency_identity_test.mjs"])

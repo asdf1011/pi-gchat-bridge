@@ -4,7 +4,8 @@ load("//bazel:module.bzl", "module_sources")
 
 def _chromium_impl(rctx):
     npm = rctx.path(rctx.attr.npm).dirname.get_child("node_modules")
-    # Track the lock as well as the npm repository's marker (whose contents are empty).
+    # Track the lockfile directly; the browser revision is selected by the locked Playwright
+    # package, not by the npm tree's own content digest.
     lock = rctx.read(rctx.attr.lockfile)
     result = rctx.execute(
         ["node", str(npm.get_child("@playwright/test/cli.js")), "install", "chromium", "--only-shell"],
