@@ -2950,6 +2950,10 @@ test("artifacts: zooming a picture changes only the picture, not the drawer", as
   await page.goto("/7/");
   await page.locator("#artifacts-toggle").click();
   await page.locator("#artifact-list li").first().click();
+  // Clicking starts navigation; the child frame can still be about:blank.
+  // Wait for its URL before capturing it, then wait for its document below.
+  await expect.poll(() => page.frames().some((f) => f !== page.mainFrame() && f.url().includes("shot.png")))
+    .toBe(true);
   const frame = page.frames().find((f) => f !== page.mainFrame() && f.url().includes("shot.png"))!;
   await expect
     .poll(() =>
@@ -3059,6 +3063,10 @@ test("artifacts: a zoomed picture can be dragged to every edge", async ({ page }
   await page.goto("/7/");
   await page.locator("#artifacts-toggle").click();
   await page.locator("#artifact-list li").first().click();
+  // Clicking starts navigation; the child frame can still be about:blank.
+  // Wait for its URL before capturing it, then wait for its document below.
+  await expect.poll(() => page.frames().some((f) => f !== page.mainFrame() && f.url().includes("shot.png")))
+    .toBe(true);
   const frame = page.frames().find((f) => f !== page.mainFrame() && f.url().includes("shot.png"))!;
   await expect
     .poll(() =>
