@@ -2078,7 +2078,8 @@ test("choosing a model stages it, and Apply sends it through the command", async
   await page.locator("#picker-apply").click();
   await expect(page.locator("#picker")).toBeHidden();
 
-  expect(applied).toHaveLength(1);
+  // Closing the picker is synchronous; receipt of its command request is not.
+  await expect.poll(() => applied.length).toBe(1);
   expect(applied[0]!.text).toBe("/model");
   expect(applied[0]!.values?.model).toBe("llama-local/lfm3");
   // A model with no levels is sent with none, rather than with the old model's.
@@ -2111,6 +2112,7 @@ test("a model and its thinking level are chosen before anything is applied", asy
 
   await page.locator("#picker-apply").click();
   await expect(page.locator("#picker")).toBeHidden();
+  await expect.poll(() => applied.length).toBe(1);
   expect(applied[0]!.values).toEqual({ model: "deepseek/deepseek-flash", thinking: "low" });
   expect(errors).toEqual([]);
 });
