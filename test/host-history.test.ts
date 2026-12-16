@@ -344,3 +344,52 @@ test("independent real Durable watches survive another viewer detaching", async 
   assert.equal(second.at(-1)?.liveText, "still streaming");
   assert.equal(first.length, firstLength);
 });
+
+test("global poll seeks past the cursor, filters before limiting, and resumes across raw pages", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-global-log-"));
+  const host = await BridgeHost.open({
+    cwd: dir, dbPath: path.join(dir, "bridge.sqlite"),
+    modelRuntime: createModels() as unknown as ModelRuntime,
+  });
+  t.after(async () => {
+    await host.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const create = async (name: string) => (await host.createNamed(name, { model: { provider: "p", modelId: "m" } })).conversationId;
+  const a = await create("web:a");
+  const b = await create("threads/b");
+  const hidden = await create("web:private");
+  const write = (id: number, text: string) => host.writeEntry(id, {
+    kind: "app.notice", data: { private: true }, model: [{ role: "user", content: text }],
+  });
+  await write(a, "old");
+  const since = (await host.history(a))![0]!.entryId!;
+  for (let i = 0; i < 50; ++i) await write(hidden, "out of scope");
+  await host.writeEntry(a, { kind: "app.noise", data: {} });
+  await host.writeEntry(a, {
+    kind: "app.notice", data: { private: true },
+    model: [{ role: "assistant", content: [{ type: "text", text: "checking" }, { type: "toolCall", name: "read" }] }],
+  });
+  await write(b, "first");
+  await host.writeEntry(a, {
+    kind: "app.notice", data: { private: true },
+    model: [{ role: "assistant", content: [{ type: "image", mimeType: "image/png", data: "AQ==" }], timestamp: 42 }],
+  });
+  const image = (await host.history(a, 1))![0]!.entryId!;
+  await host.recordAnswerOrigin(a, image, 9999);
+  await write(b, "last");
+  const scope = async () => new Set([a, b]);
+  const first = await host.globalEntries(since, 2, scope);
+  assert.deepEqual(first.map((row) => row.text), ["first", ""]);
+  assert.equal(first[0]!.conversationId, b);
+  assert.ok(first[0]!.entryId < image);
+  assert.deepEqual(first[1], {
+    conversationId: a, entryId: image, role: "assistant", text: "", at: 42,
+    images: [{ mimeType: "image/png" }], origin: "unknown",
+  });
+  const next = await host.globalEntries(image, 2, scope);
+  assert.deepEqual(next.map((row) => row.text), ["last"]);
+  assert.deepEqual(await host.globalEntries(next[0]!.entryId, 2, async () => {
+    throw new Error("an idle poll must not read any bindings");
+  }), []);
+});

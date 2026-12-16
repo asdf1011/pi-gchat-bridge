@@ -39,7 +39,8 @@ import {
 } from "@earendil-works/pi-durable";
 
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { SqliteStorage, type SqliteExecutor } from "@earendil-works/pi-durable/storage/sqlite";
+import { openNodeSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { clampThinkingLevel, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { getAgentDir, ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -49,6 +50,7 @@ import { logger } from "../logger.js";
 import { asThinkingLevel, effectiveThinkingLevel } from "../settings.js";
 import { modelKey } from "../shared/model-key.js";
 import { registerPackageProviders } from "./package-providers.js";
+import type { EntryRef } from "./entries.js";
 import { transcriptEntries } from "./transcript-entries.js";
 import type {
   AdapterEntry,
@@ -253,6 +255,7 @@ export class BridgeHost {
 
   private constructor(
     readonly harness: Harness,
+    private readonly logDb: Pick<SqliteExecutor, "get" | "all">,
     readonly modelRuntime: ModelRuntime,
     /** SQLite file this harness owns. Exposed so commands can report it. */
     readonly dbPath: string,
@@ -469,8 +472,11 @@ export class BridgeHost {
     };
     registry.install(createSecretRedactor({ secrets: resolveSecrets }));
 
+    // Share Durable's serialized connection: the global log reader cannot see an
+    // uncommitted transaction, and storage still owns closing the database.
+    const db = await openNodeSqliteDatabase(options.dbPath);
     const harness = await Harness.open(
-      await openNodeSqliteStorage(options.dbPath),
+      await SqliteStorage.open(db),
       {
         models: modelRuntime,
         registry,
@@ -505,6 +511,7 @@ export class BridgeHost {
 
     const host = new BridgeHost(
       harness,
+      db,
       modelRuntime,
       options.dbPath,
       options.cwd,
@@ -2386,6 +2393,69 @@ export class BridgeHost {
    */
   async exists(conversationId: number): Promise<boolean> {
     return (await this.harness.conversation(conversationId as ConversationId, this.context)) !== undefined;
+  }
+
+  /**
+   * One ordered prefix of the global log. Durable's conversation.entries() is
+   * fork-aware, but scoped to one conversation. For the global cursor we need
+   * each physical entry once, in id order, not another copy for every alias or
+   * fork inheriting it. Like src/scripts/transcript.ts, read the pinned SQLite schema.
+   *
+   * Capture an upper bound before resolving scope: a conversation created while
+   * reading the bindings cannot lose its first message behind a newer cursor.
+   * A caught-up reader does one primary-key lookup and never loads the bindings.
+   */
+  async globalEntries(
+    since: number,
+    limit: number,
+    scope: () => Promise<ReadonlySet<number>>,
+  ): Promise<EntryRef[]> {
+    const tail = await this.logDb.get<{ id: number }>("SELECT id FROM entries ORDER BY id DESC LIMIT 1");
+    if (!tail || tail.id <= since) return [];
+    const allowed = await scope();
+    if (allowed.size === 0) return [];
+    const scopeIds = JSON.stringify([...allowed]);
+
+    const origins = new Map<number, OriginsValue["byEntry"]>();
+    const result: EntryRef[] = [];
+    let after = since;
+    while (after < tail.id) {
+      // CASE lets SQLite skip the record (including inline images) outside scope.
+      // Keep the id so even an entirely hidden page advances the scan and yields.
+      const rows = await this.logDb.all<{ id: number; conversation_id: number; record: string | null }>(
+        `SELECT id, conversation_id,
+                CASE WHEN conversation_id IN (SELECT value FROM json_each(?)) THEN record END AS record
+           FROM entries WHERE id > ? AND id <= ? ORDER BY id LIMIT 50`,
+        scopeIds, after, tail.id,
+      );
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        // Advance the local scan past hidden rows, never the client's delivery cursor.
+        after = row.id;
+        const conversationId = row.conversation_id;
+        if (row.record === null) continue;
+        const entry = JSON.parse(row.record) as EntryRecord;
+        const message = messagesOfEntry(entry, undefined).at(-1);
+        if (!message) continue;
+        let stamps = origins.get(conversationId);
+        if (!stamps) {
+          stamps = (await this.harness.snapshot(OriginsDoc, conversationId as ConversationId, this.context))?.byEntry ?? {};
+          origins.set(conversationId, stamps);
+        }
+        const origin = stamps[originKey(row.id)]?.origin;
+        // Do not spread TranscriptMessage: data is private to the adapter.
+        result.push({
+          conversationId, entryId: row.id, role: message.role, text: message.text,
+          ...(message.at === undefined ? {} : { at: message.at }),
+          ...(message.images === undefined ? {} : { images: message.images }),
+          ...(origin === undefined ? {} : { origin }),
+        });
+        if (result.length >= limit) return result;
+      }
+      // Awaiting a synchronous SQLite facade alone won't let heartbeats run.
+      if (after < tail.id) await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    return result;
   }
 
   /**

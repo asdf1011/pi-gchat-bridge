@@ -49,6 +49,12 @@ export interface V1Deps {
   seam: SessionHost;
   /** Every conversation a bridge may read, with its address. */
   conversations(): Promise<readonly ConversationAddress[]>;
+  /** Indexed global log on the SQLite host. Resolve the authorized scope only when there is news. */
+  globalEntries?(
+    since: number,
+    limit: number,
+    scope: () => Promise<ReadonlySet<number>>,
+  ): Promise<EntryView[]>;
   /** Bearer token required for writes. Empty disables the check (tailnet-only). */
   token?: string;
   /**
@@ -449,18 +455,23 @@ export async function handleV1(
       return true;
     }
 
-    const served = (await deps.conversations()).map((conversation) => conversation.conversationId);
-    if (only !== undefined && !served.includes(only)) {
+    const indexed = only === undefined ? deps.globalEntries : undefined;
+    const scope = async () => new Set((await deps.conversations()).map((c) => c.conversationId));
+    // Scoped reads still use fork-aware conversation history. A host without
+    // the global SQLite index can also serve the protocol through its seam.
+    const served = indexed ? new Set<number>() : await scope();
+    if (only !== undefined && !served.has(only)) {
       json(res, 404, { ok: false, error: `no such conversation: ${only}` });
       return true;
     }
-    const target = only === undefined ? served : [only];
-    const limit = Math.min(MAX_LIMIT, Math.max(1, Number(url.searchParams.get("limit") ?? 200) || 200));
+    const target = only === undefined ? served : new Set([only]);
+    const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(Number(url.searchParams.get("limit") ?? 200) || 200)));
     const waitMs = Math.min(60_000, Math.max(0, Number(url.searchParams.get("wait") ?? 25) * 1000 || 0));
     const batchMs = Math.min(2_000, Math.max(0, Number(url.searchParams.get("batch") ?? 250) || 0));
     const startedAt = Date.now();
 
     const read = async (): Promise<EntryView[]> => {
+      if (indexed) return indexed(since, limit, scope);
       const merged: EntryView[] = [];
       for (const conversationId of target) {
         const window = await entriesAfter(
@@ -492,7 +503,8 @@ export async function handleV1(
     const observed = observe && only !== undefined;
     let view = observed ? await deps.seam.snapshot(only) : undefined;
 
-    if (entries.length === 0 && waitMs > 0) {
+    const deadline = startedAt + waitMs;
+    while (entries.length === 0 && waitMs > 0) {
       // What to wait for, when a client asks to observe: the *view* as well as the log.
       //
       // Entries only appear at a turn's boundaries, so waiting on them alone would hold a live-update
@@ -513,11 +525,11 @@ export async function handleV1(
           attached?.detach();
           resolve();
         };
-        const timer = setTimeout(finish, waitMs);
+        const timer = setTimeout(finish, Math.max(0, deadline - Date.now()));
         timer.unref?.();
         const unsubscribe = deps.activity
           ? deps.activity.subscribe((event) => {
-              if (target.includes(event.conversationId)) finish();
+              if (indexed || target.has(event.conversationId)) finish();
             })
           : () => {};
         if (observed && only !== undefined) {
@@ -539,6 +551,9 @@ export async function handleV1(
       if (batchMs > 0) await new Promise((resolve) => setTimeout(resolve, batchMs));
       entries = await read();
       if (observed) view = await deps.seam.snapshot(only);
+      // An indexed poll listens before it knows its scope. An unrelated wake
+      // with no deliverable entries must not end the wait or reset its budget.
+      if (!indexed || Date.now() >= deadline) break;
     }
 
     const cursor = entries.length > 0 ? (entries[entries.length - 1] as EntryView).entryId : since;

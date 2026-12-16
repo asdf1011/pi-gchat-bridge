@@ -126,6 +126,7 @@ ts_module(
     name = "host",
     src = "host.ts",
     deps = [
+        "//src/durable:entries",
         "//src/durable:transcript-entries",
         "//src/durable/extensions:artifact-guidance",
         "//src/durable/extensions:artifact-list-tools",

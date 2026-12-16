@@ -62,6 +62,7 @@ export function hostRoutes(deps: HostRoutesDeps): RouteTable {
       await handleV1(req, res, url, {
         seam: deps.seam,
         activity: deps.activity,
+        globalEntries: (since, limit, scope) => deps.host.globalEntries(since, limit, scope),
         conversations: async () => {
           const bindings = await deps.host.bindings();
           return Object.entries(bindings.byChatKey).map(([chatKey, binding]) => ({

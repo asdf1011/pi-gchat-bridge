@@ -17,7 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
 
-import { handleV1, type ConversationAddress, type V1CommentDeps } from "../src/session-host/v1-routes.js";
+import { handleV1, type ConversationAddress, type V1Deps, type V1CommentDeps } from "../src/session-host/v1-routes.js";
 import { ActivityFeed } from "../src/durable/activity.js";
 import {
   ensureConversation,
@@ -324,10 +324,15 @@ function streamSeam(
 }
 
 /** The `/v1` routes behind a socket, with an activity feed the test can drive. */
-async function serveEvents(seam: SessionHost, addresses: ConversationAddress[], feed?: ActivityFeed) {
+async function serveEvents(
+  seam: SessionHost, addresses: ConversationAddress[], feed?: ActivityFeed, globalEntries?: V1Deps["globalEntries"],
+) {
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    handleV1(req, res, url, { seam, conversations: async () => addresses, ...(feed ? { activity: feed } : {}) })
+    handleV1(req, res, url, {
+      seam, conversations: async () => addresses, ...(feed ? { activity: feed } : {}),
+      ...(globalEntries ? { globalEntries } : {}),
+    })
       .then((handled) => {
         if (!handled && !res.headersSent) {
           res.writeHead(404);
@@ -1110,4 +1115,54 @@ test("send-message reports a refusal rather than pretending it was sent", async 
   } as unknown as Parameters<typeof sendMessage>[0];
   const result = await sendMessage(deps, 999, "hello");
   assert.ok("error" in result, "a missing conversation is an error, not a silent success");
+});
+
+test("global poll uses the index before and after waiting; a scoped poll still reads its own history", async () => {
+  const { seam } = streamSeam([{ conversationId: 1, entries: [{ entryId: 9, role: "user", text: "scoped" }] }]);
+  const reads: number[] = [];
+  const history = seam.history;
+  seam.history = (id, options) => { reads.push(id); return history(id, options); };
+  const addresses = Array.from({ length: 500 }, (_, i) => ({ conversationId: i + 1, address: `web:${i}` }));
+  let calls = 0;
+  const served = await serveEvents(seam, addresses, undefined, async (since, limit, scope) => {
+    assert.equal(since, 5);
+    assert.equal(limit, 1);
+    if (++calls === 1) return [];
+    assert.equal((await scope()).size, 500);
+    return [{ conversationId: 2, entryId: 8, role: "user", text: "new" }];
+  });
+  try {
+    const poll = await fetch(`${served.baseUrl}/v1/poll?since=5&limit=1&wait=0.01&batch=0`);
+    assert.equal((await poll.json() as { cursor: number }).cursor, 8);
+    assert.equal(calls, 2);
+    assert.deepEqual(reads, []);
+    const scoped = await fetch(`${served.baseUrl}/v1/poll?conversation=1&wait=0`);
+    assert.equal((await scoped.json() as { cursor: number }).cursor, 9);
+    assert.deepEqual(reads, [1]);
+    assert.equal((await fetch(`${served.baseUrl}/v1/poll?conversation=501&wait=0`)).status, 404);
+  } finally {
+    await served.close();
+  }
+});
+
+test("an indexed poll keeps waiting after out-of-scope activity", async () => {
+  const { seam } = streamSeam([{ conversationId: 1, entries: [] }]);
+  const feed = new ActivityFeed({ seam });
+  let calls = 0;
+  const served = await serveEvents(seam, [{ conversationId: 1, address: "web:1" }], feed, async () => {
+    // Schedule each event *after* the poll has subscribed, without racing a sleep.
+    if (++calls === 1) setImmediate(() => feed.started(99));
+    else if (calls === 2) setImmediate(() => feed.started(1));
+    else return [{ conversationId: 1, entryId: 11, role: "user", text: "new" }];
+    return [];
+  });
+  try {
+    const poll = await fetch(`${served.baseUrl}/v1/poll?since=5&wait=5&batch=0`);
+    assert.equal((await poll.json() as { cursor: number }).cursor, 11);
+    assert.equal(calls, 3);
+    assert.equal(feed.size, 0);
+  } finally {
+    await served.close();
+    feed.close();
+  }
 });
