@@ -2054,6 +2054,48 @@ test("on a phone the picker is a full-width sheet with a search box", async ({ p
   expect(errors).toEqual([]);
 });
 
+test("provider chips narrow the list and leave the popup open", async ({ page }) => {
+  const errors = watchErrors(page);
+  const applied: unknown[] = [];
+  const models = [
+    { provider: "deepseek", id: "deepseek-flash", label: "DeepSeek V4.1 Flash", levels: ["low", "high"] },
+    { provider: "google", id: "gemini-3-pro", label: "Gemini 3 Pro", levels: [] },
+    { provider: "zai", id: "glm-5", label: "GLM 5", levels: [] },
+  ];
+  await stubApi(page, {
+    format: FORMAT,
+    models,
+    commandResponse: { kind: "form", prompt: "Model and thinking level", command: "/model", fields: [] },
+    onCommand: (body) => applied.push(body),
+  });
+  await page.goto("/7/");
+  await page.locator("#send-menu").click();
+
+  const chips = page.locator("#picker-providers .chip");
+  await expect(chips).toHaveText(["All", "DeepSeek", "Google", "Z.AI"]);
+  await chips.nth(2).click();
+
+  await expect(page.locator("#picker-list .item")).toHaveCount(1);
+  await expect(page.locator("#picker-list .item")).toContainText("Gemini 3 Pro");
+  await expect(page.locator("#picker-providers .chip[aria-pressed='true']")).toHaveText("Google");
+  // Filtering is not a choice: the popup stays, with nothing staged.
+  await expect(page.locator("#picker")).toBeVisible();
+  await expect(page.locator("#picker-apply")).toBeDisabled();
+
+  // With something staged, Enter means "apply" — unless a control has focus, in
+  // which case Enter presses that control: the chip narrows to Z.AI, it does not
+  // send the Google model.
+  await page.locator("#picker-list .item").click();
+  await expect(page.locator("#picker-apply")).toBeEnabled();
+  await chips.nth(3).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#picker-providers .chip[aria-pressed='true']")).toHaveText("Z.AI");
+  await expect(page.locator("#picker-list .item")).toContainText("GLM 5");
+  await expect(page.locator("#picker")).toBeVisible();
+  expect(applied).toHaveLength(0);
+  expect(errors).toEqual([]);
+});
+
 test("choosing a model stages it, and Apply sends it through the command", async ({ page }) => {
   const errors = watchErrors(page);
   const applied: { text?: string; values?: Record<string, string> }[] = [];

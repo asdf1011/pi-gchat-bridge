@@ -2867,6 +2867,150 @@ test("a refinement narrower than the list filters it", async () => {
   }
 });
 
+const FOUR_PROVIDERS = [
+  { provider: "deepseek", id: "deepseek-flash", label: "DeepSeek V4.1 Flash", levels: ["low", "high"] },
+  { provider: "google", id: "gemini-3-pro", label: "Gemini 3 Pro", levels: [] },
+  { provider: "zai", id: "glm-5", label: "GLM 5", levels: [] },
+  { provider: "openai", id: "gpt-5", label: "GPT-5", levels: ["low", "high"] },
+];
+
+/** The provider filter chips, as a test can read them. */
+function providerChips(doc: Document): HTMLButtonElement[] {
+  return [...doc.querySelectorAll("#picker-providers .chip")] as HTMLButtonElement[];
+}
+
+test("provider chips filter the model list, with names a person reads", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({
+      conversations: [{ conversationId: 7, chatKey: "k", model: "deepseek/deepseek-flash" }],
+      format: { model: "deepseek/deepseek-flash", thinking: "high", levels: ["low", "high"] },
+      models: FOUR_PROVIDERS,
+    });
+    await h.settle();
+    const doc = h.dom.window.document;
+    (doc.getElementById("send-menu") as HTMLButtonElement).click();
+    await h.settle();
+
+    const chips = providerChips(doc);
+    assert.deepEqual(chips.map((chip) => chip.textContent), ["All", "DeepSeek", "Google", "Z.AI", "OpenAI"]);
+    assert.equal(chips[0]!.getAttribute("aria-pressed"), "true", "All starts selected");
+    assert.equal(pickerRows(doc).length, 4);
+
+    // Narrow to Google: only Gemini, and the chip says it is the active filter.
+    chips[2]!.click();
+    await h.settle();
+    // The chips are not rebuilt by their own click, so the one that was pressed keeps
+    // keyboard focus instead of dropping to the body.
+    assert.equal(providerChips(doc)[2], chips[2]!, "the clicked chip survives the redraw");
+    let rows = pickerRows(doc);
+    assert.equal(rows.length, 1, "only the chosen provider's models");
+    assert.match(rows[0]!.textContent!, /Gemini 3 Pro/);
+    ensureActiveChip(doc, "Google");
+    // The model in use is another provider's, so its thinking levels step out of
+    // the way rather than appearing under a list that does not contain it.
+    assert.equal(doc.getElementById("picker-levels")!.hidden, true);
+
+    // A search narrows within the chosen provider.
+    const search = doc.getElementById("picker-search") as HTMLInputElement;
+    search.value = "deepseek";
+    search.dispatchEvent(new h.dom.window.Event("input", { bubbles: true }));
+    await h.settle();
+    assert.equal(pickerRows(doc).length, 0);
+    assert.match(doc.querySelector("#picker-list .empty")!.textContent!, /No model matches/);
+    assert.equal(providerChips(doc)[2], chips[2]!, "typing does not rebuild the chips either");
+    search.value = "";
+    search.dispatchEvent(new h.dom.window.Event("input", { bubbles: true }));
+    await h.settle();
+
+    // Staging a model that *is* in the filtered provider brings its own levels back.
+    providerChips(doc)[4]!.click();
+    await h.settle();
+    assert.deepEqual(pickerRows(doc).map((row) => row.textContent), ["GPT-5"]);
+    pickerRows(doc)[0]!.click();
+    await h.settle();
+    const levels = [...doc.querySelectorAll("#picker-levels .item")]
+      .map((row) => row.querySelector(".name span")!.textContent);
+    assert.deepEqual(levels, ["low", "high"]);
+
+    // Enter on a focused chip must not apply the staged model, the way Enter
+    // elsewhere in the popup does. The browser clicks the chip; this only checks
+    // that the capture handler leaves the press alone.
+    const openaiChip = providerChips(doc)[4]!;
+    openaiChip.focus();
+    openaiChip.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await h.settle();
+    assert.equal(modelPost(h), undefined, "Enter on a chip does not apply the staged model");
+    assert.equal(doc.getElementById("picker")!.hidden, false);
+
+    // Back to All: every model again.
+    providerChips(doc)[0]!.click();
+    await h.settle();
+    assert.equal(pickerRows(doc).length, 4);
+    ensureActiveChip(doc, "All");
+  } finally {
+    h?.close();
+  }
+});
+
+/** The chip the page marks as the active filter, by its visible label. */
+function ensureActiveChip(doc: Document, label: string): void {
+  const active = providerChips(doc).filter((chip) => chip.getAttribute("aria-pressed") === "true");
+  assert.deepEqual(active.map((chip) => chip.textContent), [label]);
+}
+
+test("the provider filter does not outlive the popup", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({
+      conversations: [{ conversationId: 7, chatKey: "k", model: "deepseek/deepseek-flash" }],
+      format: { model: "deepseek/deepseek-flash", thinking: "high", levels: ["low", "high"] },
+      models: FOUR_PROVIDERS,
+    });
+    await h.settle();
+    const doc = h.dom.window.document;
+    const caret = doc.getElementById("send-menu") as HTMLButtonElement;
+    caret.click();
+    await h.settle();
+    providerChips(doc)[2]!.click();
+    await h.settle();
+    assert.equal(pickerRows(doc).length, 1);
+
+    doc.dispatchEvent(new h.dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await h.settle();
+    caret.click();
+    await h.settle();
+    // Reopening shows the whole list: a filter left on would look like models vanished.
+    ensureActiveChip(doc, "All");
+    assert.equal(pickerRows(doc).length, 4);
+  } finally {
+    h?.close();
+  }
+});
+
+test("one provider means no filter chips at all", async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({
+      conversations: [{ conversationId: 7, chatKey: "k", model: "deepseek/deepseek-flash" }],
+      format: { model: "deepseek/deepseek-flash", thinking: "high", levels: ["low", "high"] },
+      models: [
+        { provider: "deepseek", id: "deepseek-flash", label: "DeepSeek V4.1 Flash", levels: ["low", "high"] },
+        { provider: "deepseek", id: "deepseek-pro", label: "DeepSeek V4.1 Pro", levels: ["low", "high"] },
+      ],
+    });
+    await h.settle();
+    const doc = h.dom.window.document;
+    (doc.getElementById("send-menu") as HTMLButtonElement).click();
+    await h.settle();
+    assert.equal(doc.getElementById("picker-providers")!.hidden, true);
+    assert.equal(providerChips(doc).length, 0);
+    assert.equal(pickerRows(doc).length, 2, "the models are still listed");
+  } finally {
+    h?.close();
+  }
+});
+
 test("escape closes the picker and nothing else", async () => {
   let h: Harness | undefined;
   try {

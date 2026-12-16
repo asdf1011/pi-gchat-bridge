@@ -581,6 +581,27 @@
   #picker .section { padding: .7rem .8rem .25rem; font-size: .7em; text-transform: uppercase;
     letter-spacing: .06em; opacity: .5; font-weight: 600; }
   #picker #picker-thinking-heading { border-top: 1px solid #8883; margin-top: .25rem; }
+  /* Provider chips share a row with the MODEL heading and scroll sideways rather
+     than wrapping. A separate filter row cost the list enough height that a
+     five-model list with a four-level model began to scroll on a laptop-sized
+     window; wrapping would steal the same height on a phone. Hidden entirely when
+     only one provider is configured — a filter over one choice is chrome. */
+  #picker .model-head { display: flex; align-items: center; gap: .5rem;
+    padding: .55rem .75rem .25rem; min-width: 0; }
+  #picker .model-head .section { flex: none; padding: 0; }
+  #picker .providers { flex: 1; min-width: 0; display: flex; align-items: center;
+    gap: .3rem; overflow-x: auto; scrollbar-width: none; }
+  #picker .providers[hidden] { display: none; }
+  #picker .providers::-webkit-scrollbar { display: none; }
+  #picker .providers .chip { flex: none; font: inherit; font-size: .78em;
+    padding: .2rem .55rem; border-radius: 999px; border: 1px solid #8885;
+    background: none; color: inherit; cursor: pointer; white-space: nowrap; }
+  #picker .providers .chip:hover, #picker .providers .chip:focus-visible {
+    background: color-mix(in srgb, var(--accent) 9%, transparent); }
+  #picker .providers .chip:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent);
+    outline-offset: -2px; }
+  #picker .providers .chip[aria-pressed="true"] { background: var(--accent);
+    border-color: transparent; color: var(--accent-ink); }
   /* The picker: one element, two presentations. On a wide screen it is a small
      box anchored to the pills; on a phone it takes the screen, because a dropdown
      under a thumb is a pointer game and the list can be forty models long.
@@ -1373,7 +1394,13 @@
        and the thinking level is part of that answer rather than a second place to
        look. One popup, so there is never two of them open at once. -->
   <p class="format-now" id="picker-now"></p>
-  <p class="section" id="picker-model-heading">Model</p>
+  <div class="model-head">
+    <p class="section" id="picker-model-heading">Model</p>
+    <!-- Provider filter: All, then one chip per configured provider. Populated from
+         the model list, so it never offers a provider with nothing behind it. -->
+    <div class="providers" id="picker-providers" role="group"
+         aria-label="Filter models by provider" hidden></div>
+  </div>
   <ul id="picker-list" role="listbox" aria-labelledby="picker-model-heading"></ul>
   <p class="section" id="picker-thinking-heading" hidden>Thinking</p>
   <ul id="picker-levels" role="listbox" aria-labelledby="picker-thinking-heading" hidden></ul>
@@ -4653,6 +4680,8 @@ const pickerThinkingHeading = document.getElementById('picker-thinking-heading')
 const pickerSearch = document.getElementById('picker-search');
 /** The row the search box sits in: hidden as a unit, so the border goes with it. */
 const pickerSearchRow = pickerSearch.parentElement;
+/** The provider filter chips. */
+const pickerProviders = document.getElementById('picker-providers');
 const pickerScrim = document.getElementById('picker-scrim');
 const sendMenuButton = document.getElementById('send-menu');
 /** The footer: what is staged, and the button that sends it. */
@@ -4677,6 +4706,40 @@ let modelChoices = null;
  * back off `formatState` (that still describes the model in use, not the one chosen).
  */
 let staged = null;
+/**
+ * The provider the list is filtered to, or `null` for all of them.
+ *
+ * Reset on open and close, like the search box: reopening the popup after picking a
+ * model should show the whole list, not quietly hide every other provider.
+ */
+let providerFilter = null;
+/** The provider list the chips were last built from; unchanged means leave them be. */
+let providerSignature = null;
+
+/**
+ * Provider ids as a person reads them.
+ *
+ * The list carries the wire id (`zai`, `deepseek`), and a chip saying "zai" is a
+ * config key rather than a name. Known ids get their product name; anything else (a
+ * local gateway, a newly added provider) is shown as configured instead of guessed
+ * at — a wrong pretty name is worse than the one that actually works.
+ */
+const PROVIDER_LABELS = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  deepseek: 'DeepSeek',
+  zai: 'Z.AI',
+  xai: 'xAI',
+  mistral: 'Mistral',
+  groq: 'Groq',
+  openrouter: 'OpenRouter',
+  'llama-local': 'Local',
+};
+
+function providerLabel(provider) {
+  return PROVIDER_LABELS[provider] || provider || 'Other';
+}
 
 /** Take the format from a conversation payload, when it carries one. */
 function adoptFormat(conversation) {
@@ -4718,6 +4781,49 @@ function stagedLevelOf(choice) {
   return choice.levels[0];
 }
 
+/**
+ * The provider filter chips: All, then one per provider in the model list.
+ *
+ * Hidden when there is only one provider — a filter with one answer costs a row of
+ * height and says nothing. Each chip is a real button with aria-pressed, so the
+ * active one is announced rather than only tinted.
+ */
+function drawProviders() {
+  const providers = [];
+  for (const model of modelChoices || []) {
+    const provider = model.provider || '';
+    if (!providers.includes(provider)) providers.push(provider);
+  }
+  // Rebuild only when the set of providers changes, not on every keystroke or chip
+  // click: replacing the chip that was just pressed drops focus to the body, so Tab
+  // starts over from the top of the page. The click handler flips aria-pressed in
+  // place, leaving the focused element alive.
+  const signature = JSON.stringify(providers);
+  if (signature === providerSignature) return;
+  providerSignature = signature;
+  pickerProviders.innerHTML = '';
+  if (providers.length <= 1) {
+    pickerProviders.hidden = true;
+    return;
+  }
+  pickerProviders.hidden = false;
+  for (const provider of [null, ...providers]) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip';
+    chip.textContent = provider === null ? 'All' : providerLabel(provider);
+    chip.setAttribute('aria-pressed', providerFilter === provider ? 'true' : 'false');
+    chip.onclick = () => {
+      providerFilter = provider;
+      for (const other of pickerProviders.children) {
+        other.setAttribute('aria-pressed', other === chip ? 'true' : 'false');
+      }
+      drawModels(pickerSearch.value);
+    };
+    pickerProviders.append(chip);
+  }
+}
+
 /** Whether the staged choice is already what is in use. */
 function stagedIsCurrent() {
   if (!formatState || !staged) return false;
@@ -4746,6 +4852,10 @@ function closePicker() {
   pickerSearchRow.hidden = true;
   pickerList.innerHTML = '';
   pickerLevels.innerHTML = '';
+  pickerProviders.innerHTML = '';
+  pickerProviders.hidden = true;
+  providerSignature = null;
+  providerFilter = null;
   // A choice that was never applied does not outlive the popup. Closing is how a
   // reader says "never mind", and reopening with somebody else's earlier pick still
   // selected would be the popup talking to itself rather than to them.
@@ -4870,6 +4980,7 @@ async function openPicker() {
   picker.hidden = false;
   pickerScrim.hidden = false;
   pickerSearch.value = '';
+  providerFilter = null;
   renderPickerNow();
   renderPickerActions();
   placePicker(true);
@@ -4936,8 +5047,10 @@ function renderPickerActions() {
 function drawModels(query) {
   if (!pickerOpen) return;
   pickerList.innerHTML = '';
+  drawProviders();
   const needle = (query || '').trim().toLowerCase();
   const matching = (modelChoices || []).filter((model) => {
+    if (providerFilter !== null && (model.provider || '') !== providerFilter) return false;
     if (!needle) return true;
     // Label and key both: searching "flash" means the name, "deepseek" means the
     // provider in the key.
@@ -4952,7 +5065,9 @@ function drawModels(query) {
   } else if (matching.length === 0) {
     const empty = document.createElement('li');
     empty.className = 'empty';
-    empty.textContent = 'No model matches “' + query + '”.';
+    empty.textContent = needle
+      ? 'No model matches “' + query + '”.'
+      : 'No models from ' + providerLabel(providerFilter) + '.';
     pickerList.append(empty);
   } else {
     for (const model of matching) {
@@ -4999,6 +5114,14 @@ function drawLevels() {
   }
   const model = staged ? staged.model : formatState && formatState.model;
   if (!model) return;
+  if (providerFilter !== null) {
+    // A provider chip shows the levels of a model that chip still shows. The model
+    // in use may belong to another provider; its levels would sit under a list
+    // that does not contain it and read as belonging to the top row.
+    const slash = model.indexOf('/');
+    const provider = slash > 0 ? model.slice(0, slash) : '';
+    if (provider !== providerFilter) return;
+  }
   const levels = staged ? staged.levels : (formatState ? formatState.levels : []);
   if (levels.length === 0) return;
   const current = staged ? stagedLevelOf(staged) : (formatState && formatState.thinking);
@@ -5232,6 +5355,13 @@ document.addEventListener('keydown', (event) => {
   // A press on the Apply button is its own click; letting it through twice would
   // send the same `/model` twice.
   if (event.target === pickerApply || event.target === sendMenuButton) return;
+  // Any other focused control in the popup — a provider chip, a model row, a level
+  // — handles Enter itself as a click. Intercepting it here would apply the staged
+  // model instead of pressing the control the reader is actually on.
+  const control = event.target && typeof event.target.closest === 'function'
+    ? event.target.closest('button')
+    : null;
+  if (control && picker.contains(control)) return;
   event.preventDefault();
   event.stopPropagation();
   pickerApply.click();
