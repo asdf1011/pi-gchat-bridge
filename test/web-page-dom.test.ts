@@ -77,7 +77,6 @@ async function loadPage(
     speechReadyOnNavigation?: boolean;
     speechAppOverride?: string;
     diagnosticsChoice?: 'on' | 'off';
-    voiceReportStatus?: number;
     /** Whether the fake server claims another page exists after this one. */
     more?: boolean;
     /** Persisted filter choice, including an intentional empty selection. */
@@ -338,10 +337,6 @@ async function loadPage(
           return status >= 400
             ? { ok: false, status, json: async () => ({ ok: false, error: "refused" }) }
             : { ok: true, status, json: async () => ({ ok: true }) };
-        }
-        if (url.includes('/report?kind=voice-diagnostics')) {
-          const status = options.voiceReportStatus ?? 204;
-          return { ok: status < 400, status, json: async () => ({}) };
         }
         // The speech app's address, which talking mode asks for once when it is switched on.
         if (/\/api\/c\/\d+\/speech$/.test(url)) {
@@ -3947,7 +3942,18 @@ test("the indicator spins while the app is starting, and stops when it can hear"
 
     await sayReady(h);
 
-    assert.equal(indicatorEl(h).classList.contains("loading"), false, "ready ends the spinner");
+    // `ready` only installs the listener. The app still has models to load and a microphone to
+    // open, so the spinner stays rather than claiming a microphone it does not have yet.
+    assert.ok(indicatorEl(h).classList.contains("loading"), "ready does not end the waiting spinner");
+    assert.equal(indicatorEl(h).getAttribute("aria-busy"), "true");
+    assert.equal(indicatorEl(h).hidden, false, "the mode is still on, so it stays on screen");
+
+    await fromSpeech(h, { type: "listening", state: "starting", detail: "loading models" });
+    assert.ok(indicatorEl(h).classList.contains("loading"), "loading models is still loading");
+
+    await fromSpeech(h, { type: "listening", state: "on", detail: "microphone open" });
+    assert.equal(indicatorEl(h).classList.contains("loading"), false, "the open microphone ends the spinner");
+    assert.ok(indicatorEl(h).classList.contains("waiting"), "and the mic is now waiting for a voice");
     assert.equal(indicatorEl(h).getAttribute("aria-busy"), null);
     assert.equal(indicatorEl(h).hidden, false, "the mode is still on, so it stays on screen");
   } finally {
@@ -4125,7 +4131,7 @@ test("the indicator says which half of the mode is working", async () => {
   }
 });
 
-test("the talk button shows a loading state until the app can hear", async () => {
+test("the talk button shows a loading state until the microphone is open", async () => {
   let h: Harness | undefined;
   try {
     h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
@@ -4143,7 +4149,15 @@ test("the talk button shows a loading state until the app can hear", async () =>
 
     await sayReady(h);
 
-    assert.ok(!button.classList.contains("loading"), "the loading class is cleared");
+    // The listener is installed, but the microphone is not open yet: the button stays in its
+    // loading state — and usable, so a slow model download can be cancelled.
+    assert.ok(button.classList.contains("loading"), "ready keeps the loading class while models load");
+    assert.equal(button.getAttribute("aria-busy"), "true", "and stays announced as busy");
+    assert.equal(button.disabled, false, "but pressing it can cancel the slow start");
+
+    await fromSpeech(h, { type: "listening", state: "on", detail: "microphone open" });
+
+    assert.ok(!button.classList.contains("loading"), "the open microphone clears the loading class");
     assert.equal(button.getAttribute("aria-busy"), null, "and the announcement is withdrawn");
     assert.equal(button.disabled, false);
   } finally {
@@ -4249,9 +4263,6 @@ test('a ready announcement during iframe navigation is not lost or handled twice
   } finally { h.close(); }
 });
 
-function diagnosticPosts(h: Harness): Harness['requests'] {
-  return h.requests.filter(request => request.method === 'POST' && request.url.includes('/report?kind=voice-diagnostics'));
-}
 function clipPosts(h: Harness): Harness['requests'] {
   return h.requests.filter(request => request.method === 'POST' && /\/clip$/.test(request.url));
 }
@@ -4279,13 +4290,15 @@ test('voice diagnostics are opt-in, persistent, and never open the microphone on
   } finally { h.close(); reopened?.close(); }
 });
 
-test('clips need opt-in and an announced identity, use conversation storage, and retain heard metadata', async () => {
+test('clips need opt-in and an announced identity, use conversation storage, and carry turn metadata', async () => {
   const h = await loadPage();
   try {
     await turnTalkOn(h);
-    const clip = { type: 'clip', clipId: 'first', mic: 'bWlj', ref: 'cmVm', rate: 16000, heard: 'hello',
-      utteranceId: 'utterance-1', index: 1, continued: true, reason: 'ended',
-      from: 1000, to: 4000, gaps: [{ at: 2000, samples: 1000 }] };
+    const turns = [{ turn: 1, onsetMs: 120, endMs: 900, onsetSample: 1920, endSample: 14400,
+      samples: [0, 16000], heard: 'hello', recognisedMs: 400 }];
+    const clip = { type: 'clip', clipId: 'first', mic: 'bWlj', ref: 'cmVm', rate: 16000,
+      utteranceId: 'legacy-utterance', index: 2, continued: true, heard: 'hello',
+      reason: 'finished', turns, from: 1000, to: 4000, gaps: [{ at: 2000, samples: 1000 }] };
     await fromSpeech(h, { type: 'clip-start', clipId: 'first' });
     await fromSpeech(h, clip);
     assert.equal(clipPosts(h).length, 0);
@@ -4298,11 +4311,13 @@ test('clips need opt-in and an announced identity, use conversation storage, and
     assert.equal(posts.length, 1);
     assert.match(posts[0]!.url, /api\/c\/7\/clip$/);
     const envelope = JSON.parse(posts[0]!.body!);
-    assert.equal(envelope.heard, 'hello');
-    assert.equal(envelope.utteranceId, 'utterance-1');
-    assert.equal(envelope.index, 1);
+    assert.deepEqual(envelope.turns, turns);
+    // Legacy fields from an older app are still relayed for the route to normalize.
+    assert.equal(envelope.utteranceId, 'legacy-utterance');
+    assert.equal(envelope.index, 2);
     assert.equal(envelope.continued, true);
-    assert.equal(envelope.reason, 'ended');
+    assert.equal(envelope.heard, 'hello');
+    assert.equal(envelope.reason, 'finished');
     assert.equal(envelope.from, 1000);
     assert.equal(envelope.to, 4000);
     assert.deepEqual(envelope.gaps, [{ at: 2000, samples: 1000 }]);
@@ -4310,56 +4325,21 @@ test('clips need opt-in and an announced identity, use conversation storage, and
   } finally { h.close(); }
 });
 
-test('one tap saves a correlated diagnostic snapshot and rejects unsolicited replies', async () => {
-  const h = await loadPage({ diagnosticsChoice: 'on' });
-  try {
-    await turnTalkOn(h);
-    const save = h.dom.window.document.getElementById('voice-save') as HTMLButtonElement;
-    assert.equal(save.disabled, false);
-    await fromSpeech(h, { type: 'diagnostics-saved', requestId: 'unsolicited', report: {} });
-    assert.equal(diagnosticPosts(h).length, 0);
-    save.click();
-    assert.equal(save.disabled, true);
-    const request = h.spoken.find(message => message.type === 'diagnostics-save');
-    assert.ok(request?.requestId);
-    await fromSpeech(h, { type: 'diagnostics-saved', requestId: request.requestId, report: { rate: 16000, channels: {} } });
-    assert.equal(diagnosticPosts(h).length, 1);
-    const stored = JSON.parse(diagnosticPosts(h)[0]!.body!);
-    assert.equal(stored.build, 'test-build');
-    assert.equal(stored.report.rate, 16000);
-    assert.match(h.dom.window.document.getElementById('voice-status')!.textContent!, /Saved/);
-    assert.equal(save.disabled, false);
-  } finally { h.close(); }
-});
-
-test('revocation from another tab cancels snapshots and prevents late clips after re-enabling', async () => {
+test('revocation from another tab clears pending clip identities and prevents late clips', async () => {
   const h = await loadPage({ diagnosticsChoice: 'on' });
   try {
     await turnTalkOn(h);
     await fromSpeech(h, { type: 'clip-start', clipId: 'old' });
-    (h.dom.window.document.getElementById('voice-save') as HTMLButtonElement).click();
-    const request = h.spoken.find(message => message.type === 'diagnostics-save')!;
     h.dom.window.dispatchEvent(new h.dom.window.StorageEvent('storage', { key: 'pi.voice.diagnostics.v1', newValue: 'off' }));
     assert.equal((h.dom.window.document.getElementById('voice-diagnostics') as HTMLInputElement).checked, false);
     setDiagnostics(h, true);
-    await fromSpeech(h, { type: 'diagnostics-saved', requestId: request.requestId, report: {} });
     await fromSpeech(h, { type: 'clip', clipId: 'old', mic: 'bWlj', ref: 'cmVm' });
-    assert.equal(diagnosticPosts(h).length, 0);
     assert.equal(clipPosts(h).length, 0);
     assert.ok(h.spoken.some(message => message.type === 'diagnostics' && message.on === false));
-  } finally { h.close(); }
-});
-
-test('a refused diagnostic upload reports failure and can be retried', async () => {
-  const h = await loadPage({ diagnosticsChoice: 'on', voiceReportStatus: 500 });
-  try {
-    await turnTalkOn(h);
-    const save = h.dom.window.document.getElementById('voice-save') as HTMLButtonElement;
-    save.click();
-    const request = h.spoken.find(message => message.type === 'diagnostics-save')!;
-    await fromSpeech(h, { type: 'diagnostics-saved', requestId: request.requestId, report: {} });
-    assert.match(h.dom.window.document.getElementById('voice-status')!.textContent!, /Could not save.*500/);
-    assert.equal(save.disabled, false);
+    // A fresh identity after re-enabling is accepted normally.
+    await fromSpeech(h, { type: 'clip-start', clipId: 'new' });
+    await fromSpeech(h, { type: 'clip', clipId: 'new', mic: 'bWlj', ref: 'cmVm', turns: [] });
+    assert.equal(clipPosts(h).length, 1);
   } finally { h.close(); }
 });
 
@@ -4375,40 +4355,37 @@ test('a cross-origin speech override still loads and can acknowledge Read', asyn
   } finally { h.close(); }
 });
 
-test('opening another conversation clears a cancelled save status and rejects its late reply', async () => {
+test('a clip belongs to the conversation where it started, even after switching away', async () => {
   const h = await loadPage({ diagnosticsChoice: 'on' });
   try {
     await turnTalkOn(h);
-    (h.dom.window.document.getElementById('voice-save') as HTMLButtonElement).click();
-    const request = h.spoken.find(message => message.type === 'diagnostics-save')!;
-    assert.match(h.dom.window.document.getElementById('voice-status')!.textContent!, /Saving/);
+    await fromSpeech(h, { type: 'clip-start', clipId: 'started-here' });
     h.openConversation(8);
     await h.settle();
-    assert.equal(h.dom.window.document.getElementById('voice-status')!.textContent, '');
-    await fromSpeech(h, { type: 'diagnostics-saved', requestId: request.requestId, report: {} });
-    assert.equal(diagnosticPosts(h).length, 0);
-    assert.equal(h.dom.window.document.getElementById('voice-status')!.textContent, '');
+    await fromSpeech(h, { type: 'clip', clipId: 'started-here', mic: 'bWlj', ref: 'cmVm', turns: [] });
+    const posts = clipPosts(h);
+    assert.equal(posts.length, 1);
+    assert.match(posts[0]!.url, /api\/c\/7\/clip$/);
   } finally { h.close(); }
 });
 
-test('Read events keep a page-relative clock and survive switching talking mode on', async () => {
+test('failure reports keep a page-relative clock and events survive switching talking mode on', async () => {
   const h = await loadPage({ diagnosticsChoice: 'on',
     history: [{ role: 'assistant', text: 'Read me once.', html: '<p>Read me once.</p>', entryId: 41 }] });
   try {
     await readMessage(h);
     await sayReady(h);
     await turnTalkOn(h);
-    (h.dom.window.document.getElementById('voice-save') as HTMLButtonElement).click();
-    const request = h.spoken.find(message => message.type === 'diagnostics-save')!;
-    await fromSpeech(h, { type: 'diagnostics-saved', requestId: request.requestId, report: {} });
-    const report = JSON.parse(diagnosticPosts(h)[0]!.body!);
+    await fromSpeech(h, { type: 'listen-error', message: 'Permission denied' });
+    const posted = h.requests.filter(request => request.method === 'POST' && request.url.includes('/report?kind=talk-listen-error'));
+    assert.equal(posted.length, 1);
+    const report = JSON.parse(posted[0]!.body!);
     assert.equal(report.eventClock.source, 'host-page');
     assert.equal(report.eventClock.timeOrigin, h.dom.window.performance.timeOrigin);
     const events = report.events as { name: string; atMs: number; t?: number }[];
     const read = events.findIndex(event => event.name === 'read');
     const mode = events.findIndex(event => event.name === 'requested');
     assert.ok(read >= 0 && mode > read, 'enabling Talk preserves the preceding Read');
-    assert.equal(events.filter(event => event.name === 'stop').length, 0, 'first Read does not invent a Stop event');
     assert.ok(events.every(event => Number.isFinite(event.atMs) && event.atMs >= 0 && event.t === undefined));
     assert.ok(events.slice(1).every((event, i) => event.atMs >= events[i]!.atMs));
   } finally { h.close(); }

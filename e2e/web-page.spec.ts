@@ -3448,10 +3448,6 @@ async function stubSpeechApp(page: Page, delay = 0): Promise<void> {
       setTimeout(() => {
         window.addEventListener('message', ({data}) => {
           if (data.type === 'speak') document.body.dataset.spoken = data.text;
-          if (data.type === 'diagnostics-save') parent.postMessage({
-            type: 'diagnostics-saved', requestId: data.requestId,
-            report: {rate: 16000, channels: {}, build: 'fixture'}
-          }, '*');
         });
         parent.postMessage({type:'ready',listen:true,diagnostics:true,build:'fixture'}, '*');
       }, ${delay});
@@ -3470,33 +3466,38 @@ test('voice: first Read survives a loaded iframe whose module is not ready', asy
   expect(errors).toEqual([]);
 });
 
-test('voice: consent persists across conversations and report saving takes one tap on mobile', async ({ page }) => {
+test('voice: consent persists across conversations and the diagnostics panel stays on screen on mobile', async ({ page }) => {
   const errors = watchErrors(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await stubApi(page);
-  await stubSpeechApp(page);
-  const reports: unknown[] = [];
-  await page.route('**/api/c/*/report?kind=voice-diagnostics', route => {
-    reports.push(route.request().postDataJSON());
-    return route.fulfill({ status: 204 });
+  // A populated model list, because the diagnostics panel shares the popup with it: the open
+  // panel must take the popup body rather than being squeezed to a sliver under the list.
+  await stubApi(page, {
+    models: Array.from({ length: 12 }, (_, i) => ({
+      provider: "p", id: `m${i}`, label: `Model ${i}`, levels: ["low", "medium", "high"],
+    })),
   });
+  await stubSpeechApp(page);
   await page.goto('/7/');
-  const disclosure = page.locator('#voice-tools summary');
+  // Not on the conversation page itself: a browser preference set once lives inside the message
+  // options popup, behind the caret beside Send.
+  await expect(page.locator('#voice-tools')).toBeHidden();
+  await page.locator('#send-menu').click();
+  const disclosure = page.locator('#voice-tools-toggle');
   const disclosureBounds = await disclosure.boundingBox();
   expect(disclosureBounds).not.toBeNull();
   expect(disclosureBounds!.height).toBeGreaterThanOrEqual(44);
   expect(disclosureBounds!.x + disclosureBounds!.width).toBeLessThanOrEqual(390);
   await disclosure.click();
-  await page.getByLabel('Save voice diagnostics', { exact: true }).check();
+  await page.getByLabel('Record voice diagnostics', { exact: true }).check();
+  await page.keyboard.press('Escape');
   await page.goto('/9/');
+  await page.locator('#send-menu').click();
+  await page.locator('#voice-tools-toggle').click();
   await expect(page.locator('#voice-state')).toHaveText('On');
-  await page.locator('#talk').click();
-  await expect(page.locator('#voice-save')).toBeEnabled();
-  await page.locator('#voice-save').click();
-  await expect(page.locator('#voice-status')).toContainText('Saved');
-  expect(reports.length).toBe(1);
-  const bounds = await page.locator('#voice-save').boundingBox();
-  expect(bounds).not.toBeNull();
-  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
+  const panel = await page.locator('#voice-tools').boundingBox();
+  expect(panel).not.toBeNull();
+  expect(panel!.x + panel!.width).toBeLessThanOrEqual(390);
+  expect(panel!.y + panel!.height).toBeLessThanOrEqual(844);
+  expect(await page.locator('#voice-save').count()).toBe(0);
   expect(errors).toEqual([]);
 });

@@ -1,20 +1,26 @@
 # Voice diagnostics
 
-The conversation header has a **Voice diagnostics** control. Expand it once and enable
-**Save voice diagnostics**. The preference is remembered in this browser, across reloads
-and conversations (`localStorage`, key `pi.voice.diagnostics.v1`). It defaults to off.
-There are no per-conversation prompts. Other tabs on the same origin observe changes.
-If browser storage is unavailable, the UI explicitly says the setting is for this tab only.
+Voice diagnostics is a browser preference set once, so it lives hidden inside the message
+options popup opened by the caret beside Send, behind its settings button, not on the chat page
+itself. Open it there and enable **Record voice diagnostics**. The preference is remembered in
+this browser, across reloads and conversations (`localStorage`, key
+`pi.voice.diagnostics.v1`). It defaults to off. There are no per-conversation prompts. Other
+tabs on the same origin observe changes. If browser storage is unavailable, the UI explicitly
+says the setting is for this tab only.
 
-Enabling diagnostics does not start the microphone. While talking mode has the microphone
-open, an updated WebTalk app records bounded diagnostic audio and sends utterance clips.
-The adjacent **Save last 30s** button is a one-tap snapshot of the recent diagnostic window,
-including room audio, playback reference, and processing evidence supplied by the app.
-It stays visible while opted in; an older app without the capability leaves it disabled.
+Enabling diagnostics does not start the microphone. While talking mode has the microphone open,
+an updated WebTalk app records and uploads one clip per voice exchange: the raw microphone and
+the scheduled TTS reference from five seconds before the first detected speech through every
+utterance and assistant reply, ending five seconds after the last activity with no subsequent
+speech detected. A later speech starts a new clip. The clip carries per-turn VAD/STT metadata
+(`turns`: onset/end positions, transcript, recognition time) alongside the two channels so
+detection and transcription decisions can be checked against the audio.
 
-Turning diagnostics off clears the app's unsaved diagnostic buffer and cancels pending
-client-side saves. Already accepted server uploads are not undone. Saved files remain
-until explicitly deleted; there is no new automatic deletion or retention job.
+Turning diagnostics off discards the app's unsaved exchange in progress and aborts pending
+client-side uploads. Already accepted server uploads are not undone. Saved files remain until
+explicitly deleted; there is no automatic deletion or retention job.
+
+There is no manual snapshot or report upload.
 
 ## Protocol and storage
 
@@ -24,44 +30,31 @@ for `ready`; document completion alone is not readiness. Stop cancels a queued R
 An updated app sends `{type: "ready", diagnostics: true, build: "...", listen: true}`.
 The parent sends `{type: "diagnostics", on: boolean}` before requesting microphone input.
 
-Manual snapshots use:
+The app announces `{type: "clip-start", clipId, at}` when an exchange opens and sends
+`{type: "clip", clipId, from, to, seconds, rate, encoding, mic, ref, reason, gaps, turns,
+delayMs, delayLocked}` when it closes. The parent relays the clip to
+`POST /api/c/<id>/clip`, independent of where the speech app was installed. The destination is
+captured at `clip-start`, not inferred from the app URL or a later active conversation. Both
+opt-in and an announced clip identity are required. Revoking consent invalidates outstanding
+identities, so re-enabling cannot resurrect an old clip. These files live under
+`talk/clips/<clipId>/` as `mic.flac`, `ref.flac`, and `clip.json`.
 
-```text
-page → app: { type: "diagnostics-save", requestId }
-app → page: { type: "diagnostics-saved", requestId, report }
-         or { type: "diagnostics-error", requestId, message }
-```
-
-`report` is the app's diagnostic envelope. The parent adds its own build/iframe identity,
-request ID, wall time and bounded lifecycle event history, then posts to
-`POST /api/c/<id>/report?kind=voice-diagnostics`. This kind has an 8 MiB limit; ordinary
-failure reports retain their 8 KiB limit. Reports are saved under the conversation's
-`reports/` directory and do not start an agent turn. The UI reports successful storage,
-failure or a 30-second timeout; it does not claim success merely because a request was sent.
-
-Clip storage always uses `POST /api/c/<id>/clip`, independent of where the speech app was
-installed. The destination is captured at `clip-start`, not inferred from the app URL or a
-later active conversation. Both opt-in and an announced clip identity are required, and
-the relay preserves `heard` metadata. Revoking consent invalidates outstanding identities,
-so re-enabling cannot resurrect an old clip. These files live under `talk/clips/<clipId>/`.
-
-The preference gates diagnostic collection, not microphone permission or the local signal
+The preference gates diagnostic recording, not microphone permission or the local signal
 processing required for speech recognition and echo cancellation.
 
 ## Verification
 
 DOM tests cover opt-in/default-off, persistence across conversation loads, cross-tab
-revocation, unsolicited/late responses, failed saves, clip ownership/metadata, early and
-late readiness, and cancelling a pending Read. Route tests exercise the scoped size limit.
+revocation, clip ownership and metadata, early and late readiness, and cancelling a pending
+Read. Route tests exercise clip storage, including turn metadata and malformed optional fields.
 Playwright tests exercise a real first click while the speech module is delayed, and the
-persistent toggle plus one-tap save at a phone-sized viewport. The speech fixture uses
-synthetic reports: these tests do not establish acoustic quality or replace WebTalk's
+persistent toggle inside the message options popup at a phone-sized viewport. The speech fixture
+uses synthetic clips: these tests do not establish acoustic quality or replace WebTalk's
 encoder/audio-processing tests.
 
-Host lifecycle events use `atMs` from the host page's `performance.now()`, with an explicit
-`eventClock: { source: "host-page", timeOrigin }` in the envelope. They are bounded but not
-reset when Talk is enabled: a one-off Read immediately before a mode switch remains useful
-evidence. The iframe's capture timeline is separate and described by the app's report.
+Host lifecycle events used in failure reports use `atMs` from the host page's `performance.now()`,
+with an explicit `eventClock: { source: "host-page", timeOrigin }` in the envelope. The iframe's
+capture timeline is separate and described by the app's clip metadata.
 
 The `pi.talk.app` override retains its warn-and-load behavior for cross-origin apps. The
 message protocol works across origins; an app needing SharedArrayBuffer must separately
@@ -76,31 +69,23 @@ permanently provisional: the provisional speech path is entered only when a clip
 The verification pipeline in `speech-turns.md` remains a design, not a verifier enabled by this
 setting. Opting in supplies audio provenance, not a promise that transcription was checked.
 
-Clip metadata preserves `utteranceId`, zero-based `index`, `continued`, and the closure `reason`
-(`finished`, `capped`, `ended`, or `stopped`) through the relay into `clip.json`. `ended` means a
-new onset closed the previous utterance. A long utterance split
-at the capture cap therefore remains identifiable as one utterance. Old clients without these
-fields remain accepted, with null metadata rather than invented segment identities. Invalid or
-unrecognized optional values also become null independently: an unfamiliar closure reason must
-not discard the recording or its other valid metadata. Required clip IDs and audio fields retain
-their existing validation.
-
-Clip `from`/`to` are absolute sample positions on the microphone capture clock, not decoded-file
-offsets. `gaps: [{at, samples}]` identifies missing intervals within that span; no samples for
-those intervals are encoded. The relay and `clip.json` retain this map so later audio does not
-silently move earlier on the timeline. An empty list means no gaps were reported; null means
-coverage was omitted or malformed, not that the recording is known to be continuous.
+Clip metadata preserves optional legacy fields (`utteranceId`, `index`, `continued`, `reason`)
+through the relay into `clip.json`, and the current exchange fields: `reason` is `finished`
+(the quiet tail ran out) or `stopped` (the microphone closed), `gaps` names missing capture
+intervals, and `turns` is the per-turn timing/transcript list. Unrecognized or malformed
+optional values become null without discarding the audio or other valid metadata. Required clip
+IDs and audio fields retain their existing validation. Clip `from`/`to` are absolute sample
+positions on the microphone capture clock, not decoded-file offsets.
 
 ## Coordinated release
 
 This bridge feature and the corresponding WebTalk diagnostics implementation must be released
 together, after both repositories pass review and validation. Record both exact revisions in
 the release. The required WebTalk revision must advertise `ready` with `diagnostics: true` and
-its actual build stamp, and implement the enable/disable/save protocol above. A fixture that
+its actual build stamp, and implement the enable/disable and clip protocol above. A fixture that
 sends this acknowledgment is not proof that the packaged app does.
 
 Before enabling the feature in production, verify the real served app's ready message, FLAC
-assets, opt-in capture, revocation during encoding, and a saved report. Shipping only this bridge
-change suppresses default clip uploads but cannot enable snapshots from an older app; shipping
-only the new app leaves its default-off recorder without a host that controls it. The UI disables
-snapshot saving for an older app, but that is a compatibility guard, not a complete release.
+assets, opt-in capture, revocation during encoding, and an uploaded exchange clip. Shipping only
+this bridge change suppresses default clip uploads; shipping only the new app leaves its
+default-off recorder without a host that controls it.

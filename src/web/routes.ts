@@ -60,6 +60,7 @@ import { entriesBefore } from "../durable/entries.js";
 import type { CommentRegion, SessionHost } from "../session-host/api.js";
 import { logger } from "../logger.js";
 
+
 /** Keep a number inside a range, without trusting the query string. */
 /**
  * The artifact origin, as a CSP source for images — or nothing when there is none.
@@ -356,6 +357,9 @@ function clipDirFor(
   if (fromApp !== undefined) return fromApp;
   return target.app === "talk" ? options.clipsDirFor?.(target.conv) : undefined;
 }
+
+/** The largest clip envelope accepted: a full exchange of two 16 kHz FLAC channels, base64. */
+export const MAX_CLIP_BYTES = 64 * 1024 * 1024;
 
 export function apiPath(pathname: string): string {
   const at = pathname.indexOf("/api/");
@@ -763,17 +767,18 @@ export async function handleWebRequest(
     for await (const chunk of req) {
       const buffer = chunk as Buffer;
       size += buffer.length;
-      // Two channels of a few seconds: generous, and still bounded.
-      if (size > 8 * 1024 * 1024) { tooLarge = true; req.destroy(); break; }
+      // Two channels across a whole exchange: generous, and still bounded.
+      if (size > MAX_CLIP_BYTES) { tooLarge = true; req.destroy(); break; }
       chunks.push(buffer);
     }
-    if (tooLarge) { res.writeHead(413).end("clip larger than 8 MiB"); return true; }
+    if (tooLarge) { res.writeHead(413).end("clip too large"); return true; }
 
     let body: {
       clipId?: unknown; from?: unknown; to?: unknown; seconds?: unknown;
       mic?: unknown; ref?: unknown; encoding?: unknown; rate?: unknown;
       delayMs?: unknown; delayLocked?: unknown; heard?: unknown;
       utteranceId?: unknown; index?: unknown; continued?: unknown; reason?: unknown; gaps?: unknown;
+      turns?: unknown;
     };
     try {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -805,6 +810,30 @@ export async function handleWebRequest(
       Number.isSafeInteger(gap.samples) && gap.samples > 0 &&
       Number.isSafeInteger(gap.at + gap.samples))
       ? body.gaps.map(gap => ({ at: gap.at, samples: gap.samples })) : null;
+    // Per-turn metadata: where VAD placed each utterance in the exchange and what STT heard.
+    // Optional, bounded, and validated field-by-field so malformed metadata never costs the audio.
+    const finite = (value: unknown): number | null =>
+      typeof value === "number" && Number.isFinite(value) ? value : null;
+    const integer = (value: unknown): number | null =>
+      typeof value === "number" && Number.isSafeInteger(value) ? value : null;
+    const turns = Array.isArray(body.turns)
+      ? body.turns.slice(0, 64).flatMap((entry) => {
+          if (entry === null || typeof entry !== "object") return [];
+          const turn = entry as Record<string, unknown>;
+          return [{
+            turn: integer(turn.turn),
+            onsetMs: finite(turn.onsetMs),
+            endMs: finite(turn.endMs),
+            onsetSample: integer(turn.onsetSample),
+            endSample: integer(turn.endSample),
+            samples: Array.isArray(turn.samples) && turn.samples.length === 2 &&
+              turn.samples.every((value) => Number.isSafeInteger(value))
+              ? [turn.samples[0], turn.samples[1]] : null,
+            heard: typeof turn.heard === "string" ? turn.heard : null,
+            recognisedMs: finite(turn.recognisedMs),
+          }];
+        })
+      : null;
     const base = nodePath.join(dir, "clips", clipId);
     try {
       fs.mkdirSync(base, { recursive: true });
@@ -812,7 +841,7 @@ export async function handleWebRequest(
       fs.writeFileSync(nodePath.join(base, "ref.flac"), Buffer.from(body.ref, "base64"));
       fs.writeFileSync(nodePath.join(base, "clip.json"), JSON.stringify({
         clipId,
-        utteranceId, index, continued, reason, gaps,
+        utteranceId, index, continued, reason, gaps, turns,
         conversationId: Number(conv),
         app,
         receivedAt: new Date(now).toISOString(),
@@ -1350,9 +1379,7 @@ export async function handleWebRequest(
       res.end(JSON.stringify({ ok: false, error: "no such conversation" }));
       return true;
     }
-    // Ordinary reports carry a short timeline. An explicit voice snapshot also carries up to
-    // thirty seconds of four lossless channels; keep that larger budget scoped to this kind.
-    const body = await readBody(req, kind === "voice-diagnostics" ? 8 * 1024 * 1024 : 8 * 1024);
+    const body = await readBody(req, 8 * 1024);
     if (body === null) {
       res.writeHead(413, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: false, error: "report too large" }));

@@ -766,9 +766,9 @@
   #conv-header #talk.loading .talk-waves { display: none; }
   #conv-header #talk.loading .talk-loading { display: inline; opacity: .75; }
   #conv-header #talk.loading {
-    background: color-mix(in srgb, var(--accent) 18%, transparent);
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-    color: var(--accent);
+    background: color-mix(in srgb, #d99400 18%, transparent);
+    border-color: color-mix(in srgb, #d99400 45%, transparent);
+    color: #d99400;
     cursor: progress; }
   #conv-header #talk.loading .talk-loading { animation: talk-spin 1s linear infinite; }
   #conv-header #talk.loading .talk-loading circle {
@@ -792,19 +792,39 @@
      Deliberately larger than a header control. It is the one thing on the page that says the mode
      is on *and* which half of it you are in — speaking, listening, hearing — and at header size a
      reader could not tell from across the room whether the microphone was live. */
-  #voice-tools { display: flex; align-items: start; flex-wrap: wrap; gap: .5rem;
-    /* Leave the right edge to the floating pause/resume control. */
-    padding: .35rem 4.2rem .35rem .75rem; border-bottom: 1px solid #8883; font-size: .8rem; }
-  #voice-tools details { flex: 1; min-width: 8rem; }
-  #voice-tools summary { cursor: pointer; display: flex; align-items: center; gap: .25rem; min-height: 44px; padding: .35rem 0; }
-  #voice-tools summary::before { content: '▸'; }
-  #voice-tools details[open] summary::before { content: '▾'; }
-  #voice-tools label { display: flex; align-items: center; gap: .5rem; min-height: 44px; }
-  #voice-tools input { width: 1.1rem; height: 1.1rem; }
-  #voice-tools p { margin: .25rem 0; max-width: 36rem; }
-  #voice-status { flex-basis: 100%; }
-  #voice-status:empty { display: none; }
-  #voice-save { min-height: 44px; }
+  /* Voice diagnostics is a browser preference set once, so it lives tucked inside the message
+     options popup behind a small button with the other things that are not part of the
+     conversation, rather than occupying a bar under the header of every conversation. Closed, the
+     panel takes no height from the picker; opened, it sits above the actions row and scrolls. */
+  #picker #voice-tools { border-top: 1px solid #8883; font-size: .8em; padding: .35rem 0 .25rem;
+    flex: 0 2 auto; min-height: 0; overflow: auto; }
+  #picker #voice-tools[hidden] { display: none; }
+  /* Open, the diagnostics panel takes the body of the popup instead of fighting the model list
+     for a few pixels: hiding the model/source picker gives the panel its whole height rather than
+     collapsing it to a sliver. */
+  #picker.voice-open .search,
+  #picker.voice-open .model-head,
+  #picker.voice-open #picker-list,
+  #picker.voice-open #picker-thinking-heading,
+  #picker.voice-open #picker-levels { display: none; }
+  #picker.voice-open #voice-tools { flex: 1 1 auto; }
+  #picker #voice-tools .voice-head { margin: .25rem .6rem; font-weight: 600; }
+  #picker #voice-tools label { display: flex; align-items: center; gap: .5rem; min-height: 44px;
+    padding: 0 .6rem; }
+  #picker #voice-tools input { width: 1.1rem; height: 1.1rem; }
+  #picker #voice-tools p { margin: .25rem .6rem; max-width: 36rem; }
+  #picker #voice-status { display: block; padding: 0 .6rem; }
+  #picker #voice-status:empty { display: none; }
+  #picker #voice-tools-toggle { flex: none; display: inline-flex; align-items: center;
+    justify-content: center; min-width: 1.9rem; min-height: 1.9rem; padding: .25rem .4rem;
+    font-size: 1rem; line-height: 1; border-radius: .5rem; border: 1px solid #8884;
+    background: none; color: inherit; cursor: pointer; }
+  #picker #voice-tools-toggle[aria-expanded="true"] {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+  @media (max-width: 40rem) {
+    #picker #voice-tools-toggle { min-width: 44px; min-height: 44px; }
+  }
   #talk-indicator { position: fixed; top: 3.1rem; right: .9rem; z-index: 40;
     display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
     /* `padding: 0` matters: a button's default padding shrank the flex child to a sliver, which
@@ -1278,19 +1298,6 @@
     </button>
     <button id="artifacts-toggle" title="Files this conversation wrote" hidden aria-label="Artifacts">🗂</button>
   </header>
-  <div id="voice-tools">
-    <details>
-      <summary>Voice diagnostics: <span id="voice-state">Off</span></summary>
-      <label><input id="voice-diagnostics" type="checkbox">Save voice diagnostics</label>
-      <p>Remembered in this browser. While the microphone is open, saves voice clips automatically
-         and keeps the last 30 seconds for a one-tap report. This does not open the microphone.</p>
-      <p>Reports include room audio and playback signals. Switching off clears the unsaved buffer;
-         files already saved on the server remain until deleted. Speech still sends as text,
-         but without a recording to check later.</p>
-    </details>
-    <button id="voice-save" type="button" hidden disabled>Save last 30s</button>
-    <span id="voice-status" role="status" aria-live="polite"></span>
-  </div>
   <form id="search-bar" hidden role="search">
     <input id="search-text" type="search" placeholder="Search past conversations…"
            aria-label="Search past conversations" autocomplete="off">
@@ -1404,6 +1411,21 @@
   <ul id="picker-list" role="listbox" aria-labelledby="picker-model-heading"></ul>
   <p class="section" id="picker-thinking-heading" hidden>Thinking</p>
   <ul id="picker-levels" role="listbox" aria-labelledby="picker-thinking-heading" hidden></ul>
+  <!-- Voice diagnostics: a preference set once, kept with the other voice controls rather than
+       taking a strip of the conversation page. Hidden behind its button, and still remembered in
+       this browser across reloads and conversations. -->
+  <div id="voice-tools" hidden role="group" aria-label="Voice diagnostics">
+    <p class="voice-head">Voice diagnostics: <span id="voice-state">Off</span></p>
+    <label><input id="voice-diagnostics" type="checkbox">Record voice diagnostics</label>
+    <span id="voice-status" role="status" aria-live="polite"></span>
+    <p>Remembered in this browser. While the microphone is open, records each voice exchange
+       automatically as a clip — from five seconds before speech through five seconds after the
+       reply — so voice detection and transcription problems can be checked against the audio.
+       This does not open the microphone.</p>
+    <p>Clips include room audio and playback signals. Switching off discards the unsaved exchange;
+       files already saved on the server remain until deleted. Speech still sends as text,
+       but without a recording to check later.</p>
+  </div>
   <!-- Apply, because the popup holds two answers to one question. Tapping a model
        used to apply and close, which made "a model *and* its thinking level"
        unchoosable: the list was gone before the second half could be picked. A
@@ -1411,6 +1433,8 @@
        surface could do to the conversation changed — only when. -->
   <div class="actions" id="picker-actions">
     <span id="picker-staged" role="status" aria-live="polite"></span>
+    <button id="voice-tools-toggle" type="button" title="Voice diagnostics"
+            aria-label="Voice diagnostics" aria-expanded="false" aria-controls="voice-tools">⚙</button>
     <!-- An icon rather than the word "Talk", because the control is a toggle whose *state*
          matters more than its name: a microphone that fills in and beats when sound is
          coming out says "on, and working" without being read.
@@ -2561,7 +2585,6 @@ async function loadHistory() {
 }
 
 function open(id) {
-  cancelDiagnosticRequest();
   voiceStatus.textContent = '';
   if (source) source.close();
   if (catchUpTimer) {
@@ -2891,34 +2914,19 @@ let speechFrame;
  * so that is what the control waits for.
  */
 let speechReady = false;
-let speechDiagnosticsSupported = false;
-let speechBuild = '';
 const VOICE_DIAGNOSTICS_KEY = 'pi.voice.diagnostics.v1';
 let voiceDiagnostics = false;
 try { voiceDiagnostics = localStorage.getItem(VOICE_DIAGNOSTICS_KEY) === 'on'; } catch { /* off */ }
 const voiceToggle = document.getElementById('voice-diagnostics');
-const voiceSave = document.getElementById('voice-save');
 const voiceStatus = document.getElementById('voice-status');
+const voiceToolsPanel = document.getElementById('voice-tools');
+const voiceToolsToggle = document.getElementById('voice-tools-toggle');
 const clipConversations = new Map();
 const voiceUploads = new Set();
-let diagnosticRequest;
-let diagnosticSequence = 0;
 
 function paintVoiceDiagnostics() {
   voiceToggle.checked = voiceDiagnostics;
   document.getElementById('voice-state').textContent = voiceDiagnostics ? 'On' : 'Off';
-  voiceSave.hidden = !voiceDiagnostics;
-  voiceSave.disabled = !voiceDiagnostics || !speechReady || !speechDiagnosticsSupported || !current || !!diagnosticRequest;
-  voiceSave.title = !speechReady ? 'Start talking mode first' :
-    !speechDiagnosticsSupported ? 'This speech app needs the diagnostics update' : 'Save a voice problem to this conversation';
-}
-
-function cancelDiagnosticRequest() {
-  if (!diagnosticRequest) return;
-  clearTimeout(diagnosticRequest.timer);
-  diagnosticRequest.controller.abort();
-  diagnosticRequest = undefined;
-  paintVoiceDiagnostics();
 }
 
 function setVoiceDiagnostics(on, persist = true) {
@@ -2929,7 +2937,6 @@ function setVoiceDiagnostics(on, persist = true) {
     catch { remembered = false; }
   }
   if (!on) {
-    cancelDiagnosticRequest();
     for (const controller of voiceUploads) controller.abort();
     voiceUploads.clear();
     clipConversations.clear();
@@ -2938,59 +2945,22 @@ function setVoiceDiagnostics(on, persist = true) {
   if (speechReady) speechFrame.contentWindow.postMessage({ type: 'diagnostics', on }, '*');
   voiceStatus.textContent = on
     ? (remembered ? 'Enabled in this browser.' : 'Enabled for this tab only: browser storage is unavailable.')
-    : 'Off. Unsaved audio cleared; previously saved files are unchanged.';
+    : 'Off. Unsaved exchange discarded; previously saved files are unchanged.';
   paintVoiceDiagnostics();
 }
+/** Open or close the diagnostics panel inside the message options popup. */
+function setVoiceToolsOpen(open) {
+  voiceToolsPanel.hidden = !open;
+  voiceToolsToggle.setAttribute('aria-expanded', String(open));
+  picker.classList.toggle('voice-open', open);
+}
+voiceToolsToggle.addEventListener('click', () => setVoiceToolsOpen(voiceToolsPanel.hidden));
 voiceToggle.addEventListener('change', () => setVoiceDiagnostics(voiceToggle.checked));
 window.addEventListener('storage', (event) => {
   if (event.key === VOICE_DIAGNOSTICS_KEY || event.key === null) {
     setVoiceDiagnostics(event.key === null ? false : event.newValue === 'on', false);
   }
 });
-voiceSave.addEventListener('click', () => {
-  if (voiceSave.disabled) return;
-  const requestId = `${Date.now()}-${++diagnosticSequence}`;
-  const request = { requestId, conversationId: current, events: talkEvents.slice(),
-    controller: new AbortController(), timer: undefined };
-  diagnosticRequest = request;
-  request.timer = setTimeout(() => {
-    if (diagnosticRequest !== request) return;
-    cancelDiagnosticRequest();
-    voiceStatus.textContent = 'No report received. Try Save last 30s again.';
-  }, 30_000);
-  voiceStatus.textContent = 'Saving recent voice diagnostics…';
-  paintVoiceDiagnostics();
-  speechFrame.contentWindow.postMessage({ type: 'diagnostics-save', requestId }, '*');
-});
-
-async function receiveVoiceDiagnostics(data) {
-  const request = diagnosticRequest;
-  if (!voiceDiagnostics || !request || request.uploading || data.requestId !== request.requestId || current !== request.conversationId) return;
-  if (data.type === 'diagnostics-error') {
-    cancelDiagnosticRequest();
-    voiceStatus.textContent = `Could not save: ${String(data.message ?? 'capture failed')}`;
-    return;
-  }
-  request.uploading = true;
-  try {
-    if (!data.report || typeof data.report !== 'object' || Array.isArray(data.report)) throw new Error('invalid capture');
-    const body = JSON.stringify({ kind: 'voice-diagnostics', at: new Date().toISOString(),
-      requestId: request.requestId, speechUrl: speechFrame.src, build: speechBuild,
-      eventClock: { source: 'host-page', timeOrigin: performance.timeOrigin },
-      events: request.events, report: data.report });
-    if (new Blob([body]).size > 8 * 1024 * 1024) throw new Error('report exceeds 8 MiB');
-    const response = await apiFetch(rel(`api/c/${request.conversationId}/report?kind=voice-diagnostics`), {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
-      signal: request.controller.signal,
-    });
-    if (!response.ok) throw new Error(`server refused report (${response.status})`);
-    if (diagnosticRequest === request) voiceStatus.textContent = 'Saved to this conversation’s reports.';
-  } catch (error) {
-    if (diagnosticRequest === request) voiceStatus.textContent = `Could not save: ${String(error?.message ?? error)}`;
-  } finally {
-    if (diagnosticRequest === request) cancelDiagnosticRequest();
-  }
-}
 paintVoiceDiagnostics();
 /** Set while the frame is loading and the app has not announced itself yet. */
 let speechLoading = false;
@@ -3000,7 +2970,7 @@ let speechReadyTimer;
 const SPEECH_READY_MS = 20_000;
 /** Voice events, including one-off Read, on the host page's monotonic clock.
  * Keep them across mode switches: turning on Talk must not erase a preceding failed Read.
- * Reports include performance.timeOrigin so this clock is distinguishable from the iframe's.
+ * Failure reports include performance.timeOrigin so this clock is distinguishable from the iframe's.
  */
 const talkEvents = [];
 /**
@@ -3086,6 +3056,11 @@ function setMicState(state) {
     el.classList.toggle('waiting', state === 'waiting');
     el.classList.toggle('hearing', state === 'hearing');
   }
+  // The microphone opening is the end of the loading state and the start of the waiting one:
+  // both controls repaint from the same state so neither turns blue while models are still
+  // arriving or the device is still being opened.
+  paintTalkReady();
+  if (talkOn) showIndicator(true);
   refreshIndicatorLabel();
 }
 
@@ -3103,7 +3078,7 @@ function refreshIndicatorLabel() {
   if (indicator === null) return;
   const action = talkPaused ? 'Resume' : 'Pause';
   const doing =
-    speechStarting() ? 'loading speech' :
+    talkProgressing() ? 'loading speech' :
     micState === 'hearing' ? 'hearing you' :
     micState === 'waiting' ? 'listening' :
     talkPaused ? 'paused' : 'reading aloud';
@@ -3114,15 +3089,16 @@ function refreshIndicatorLabel() {
 function showIndicator(on) {
   if (indicator === undefined) indicator = document.getElementById('talk-indicator');
   if (indicator === null) return;
+  const loading = talkProgressing();
   indicator.hidden = !on;
   indicator.classList.toggle('paused', on && talkPaused);
   indicator.classList.toggle('failed', talk.classList.contains('failed'));
   // Loading first, and it wins: a mode that is on but cannot hear yet is not waiting for a voice,
   // so an indicator that breathes as though it were would be saying something untrue.
-  indicator.classList.toggle('loading', on && speechStarting());
-  indicator.classList.toggle('waiting', on && !speechStarting() && micState === 'waiting');
-  indicator.classList.toggle('hearing', on && !speechStarting() && micState === 'hearing');
-  if (on && speechStarting()) indicator.setAttribute('aria-busy', 'true');
+  indicator.classList.toggle('loading', on && loading);
+  indicator.classList.toggle('waiting', on && !loading && micState === 'waiting');
+  indicator.classList.toggle('hearing', on && !loading && micState === 'hearing');
+  if (on && loading) indicator.setAttribute('aria-busy', 'true');
   else indicator.removeAttribute('aria-busy');
   refreshIndicatorLabel();
 }
@@ -3220,16 +3196,36 @@ function speechStarting() {
   return speechLoading && !speechReady;
 }
 
+/**
+ * Whether the mode is on but the microphone is not open yet.
+ *
+ * `ready` only says the listener is installed. The app then downloads its listening models and
+ * opens the device, and only reports `{type: "listening", state: "on"}` once it is actually
+ * reading from the microphone. Painting the active colour before that claims a microphone the
+ * page does not have; the spinner belongs on both controls for the whole wait.
+ */
+function microphoneStarting() {
+  return talkOn && !talkPaused && speechReady && micState === 'off'
+    && !talk.classList.contains('failed');
+}
+
+/** Either half of the wait: the frame loading, or the microphone still starting after `ready`. */
+function talkProgressing() {
+  return speechStarting() || microphoneStarting();
+}
+
 function paintTalkReady() {
   const waiting = speechStarting();
+  const loading = talkProgressing();
   talk.disabled = waiting;
   // Three things say the same fact, because they are read in three different ways: the icon
   // (a spinner where the microphone was), the colour, and `aria-busy` for a screen reader --
-  // which can see neither of the first two.
-  talk.classList.toggle('loading', waiting);
-  if (waiting) talk.setAttribute('aria-busy', 'true');
+  // which can see neither of the first two. Only the frame load disables the control: once the
+  // listener exists, pressing it again is how the reader cancels a slow model download.
+  talk.classList.toggle('loading', loading);
+  if (loading) talk.setAttribute('aria-busy', 'true');
   else talk.removeAttribute('aria-busy');
-  if (waiting) {
+  if (loading) {
     talk.title = 'Loading speech…';
     talk.setAttribute('aria-label', 'Loading speech');
     return;
@@ -3422,9 +3418,12 @@ async function relayClip(data) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         clipId: data.clipId,
+        // Legacy per-utterance fields are still forwarded when an older app sends them: the route
+        // normalizes them into clip.json alongside the current exchange fields.
         utteranceId: data.utteranceId,
         index: data.index,
         continued: data.continued,
+        heard: data.heard,
         reason: data.reason,
         gaps: data.gaps,
         from: data.from,
@@ -3439,7 +3438,7 @@ async function relayClip(data) {
         rate: data.rate,
         delayMs: data.delayMs,
         delayLocked: data.delayLocked,
-        heard: data.heard,
+        turns: data.turns,
       }),
       signal: controller.signal,
     });
@@ -3448,7 +3447,7 @@ async function relayClip(data) {
       // Not retried -- a retry loop against a server that is refusing costs the session -- but
       // reported, because the alternative is a clip that is silently not there and an analysis
       // that cannot be done for a reason nobody can recover afterwards.
-      if (voiceDiagnostics) voiceStatus.textContent = `Voice clip could not be saved (${response.status}). Try Save last 30s.`;
+      if (voiceDiagnostics) voiceStatus.textContent = `Voice clip could not be saved (${response.status}).`;
       reportFailure('talk-clip-refused', { message: `server refused clip: ${response.status}` });
       console.warn(`clip ${data.clipId}: the server refused it (${response.status})`);
     }
@@ -3586,8 +3585,6 @@ window.addEventListener('message', (event) => {
     if (speechReady) return;
     speechReady = true;
     speechFrame.dataset.loaded = 'true';
-    speechDiagnosticsSupported = data.diagnostics === true;
-    speechBuild = String(data.build ?? '');
     speechFrame.contentWindow.postMessage({ type: 'diagnostics', on: voiceDiagnostics }, '*');
     paintVoiceDiagnostics();
     speechLoading = false;
@@ -3596,17 +3593,14 @@ window.addEventListener('message', (event) => {
     speechReadyTimer = undefined;
     talk.classList.remove('failed');
     paintTalkReady();
-    // The spinner comes off the indicator here, because this is the moment it can hear. A
-    // repaint rather than a removal: `showIndicator` is the only thing that decides which
-    // state the indicator is in, and clearing one class here would leave the other two to be
-    // set by whoever happened to run next.
+    // The spinner stays until the app reports the microphone open: `ready` only installs the
+    // listener, and the listening models are still to load. A repaint rather than a removal:
+    // `showIndicator` is the only thing that decides which state the indicator is in, and
+    // clearing one class here would leave the other two to be set by whoever happened to run
+    // next.
     if (talkOn) showIndicator(true);
     if (talkOn) afterSpeechFrame();
     playPendingRead();
-    return;
-  }
-  if (data.type === 'diagnostics-saved' || data.type === 'diagnostics-error') {
-    void receiveVoiceDiagnostics(data);
     return;
   }
   if (['started', 'end', 'speech-start', 'speech-end', 'spoken-into'].includes(data.type)) {
@@ -3699,6 +3693,8 @@ window.addEventListener('message', (event) => {
     talk.classList.add('failed');
     talk.title = `${failing} failed: ${String(data.message ?? 'unknown error')}`;
     indicator?.classList.add('failed');
+    paintTalkReady();
+    if (talkOn) showIndicator(true);
     refreshIndicatorLabel();
     // The icon already says so; the report is what makes it findable afterwards, because a
     // tooltip lives only until the next `ready` or a toggle.
@@ -4874,6 +4870,7 @@ function closePicker() {
   // reader says "never mind", and reopening with somebody else's earlier pick still
   // selected would be the popup talking to itself rather than to them.
   staged = null;
+  setVoiceToolsOpen(false);
   sendMenuButton.setAttribute('aria-expanded', 'false');
   // Focus goes back to the caret, so Escape is not a dead end for a keyboard.
   if (document.activeElement && picker.contains(document.activeElement)) sendMenuButton.focus();
@@ -4990,6 +4987,7 @@ function pickerItem(label, detail, isCurrent, apply, isStaged, staging) {
 /** Open the menu: the current format, then every model, then this model's levels. */
 async function openPicker() {
   pickerOpen = true;
+  setVoiceToolsOpen(false);
   sendMenuButton.setAttribute('aria-expanded', 'true');
   picker.hidden = false;
   pickerScrim.hidden = false;
@@ -5367,7 +5365,8 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.key !== 'Enter' || pickerApply.disabled) return;
   // A press on the Apply button is its own click; letting it through twice would
-  // send the same `/model` twice.
+  // send the same `/model` twice. Controls inside the voice diagnostics section
+  // are their own actions too, not a way to apply a model change.
   if (event.target === pickerApply || event.target === sendMenuButton) return;
   // Any other focused control in the popup — a provider chip, a model row, a level
   // — handles Enter itself as a click. Intercepting it here would apply the staged
@@ -5376,6 +5375,7 @@ document.addEventListener('keydown', (event) => {
     ? event.target.closest('button')
     : null;
   if (control && picker.contains(control)) return;
+  if (event.target && typeof event.target.closest === 'function' && event.target.closest('#voice-tools')) return;
   event.preventDefault();
   event.stopPropagation();
   pickerApply.click();

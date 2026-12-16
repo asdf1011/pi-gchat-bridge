@@ -1297,6 +1297,8 @@ test("a clip is stored as two channels and one description", async () => {
         rate: 16000,
         delayMs: 286,
         delayLocked: true,
+        turns: [{ turn: 1, onsetMs: 100, endMs: 900, onsetSample: 1600, endSample: 14400,
+          samples: [800, 16000], heard: 'hello', recognisedMs: 350 }],
       }),
     });
     assert.equal(response.status, 200);
@@ -1316,6 +1318,8 @@ test("a clip is stored as two channels and one description", async () => {
     // The client's delay is a second opinion, not the answer: recorded, named as such.
     assert.equal(meta.delayMs, 286);
     assert.equal(meta.delayLocked, true);
+    assert.deepEqual(meta.turns, [{ turn: 1, onsetMs: 100, endMs: 900, onsetSample: 1600,
+      endSample: 14400, samples: [800, 16000], heard: 'hello', recognisedMs: 350 }]);
   } finally {
     await served.close();
     fs.rmSync(appDir, { recursive: true, force: true });
@@ -1524,25 +1528,6 @@ test("prefixed listing forwards selection and paging without reading every conve
     await fetch(`${served.base}/preview/api/conversations`);
     assert.equal(calls.at(-1)!.surfaces, undefined);
   } finally { await served.close(); }
-});
-
-test('only explicit voice diagnostics get the bounded audio report budget', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-reports-'));
-  const served = await serve({} as SessionHost, undefined, { reportsDirFor: id => id === 7 ? root : undefined });
-  try {
-    const body = JSON.stringify({ report: { mic: 'x'.repeat(16000) }, build: 'test-build' });
-    const post = (kind: string, data: string) => fetch(`${served.base}/api/c/7/report?kind=${kind}`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: data,
-    });
-    assert.equal((await post('voice-diagnostics', body)).status, 204);
-    const names = fs.readdirSync(root);
-    assert.equal(names.length, 1);
-    assert.equal(fs.readFileSync(path.join(root, names[0]!), 'utf8'), body);
-    await post('talk-error', body).catch(() => undefined);
-    assert.equal(fs.readdirSync(root).length, 1, 'ordinary report size limit is unchanged');
-    await post('voice-diagnostics', 'x'.repeat(8 * 1024 * 1024 + 1)).catch(() => undefined);
-    assert.equal(fs.readdirSync(root).length, 1, 'an oversized voice report writes nothing');
-  } finally { await served.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('clip storage preserves audio and valid segmentation despite malformed optional provenance', async () => {
