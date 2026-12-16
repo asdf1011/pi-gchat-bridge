@@ -6,6 +6,7 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import promises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -149,6 +150,45 @@ test("a conversation's own directory is walked even when the artifacts root is s
   // clone invisible; this pins the reason the option exists.
   const skipped = await filesChangedSince([root], now - 1000, { skip: [root] });
   assert.deepEqual(skipped, []);
+});
+
+test("a scan bounds outstanding stats and finishes a wide level before applying the guard", async (t) => {
+  const now = Date.now();
+  const root = path.join(scratch, "wide");
+  for (let i = 0; i < 160; i++) write("wide", `f${i}.txt`, now - 60_000);
+  const fresh = write("wide", "newest.png", now);
+  write("wide/deeper", "not-reached.txt", now);
+
+  let active = 0;
+  let peak = 0;
+  const stat = promises.stat;
+  t.mock.method(promises, "stat", async (file: string) => {
+    peak = Math.max(peak, ++active);
+    try {
+      return await stat(file);
+    } finally {
+      --active;
+    }
+  });
+  const found = await filesChangedSince([root], now - 120_000, { max: 5 });
+  assert.ok(peak <= 64, `too many outstanding stats: ${peak}`);
+  assert.equal(found.length, 161, "all batches at this level, nothing from the next");
+  assert.equal(found[0]!.path, fresh);
+});
+
+test("nested conversation roots admit shell output once and avoid sibling and build cache churn", async () => {
+  const now = Date.now();
+  const root = path.join(scratch, "workspace");
+  const artifacts = path.join(root, "artifacts");
+  const own = path.join(artifacts, "conversation/7");
+  const mine = write("workspace/artifacts/conversation/7/project/cache", "render.png", now);
+  write("workspace/artifacts/conversation/70", "private.md", now);
+  write("workspace/artifacts/conversation", "not-mine.md", now);
+  write("workspace/cache/bazel/disk", "build.bin", now);
+  const found = await filesChangedSince([root, artifacts], now - 1000, {
+    skip: [artifacts, path.join(root, "cache")], allow: [own],
+  });
+  assert.deepEqual(found.map((f) => f.path), [mine]);
 });
 
 test("mergeObserved deduplicates on path, keeps the newest time, and caps", () => {

@@ -12,15 +12,10 @@
  * parsing, no per-tool special cases, and a new way of writing a file is covered
  * the day it is used.
  *
- * The cost is a walk of the roots per turn — 8.6k files here, ~0.4 s, off the
- * reply path and after the answer has settled. The limits below keep one runaway turn (a checkout, a build tree)
- * from turning into an unbounded list.
- *
  * What it cannot do is tell a write from an edit: mtime says "changed", nothing
  * more. That is why observed files carry no write/edit counts, and why paths a
  * tool call already named keep the counts the transcript gave them.
  */
-import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -40,7 +35,7 @@ export type ObservedFile = {
   at: number;
 };
 
-/** Most files one turn may contribute. A checkout should not fill the drawer. */
+/** Stop descending after a level finds this many changes. */
 export const OBSERVED_MAX_PER_SCAN = 400;
 
 /** Most files one conversation keeps. Older observations fall off the end. */
@@ -67,28 +62,18 @@ const SKIP_NAMES = new Set([
   ".start-bridge.pid",
 ]);
 
-/**
- * Whether a path is (or is inside) one of the directories the caller named as not its own.
- *
- * Compared on resolved prefixes rather than substrings: `/workspace/deploy/pi-gchat-bridge`
- * skips that tree and everything under it, and not `/workspace/deploy-notes`.
- *
- * `allow` carves exceptions back out of a skip. The artifacts root is skipped wholesale —
- * a deploy or another conversation's turn would otherwise fill this list — but a
- * conversation's *own* directory lives under it, and a file the turn put there by `bash`
- * (a clone, a `sed -i`, a generated screenshot) is exactly what the drawer should show.
- * Without the exception the skip is all-or-nothing, and every such file is invisible: the
- * 2026-12-04 investigation found a clone that was on disk, committed, and unlisted for
- * that reason. Checked first, so the exception wins over the skip it sits inside.
- */
-function isSkippedPath(full: string, skips: readonly string[], allow: readonly string[] = []): boolean {
-  const resolved = path.resolve(full);
-  const under = (base: string): boolean => {
-    const resolvedBase = path.resolve(base);
-    return resolved === resolvedBase || resolved.startsWith(resolvedBase + path.sep);
-  };
-  if (allow.some(under)) return false;
-  return skips.some(under);
+/** Both arguments are absolute and normalized once, not per comparison. */
+function under(file: string, root: string): boolean {
+  return file === root || file.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+}
+
+/** Read one directory incrementally. It may disappear or become unreadable mid-walk. */
+async function* entries(dir: string) {
+  try {
+    yield* await fs.opendir(dir);
+  } catch {
+    // As for a missing file, keep walking the rest of the tree.
+  }
 }
 
 /** Directories the walk refuses to descend into, by base name. */
@@ -106,96 +91,67 @@ const STAT_CONCURRENCY = 64;
  * report every file twice under two spellings, and a link out of the roots is
  * not ours to serve anyway.
  *
- * Directories are listed in parallel and stats run in batches, because the naive
- * version — one `await` per file, depth first — took 1.6 s on this working
- * directory for what is a hundred milliseconds of actual work.
- *
- * `skip` names directories that are not a conversation's business even though they sit
- * inside a root: the bridge's own state, and the deploy tree the bridge runs from. Every
- * file under them is a change the conversation did not make, and recording them let a
- * deploy push a turn's real writes out of a capped list. Measured before the skip: a
- * single deploy contributed 169 of one conversation's 200 artifacts.
+ * Stream directory entries and batch stats across directory boundaries. A single
+ * breadth-first level can have 100,000 files, even when none of them changed.
  */
 export async function filesChangedSince(
   roots: readonly string[],
   since: number,
   options: { max?: number; skip?: readonly string[]; allow?: readonly string[] } = {},
 ): Promise<ObservedFile[]> {
-  // A cap on the *input*, not on the answer: past this many files touched in one turn, the
-  // turn is a checkout or a build and the list is noise either way. It is a guard against
-  // walking a runaway tree, so it stops the walk rather than trimming the result — the
-  // trimming that existed before cut the *newest* files, because the walk reaches
-  // directories in listing order.
   const max = options.max ?? OBSERVED_MAX_PER_SCAN;
-  const skips = options.skip ?? [];
-  const allow = options.allow ?? [];
+  const skips = (options.skip ?? []).map((dir) => path.resolve(dir));
+  const allow = (options.allow ?? []).map((dir) => path.resolve(dir));
   const found: ObservedFile[] = [];
-  let frontier = roots.map((root) => path.resolve(root));
+  const candidates: string[] = [];
 
+  async function flush(): Promise<void> {
+    const times = await Promise.all(candidates.map(async (file) => {
+      try {
+        return (await fs.stat(file)).mtimeMs;
+      } catch {
+        return undefined; // disappeared between listing and stat
+      }
+    }));
+    for (const [index, time] of times.entries()) {
+      if (time !== undefined && time >= since) found.push({ path: candidates[index]!, at: Math.round(time) });
+    }
+    candidates.length = 0;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
+  // Overlapping roots (e.g. the workspace and its artifacts directory) are
+  // already on the first frontier. Don't walk the nested one a second time.
+  const initial = new Set(roots.map((root) => path.resolve(root)));
+  let frontier = [...initial];
   while (frontier.length > 0 && found.length < max) {
-    const listings = await Promise.all(
-      frontier.map(async (dir) => {
-        try {
-          return await fs.readdir(dir, { withFileTypes: true });
-        } catch {
-          return [] as Dirent[]; // gone, or not readable: neither is an artifact
-        }
-      }),
-    );
-
     const next: string[] = [];
-    const candidates: string[] = [];
-    listings.forEach((entries, index) => {
-      const dir = frontier[index]!;
-      for (const entry of entries) {
+    for (const dir of frontier) {
+      for await (const entry of entries(dir)) {
         if (skipped(entry.name)) continue;
         const full = path.join(dir, entry.name);
-        if (isSkippedPath(full, skips, allow)) continue;
-        if (entry.isDirectory()) next.push(full);
-        else if (entry.isFile()) candidates.push(full);
-      }
-    });
-
-    // Stat every candidate, and only then decide whether the scan is done.
-    //
-    // Stopping at the cap inside this loop was a bug: candidates arrive in *directory*
-    // order, not by time, so the scan used to stop after the 400th file it happened to
-    // stat. Measured on this working directory: 400 files returned, none of them the
-    // turn's screenshots — which were in the same listing, behind the cutoff. The cap is
-    // applied once at the end, to the newest files, which is what it was always meant to
-    // be.
-    const stats = await Promise.all(
-      candidates.map(async (full) => {
-        try {
-          return { full, stat: await fs.stat(full) };
-        } catch {
-          return undefined; // deleted between listing and stat
+        // Under a skipped root, traverse only the ancestors of the allowed
+        // conversation directory and its contents, never its siblings.
+        if (skips.some((root) => under(full, root)) &&
+            !allow.some((own) => under(full, own) || (entry.isDirectory() && under(own, full)))) continue;
+        if (entry.isDirectory()) {
+          if (!initial.has(full)) next.push(full);
+        } else if (entry.isFile()) {
+          candidates.push(full);
+          if (candidates.length === STAT_CONCURRENCY) await flush();
         }
-      }),
-    );
-    for (const result of stats) {
-      if (!result || result.stat.mtimeMs < since) continue;
-      found.push({ path: result.full, at: Math.round(result.stat.mtimeMs) });
+      }
     }
+    if (candidates.length) await flush();
+    // Finish the entire level before stopping: a newer screenshot may be in
+    // the final batch, and traversal order says nothing about modification time.
     if (found.length >= max) {
-      // Everything found so far was touched in this turn; the guard has fired. Say so once,
-      // because "the list is huge" is a fact about the deployment worth seeing in a log.
       logger.warn(`[observed] ${found.length} files changed since the turn started; not walking further`);
       break;
     }
     frontier = next;
   }
 
-  // Newest first, and nothing trimmed.
-  //
-  // The cut used to happen here, against `max`. That was the second half of the bug: the
-  // roots are scanned in parallel and this sort is the only place their results meet, so a
-  // "first 400" is a race between directories. Measured on this deployment, the churn is
-  // entirely in directories that are not a conversation's (the deploy tree, the source tree,
-  // its mirror), and those are skipped — so what remains can simply be sorted and handed
-  // over. `mergeObserved` caps per conversation, and `artifacts` caps what it offers to read,
-  // which is where a bound belongs: the walk has no idea which files the conversation cares
-  // about.
   found.sort((a, b) => b.at - a.at);
   return found;
 }
