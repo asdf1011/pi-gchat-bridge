@@ -22,7 +22,7 @@ import test from "node:test";
 import { memoryLinkPair } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 
-import { ADAPTER_BOOT_GRACE_MS, acceptAdapterLink, forkAdapter } from "../src/session-host/fork-adapter.js";
+import { ADAPTER_BOOT_GRACE_MS, acceptAdapterLink, adapterServed, forkAdapter } from "../src/session-host/fork-adapter.js";
 import {
   connectSessionHostClient,
   serveSessionHost,
@@ -248,6 +248,17 @@ test("a boot that outlives the keepalive is not replaced while its budget runs",
   } finally {
     supervisor.stop();
   }
+});
+
+test("backoff credits service before a link timeout but never time after it", () => {
+  const serving = { startedAt: 0, ready: true, readyAt: 5_000 };
+  const exit = 330_000;
+  assert.equal(adapterServed({ ...serving, linkGoneAt: 329_975 }, exit), true);
+  assert.equal(adapterServed({ ...serving, linkGoneAt: 6_000 }, exit), true);
+  assert.equal(adapterServed({ ...serving, linkGoneAt: 5_999 }, exit), false);
+  assert.equal(adapterServed({ ...serving, linkGoneAt: 4_000 }, exit), false);
+  assert.equal(adapterServed(serving, exit), true);
+  assert.equal(adapterServed({ startedAt: 0, ready: false }, exit), false);
 });
 
 test("a marker that arrives after the link has gone is not a serving adapter", { timeout: 120_000 }, async () => {

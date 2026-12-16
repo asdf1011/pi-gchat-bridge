@@ -109,7 +109,7 @@ export function forkAdapter(
             readiness.ready = true;
             readiness.readyAt = Date.now();
             const where = line.slice(options.marker.length);
-            if (readiness.linkGone === true) {
+            if (readiness.linkGoneAt !== undefined) {
               // The link closed while this was still loading. The child got up and says so, but
               // nothing can call it: chord gave up on the link and the child cannot open another.
               // Report it -- it is still the adapter's own readiness line and a person wants to see
@@ -147,15 +147,7 @@ export function forkAdapter(
     // announced itself and died inside the settle window, is a failure however long it lived. A
     // generation that died *sooner* than `resetAfterMs` never reaches this predicate -- the
     // supervisor's `&&` short-circuits it -- and is already counted as a failure on duration alone.
-    served: (child) => {
-      const readiness = readinessOf.get(child);
-      if (readiness === undefined || !readiness.ready) return false;
-      // Announced after its link had gone: it never served anybody.
-      if (readiness.linkGone === true) return false;
-      // `ready` is only set where `readyAt` is stamped one line later, so the fallback is unreachable
-      // from this module -- kept because `AdapterReadiness` is a record a caller could construct.
-      return Date.now() - (readiness.readyAt ?? readiness.startedAt) >= ADAPTER_SERVED_SETTLE_MS;
-    },
+    served: (child) => adapterServed(readinessOf.get(child), Date.now()),
     log: (message) => logger.warn(message),
   });
 }
@@ -211,7 +203,18 @@ export interface AdapterReadiness {
   /** When the marker arrived. Absent until it does. */
   readyAt?: number;
   /** Set when the link closed. A marker after this cannot make the generation serve. */
-  linkGone?: boolean;
+  linkGoneAt?: number;
+}
+
+/**
+ * A serving generation can lose its link without losing credit for serving.
+ * Measure up to link loss, not exit: time spent waiting for a kill (or for the
+ * boot deadline after a late marker) must not satisfy the settle interval.
+ * The supervisor separately enforces its minimum run length.
+ */
+export function adapterServed(readiness: AdapterReadiness | undefined, exitedAt: number): boolean {
+  if (!readiness?.ready || readiness.readyAt === undefined) return false;
+  return (readiness.linkGoneAt ?? exitedAt) - readiness.readyAt >= ADAPTER_SERVED_SETTLE_MS;
 }
 
 /**
@@ -252,11 +255,11 @@ export function acceptAdapterLink(
   const raw = ipcLink(child as unknown as Parameters<typeof ipcLink>[0]);
   let closedBy: "local" | "peer" | undefined;
   const handleLinkGone = (reason: string): void => {
-    if (readiness.linkGone === true) return;
+    if (readiness.linkGoneAt !== undefined) return;
     // Mark the record: a marker that arrives after this cannot make the generation serve, because
     // chord has abandoned the link and the child cannot open another. `forkAdapter`'s marker handler
     // reads this before it reports the adapter ready.
-    readiness.linkGone = true;
+    readiness.linkGoneAt = Date.now();
     // A child that merely died closes its channel first and is reaped a few milliseconds later.
     // Waiting for that turn keeps the log honest — a crash says so once, from the supervisor — and
     // stops a second SIGKILL being sent to a process that is already gone.
@@ -309,7 +312,7 @@ export function acceptAdapterLink(
     // A generation that announced itself on a live link is serving; the budget has done its job.
     // One that announced itself *after* its link had gone is not: it is up and unreachable, and
     // nothing else will ever notice, so the budget is the only thing that can replace it.
-    if (readiness.ready && readiness.linkGone !== true) return;
+    if (readiness.ready && readiness.linkGoneAt === undefined) return;
     logger.warn(
       readiness.ready === true
         ? `[supervisor] ${principal} announced itself after its link had gone and cannot serve — replacing the adapter`
