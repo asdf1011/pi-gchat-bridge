@@ -545,9 +545,8 @@ export interface SessionHost {
   /**
    * A window of the transcript, newest last.
    *
-   * Bounded on purpose: the pane needs a screenful, not the conversation. Each
-   * message is truncated by the host, so the count is the only knob a caller
-   * needs for size.
+   * Page by message count, never by clipping text. A surface with a size
+   * limit (such as Google Chat) splits the complete message for delivery.
    *
    * `offset` counts back from the *newest* message, which is the direction a
    * conversation is read in: 0 is the last message, and `offset: limit` asks for

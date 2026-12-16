@@ -52,6 +52,10 @@ import type { Ledger } from "./ledger.js";
 
 import { logger } from "../logger.js";
 
+// Leave most of the first Chat message for the answer, including when a
+// multiline paste expands as we add quote markers.
+const MAX_PROMPT_QUOTE_CHARS = 1_000;
+
 /**
  * The prompt as a Chat block quote, so the answer reads as a reply to it.
  *
@@ -62,10 +66,13 @@ import { logger } from "../logger.js";
 export function quotePrompt(prompt: string): string {
   const trimmed = prompt.trim();
   if (!trimmed) return "";
-  return trimmed
+  const quote = trimmed.slice(0, MAX_PROMPT_QUOTE_CHARS)
     .split("\n")
     .map((line) => (line.trim() === "" ? ">" : `> ${line}`))
     .join("\n");
+  if (trimmed.length <= MAX_PROMPT_QUOTE_CHARS && quote.length <= MAX_PROMPT_QUOTE_CHARS) return quote;
+  // Include the ellipsis in the budget and never cut a surrogate pair in half.
+  return quote.slice(0, MAX_PROMPT_QUOTE_CHARS - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd() + "…";
 }
 
 /**
@@ -186,16 +193,9 @@ interface Open {
 
 export class Painter {
   private open = new Map<number, Open>();
-  /**
-   * The prompt of the turn each conversation is in, when it came from *another* surface.
-   *
-   * Held because the answer usually arrives in a *later* batch than its prompt: the poll delivers the
-   * prompt as it is typed, the cursor advances past it — it has to, or the poll would deliver it for
-   * ever — and the answer lands minutes later, alone. Looking only at the batch found nothing to
-   * quote, which is why the quote appeared in tests (where a prompt and its answer arrive together)
-   * and never in a real thread.
-   */
-  private pendingPrompt = new Map<number, { entryId: number; text: string }>();
+  // Prompts precede their answers in the log, sometimes by several polls.
+  // Keep only the bounded Chat quote, not a whole pasted document.
+  private pendingQuote = new Map<number, string>();
   /** Open views, one per *running turn* — never held between turns. */
   private watching = new Map<number, { detach(): void }>();
   /**
@@ -355,11 +355,9 @@ export class Painter {
       .sort((a, b) => a.entryId - b.entryId);
     if (batch.length === 0) return;
 
-    // A turn whose answer we are about to paint carries the prompt it is replying to, which is also
-    // in this batch — so the batch is consulted, not the transcript.
-    for (const [index, entry] of batch.entries()) {
+    for (const entry of batch) {
       try {
-        await this.consume(entry, batch.slice(0, index), summary);
+        await this.consume(entry, summary);
       } catch (error) {
         summary.failed += 1;
         this.log(`[paint] conversation ${entry.conversationId}: ${(error as Error).message}`);
@@ -392,17 +390,13 @@ export class Painter {
    */
   private async consume(
     entry: { conversationId: number; entryId: number; role: "user" | "assistant"; text: string; at?: number; origin?: string },
-    earlier: readonly { conversationId: number; entryId: number; role: "user" | "assistant"; text: string; origin?: string }[],
     summary: PaintSummary,
   ): Promise<void> {
     const conversationId = entry.conversationId;
 
     if (this.isAnswer(entry)) {
-      // The batch first (a prompt and its answer delivered together), then what was remembered when
-      // the prompt was consumed on its own — which is the ordinary case for a turn that takes minutes.
-      const prompt = this.promptFor(earlier, entry) ?? this.pendingPrompt.get(conversationId);
-      this.pendingPrompt.delete(conversationId);
-      const body = prompt ? `${quotePrompt(prompt.text)}\n\n${entry.text}` : entry.text;
+      const quote = this.pendingQuote.get(conversationId);
+      const body = quote ? `${quote}\n\n${entry.text}` : entry.text;
       const open = this.open.get(conversationId);
       if (open) {
         await open.stream.finish(body);
@@ -418,15 +412,16 @@ export class Painter {
       this.deps.ledger.advance(entry.entryId);
       this.log(
         `[paint] ${this.deps.address?.(conversationId) ?? `conversation ${conversationId}`}: ` +
-          `painted answer ${entry.entryId} (${entry.text.length} chars)${prompt ? ", quoting the prompt" : ""}`,
+          `painted answer ${entry.entryId} (${entry.text.length} chars)${quote ? ", quoting the prompt" : ""}`,
       );
       return;
     }
 
     if (entry.role === "user") {
       if (entry.origin !== undefined && entry.origin !== this.deps.surface) {
-        // Another surface's prompt: the answer will quote it, and the answer is not in this batch.
-        this.pendingPrompt.set(conversationId, { entryId: entry.entryId, text: entry.text });
+        this.pendingQuote.set(conversationId, quotePrompt(entry.text));
+      } else {
+        this.pendingQuote.delete(conversationId);
       }
       // A prompt is a turn, and with a frame channel there is nothing to ask: whether it is *running*
       // is answered by the subscription, first frame by first frame — a placeholder opens on the first
@@ -524,7 +519,7 @@ export class Painter {
   private endTurn(conversationId: number): void {
     // A turn that ended without an answer leaves nothing to quote; a later answer must not pick up
     // this prompt as if it were its own.
-    this.pendingPrompt.delete(conversationId);
+    this.pendingQuote.delete(conversationId);
     const watcher = this.watching.get(conversationId);
     if (watcher) {
       watcher.detach();
@@ -585,21 +580,6 @@ export class Painter {
   /** An assistant entry stamped by the host is a settled answer; nothing else is. */
   private isAnswer(entry: EntryRef): boolean {
     return entry.role === "assistant" && entry.origin !== undefined;
-  }
-
-  /**
-   * The prompt this answer is replying to, when it came from *another* surface.
-   *
-   * A prompt typed in Chat is already in the thread, so quoting it would repeat it. A
-   * prompt that arrived from the browser is not, so the answer carries it — the same
-   * trade `mirror.ts` made, now in the one place that posts.
-   */
-  private promptFor(pending: readonly EntryRef[], answer: EntryRef): EntryRef | undefined {
-    const before = pending.filter((entry) => entry.entryId < answer.entryId);
-    const user = before.filter((entry) => entry.role === "user").at(-1);
-    if (!user) return undefined;
-    if (user.origin === undefined || user.origin === this.deps.surface) return undefined;
-    return user;
   }
 
   /** Detach everything; called on shutdown so a restart leaves no half-open view. */

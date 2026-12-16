@@ -255,6 +255,34 @@ test("an answer to another surface's prompt carries that prompt", async () => {
   assert.match(posted[0]!.text, /^> typed in the browser\n\ntyped in the browser$/);
 });
 
+test("Chat bounds the formatted quote, not the answer, and keeps interleaved prompts separate", async () => {
+  const ledger = await Ledger.load(path.join(scratch, `l${++counter}.json`));
+  ledger.adopt(10, "new");
+  const { painter, posted } = painterFor(ledger, {});
+  const reply = "answer".repeat(1_000);
+  await painter.ingest([
+    { conversationId: 1, entryId: 11, role: "user", text: "a\n".repeat(5_000), origin: "webui" },
+    { conversationId: 2, entryId: 12, role: "user", text: "other thread", origin: "webui" },
+    { conversationId: 1, entryId: 13, role: "assistant", text: reply, origin: "webui" },
+  ]);
+  assert.equal(posted[0]!.text, "> a\n".repeat(249) + "> a…\n\n" + reply);
+  await painter.ingest([{ conversationId: 2, entryId: 14, role: "assistant", text: "ok", origin: "webui" }]);
+  assert.equal(posted[1]!.text, "> other thread\n\nok");
+  await painter.close();
+});
+
+test("a Chat quote cut through a surrogate pair ends with a whole character and an ellipsis", async () => {
+  const ledger = await Ledger.load(path.join(scratch, `l${++counter}.json`));
+  ledger.adopt(10, "new");
+  const prefix = "a".repeat(996);
+  const { painter, posted } = painterFor(ledger, {
+    11: [prompt(prefix + "🌐 and more", "webui")],
+    12: [answer("ok", "webui")],
+  });
+  await painter.tick();
+  assert.equal(posted[0]!.text, `> ${prefix}…\n\nok`);
+});
+
 test("a prompt typed in Chat is not quoted back at it", async () => {
   const ledger = await Ledger.load(path.join(scratch, `l${++counter}.json`));
   ledger.adopt(10, "new");

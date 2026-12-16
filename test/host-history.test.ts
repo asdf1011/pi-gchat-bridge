@@ -3,7 +3,7 @@
  *
  * A fake seam would test the delegation and nothing else, so this one drives a
  * real harness on in-memory storage: write submissions append the messages, then
- * `history()` bounds and truncates them the way a viewer needs.
+ * `history()` pages them without cutting off individual messages.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -188,17 +188,19 @@ test("the first message's opening words are kept as a preview, once", async () =
   await host.harness.close(BACKGROUND_CONTEXT);
 });
 
-test("history() truncates one huge message instead of shipping it", async () => {
+test("history() keeps complete long user and assistant messages", async () => {
   const host = await memoryHost();
   const created = await host.createNamed("threads/B", { model: { provider: "p", modelId: "m" } });
+  const question = "q".repeat(4_100) + " end of prompt";
+  const answer = "y".repeat(9_000) + " end of reply";
   await host.writeEntry(created.conversationId, {
-    kind: "app.notice",
-    data: {},
-    model: [{ role: "assistant", content: [{ type: "text", text: "x".repeat(9000) }] }],
+    kind: "app.notice", data: {}, model: [{ role: "user", content: question }],
   });
-
+  await host.writeEntry(created.conversationId, {
+    kind: "app.notice", data: {}, model: [{ role: "assistant", content: [{ type: "text", text: answer }] }],
+  });
   const rows = await host.history(created.conversationId);
-  assert.equal(rows?.[0].text.length, 4000, "one message cannot swamp the pane");
+  assert.deepEqual(rows?.map((message) => message.text), [question, answer]);
   await host.harness.close(BACKGROUND_CONTEXT);
 });
 

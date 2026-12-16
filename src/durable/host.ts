@@ -2656,9 +2656,6 @@ export function firstWords(text: string, count = PREVIEW_WORDS): string {
   return words.length > count ? `${head}…` : head;
 }
 
-/** How much of one message the pane shows. Long tool output would swamp it. */
-const TRANSCRIPT_MESSAGE_CHARS = 4000;
-
 /**
  * Classify the binding key, which exists even before a first message. Message origin
  * stamps describe individual turns, not the conversation's creating adapter.
@@ -2689,7 +2686,7 @@ const TRANSCRIPT_WALK_MESSAGES = 400;
  * The messages one entry contributes to a transcript, newest-first walking or not.
  *
  * Extracted from `history` because the paged read and the entry walk must agree about what a message
- * *is*: a filter (commentary with tool calls is not the conversation), a truncation, and the origin
+ * *is*: a filter (commentary with tool calls is not the conversation), and the origin
  * stamp. Two copies would drift, and the symptom — an answer that appears in one surface's history and
  * not another's — is the kind nobody looks for.
  */
@@ -2729,7 +2726,7 @@ function messagesOfEntry(
     if (message.role === "assistant" && callsTool(message) && images.length === 0) continue;
     out.push({
       role: message.role,
-      text: text.slice(0, TRANSCRIPT_MESSAGE_CHARS),
+      text,
       ...(typeof at === "number" && Number.isFinite(at) ? { at } : {}),
       entryId: entry.id as unknown as number,
       // Passed through untouched: what an entry's data means is its adapter's business, and the
