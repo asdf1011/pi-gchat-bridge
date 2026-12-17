@@ -265,8 +265,7 @@ two-file app in the conversation's artifact directory bridges the gap:
   "server": {
     "cmd": ["node", "proxy.mjs"],
     "env": { "BRIDGE_WEB_PORT": "18182" },
-    "ready": { "line": "LISTENING", "timeoutMs": 10000 },
-    "idleStopMs": 0
+    "ready": { "line": "LISTENING", "timeoutMs": 10000 }
   }
 }
 ```
@@ -294,8 +293,12 @@ http.createServer((req, res) => {
 `LISTENING` is what the manifest's `ready.line` waits for; drop `ready` instead if the proxy prints
 nothing, since the TCP probe is enough on its own. `req.url` already carries
 `/apps/<conversation>/preview/...`, which the bridge strips using `BRIDGE_MOUNT_PREFIX`. Keep
-`server.log` in the app's `.gitignore`. `idleStopMs: 0` keeps the proxy from stopping after the
-default five minutes; otherwise the next request pays a cold start.
+`server.log` in the app's `.gitignore`.
+
+Leave `idleStopMs` at its default five minutes (or a short bounded value); **do not set it to
+`0`**. The deploy idle gate counts every child of the bridge other than the web and chat hosts as
+work in flight, so an always-on proxy makes `npm run deploy` wait out its whole budget and refuse
+to swap. Let the proxy idle out before deploying; the next request cold-starts it.
 
 Open the app root top-level on the artifact origin (not on `pi.hl.id.au`); the index offers
 **New chat**, or seed a conversation through `POST /apps/<conversation>/preview/api/conversations`.
