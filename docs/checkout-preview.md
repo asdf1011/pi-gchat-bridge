@@ -4,6 +4,10 @@ This is a development-only launcher, not another deployment. It uses the checkou
 `BridgeHost`, `inProcessSessionHost`, and `handleWebRequest` on one manager-owned loopback port.
 The app is opened **top-level on the artifact origin**, not on the primary Chat origin.
 
+It has no providers and an empty `/api/models`, so a change to the model picker or anything
+needing credentials cannot be exercised here. For the real model catalogue in a scratch store,
+use the test instance in [apps.md](apps.md#a-test-instance-of-the-bridge).
+
 ## Build explicitly
 
 In your own checkout, install its dependencies if needed, then build and unpack:

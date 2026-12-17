@@ -178,8 +178,10 @@ This first contract is for local previews without cookie/bearer authentication. 
 on the **artifact origin**, not the primary Chat origin; open a WebUI preview top-level there.
 A manifest declaring `server`, even an invalid one, is excluded from primary-origin static file
 serving, report/clip writes, and speech-app discovery. Existing static speech apps are unchanged.
-For the bridge itself, use the [checkout-preview launcher](checkout-preview.md): its private
-state and prefix-aware WebUI are deliberately separate from the normal multi-process entrypoint.
+For the bridge itself there are two app-backend shapes: the
+[checkout-preview launcher](checkout-preview.md) serves synthetic fixtures with no providers,
+while a scratch bridge behind a small forwarding app keeps the real model catalogue — see
+[A test instance of the bridge](#a-test-instance-of-the-bridge).
 
 ### Environment and trust
 
@@ -194,6 +196,109 @@ make network requests, and inspect same-user processes. An app can deliberately 
 from disk or escape its process group; the environment policy prevents accidental inheritance,
 not malicious code. There are no containers or resource limits. Run only trusted self-authored
 apps; the shared artifact-origin authority described above still applies.
+
+## A test instance of the bridge
+
+A full bridge running from your checkout, with the real model catalogue and a throwaway store,
+can be exposed on the artifact origin as an app backend:
+
+```text
+https://artifacts.hl.id.au/apps/<conversation>/preview/
+```
+
+This is how to try a WebUI change before deploying. The checkout-preview launcher
+(`checkout-preview.md`) is cheaper but serves synthetic fixtures and an empty `/api/models`, so it
+cannot exercise the model picker or anything that needs providers.
+
+It is three pieces: a scratch bridge from your clone, a mount prefix on it, and an app backend
+that forwards its manager-assigned port to the bridge's fixed one.
+
+### 1. Build the checkout
+
+```sh
+npm ci                                   # if the clone has no node_modules
+bazel build //:dist.tar && tar xf bazel-bin/dist.tar
+```
+
+`dist/` carries JavaScript only; the WebUI reads `src/web/` at process start. A clone without its
+own dependencies can symlink the deployed tree's (`ln -s /workspace/deploy/pi-gchat-bridge/node_modules node_modules`).
+
+### 2. Start a scratch bridge mounted at the app path
+
+Run `dist/durable/main.js` from the checkout, detached, with scratch paths under `/tmp/...`.
+Inherit the live process's environment for the model keys, but add the deploy's
+`GOOGLE_SERVICE_ACCOUNT_JSON` from `/workspace/deploy/data/.env` — it is read from `.env` relative
+to the process, not present in the live process's environment, and `loadConfig` checks that it
+exists even with `RECEIVER=none`. Never print that environment. Beyond the scratch paths
+(`BRIDGE_DB`, `BRIDGE_STATE_FILE`, `BRIDGE_LEDGER_PATH`, `BRIDGE_ARTIFACTS_DIR`, `PI_CWD`), these
+overrides make it a mounted test instance and nothing else:
+
+| Variable | Value | Why |
+|---|---|---|
+| `PORT` | a free port, e.g. `18181` | health/API listener; an inherited `8081` is the live bridge's and is already bound |
+| `BRIDGE_WEB_PORT` | a free port, e.g. `18182` | the mounted WebUI, and what the app's proxy forwards to |
+| `BRIDGE_CHAT_PORT` | a free port, e.g. `18183` | the Chat adapter's listener; an inherited `8084` is the live bridge's and is already bound |
+| `BRIDGE_MOUNT_PREFIX` | `/apps/<conversation>/preview` | routes are written for `/`; the app backend retains the full path |
+| `BRIDGE_WEB_DEV_PORT`, `BRIDGE_DEV_PROXY` | `0` / empty | no second adapter, and no `/apps/dev/` loop back into itself |
+| `BRIDGE_ARTIFACTS_PORT`, `BRIDGE_ARTIFACTS_PROXY`, `BRIDGE_ARTIFACTS_BASE_URL` | `0` / empty | no artifact listener, proxy, or separate origin |
+| `RECEIVER`, `PUBSUB_SUBSCRIPTION` | `none` / empty | no Chat adapter subscription and no Pub/Sub consumption |
+| `BRIDGE_TOPIC_SUMMARY` | `0` | no background naming of scratch conversations |
+
+`BRIDGE_TALK_DIR` may keep pointing at the deployed talk build. Start the bridge before requesting
+the app URL: the app manager only starts the proxy.
+
+The page is read at process start, so restart the scratch bridge after editing
+`src/web/page.html`. Nothing here writes the live store or live tree.
+
+### 3. Put an app backend in front of it
+
+The app manager assigns its own `PORT` and passes only `PATH`, `LANG`, `LC_ALL`, `TZ`, `TMPDIR`
+plus the manifest's `server.env`, so the scratch bridge's port must be declared there too. A
+two-file app in the conversation's artifact directory bridges the gap:
+
+`artifacts/conversation/<conversation>/preview/app.json`
+
+```json
+{
+  "name": "Bridge test instance",
+  "path": "preview",
+  "server": {
+    "cmd": ["node", "proxy.mjs"],
+    "env": { "BRIDGE_WEB_PORT": "18182" },
+    "ready": { "line": "LISTENING", "timeoutMs": 10000 },
+    "idleStopMs": 0
+  }
+}
+```
+
+`artifacts/conversation/<conversation>/preview/proxy.mjs`
+
+```js
+import http from "node:http";
+const port = Number(process.env.PORT);
+const upstreamPort = Number(process.env.BRIDGE_WEB_PORT);
+http.createServer((req, res) => {
+  const upstream = http.request(
+    { hostname: "127.0.0.1", port: upstreamPort, path: req.url, method: req.method,
+      headers: { ...req.headers, host: `127.0.0.1:${upstreamPort}` } },
+    (reply) => { res.writeHead(reply.statusCode ?? 502, reply.headers); reply.pipe(res); },
+  );
+  upstream.on("error", (error) => {
+    if (!res.headersSent) res.writeHead(502, { "Content-Type": "text/plain" });
+    res.end(`test bridge is not running: ${error.message}\n`);
+  });
+  req.pipe(upstream);
+}).listen(port, "127.0.0.1", () => console.log("LISTENING"));
+```
+
+`LISTENING` is what the manifest's `ready.line` waits for; drop `ready` instead if the proxy prints
+nothing, since the TCP probe is enough on its own. `req.url` already carries
+`/apps/<conversation>/preview/...`, which the bridge strips using `BRIDGE_MOUNT_PREFIX`. Keep
+`server.log` in the app's `.gitignore`. `idleStopMs: 0` keeps the proxy from stopping after the
+default five minutes; otherwise the next request pays a cold start.
+
+Open the app root top-level on the artifact origin (not on `pi.hl.id.au`); the index offers
+**New chat**, or seed a conversation through `POST /apps/<conversation>/preview/api/conversations`.
 
 ## Testing an app
 
