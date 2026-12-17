@@ -32,7 +32,7 @@ The parent sends `{type: "diagnostics", on: boolean}` before requesting micropho
 
 The app announces `{type: "clip-start", clipId, at}` when an exchange opens and sends
 `{type: "clip", clipId, from, to, seconds, rate, encoding, mic, ref, reason, gaps, turns,
-delayMs, delayLocked}` when it closes. The parent relays the clip to
+playbackTrace, delayMs, delayLocked}` when it closes. The parent relays the clip to
 `POST /api/c/<id>/clip`, independent of where the speech app was installed. The destination is
 captured at `clip-start`, not inferred from the app URL or a later active conversation. Both
 opt-in and an announced clip identity are required. Revoking consent invalidates outstanding
@@ -72,8 +72,11 @@ setting. Opting in supplies audio provenance, not a promise that transcription w
 Clip metadata preserves optional legacy fields (`utteranceId`, `index`, `continued`, `reason`)
 through the relay into `clip.json`, and the current exchange fields: `reason` is `finished`
 (the quiet tail ran out) or `stopped` (the microphone closed), `gaps` names missing capture
-intervals, and `turns` is the per-turn timing/transcript list. Unrecognized or malformed
-optional values become null without discarding the audio or other valid metadata. Required clip
+intervals, `turns` is the per-turn timing/transcript list, and `playbackTrace` records events
+such as speech starts, playback scheduling and stops. The host accepts a trace array of up to
+512 entries and 131,072 UTF-16 code units of compact JSON. An empty array means no events;
+`null` means the trace was absent or rejected. Unrecognized or malformed optional values
+become null without discarding the audio or other valid metadata. Required clip
 IDs and audio fields retain their existing validation. Clip `from`/`to` are absolute sample
 positions on the microphone capture clock, not decoded-file offsets.
 

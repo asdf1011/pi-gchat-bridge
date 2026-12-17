@@ -1297,6 +1297,7 @@ test("a clip is stored as two channels and one description", async () => {
         rate: 16000,
         delayMs: 286,
         delayLocked: true,
+        playbackTrace: [{ event: "worker-end", scheduledMs: 1234 }],
         turns: [{ turn: 1, onsetMs: 100, endMs: 900, onsetSample: 1600, endSample: 14400,
           samples: [800, 16000], heard: 'hello', recognisedMs: 350 }],
       }),
@@ -1311,6 +1312,7 @@ test("a clip is stored as two channels and one description", async () => {
 
     // What the offsets mean, recorded rather than inferred.
     const meta = JSON.parse(fs.readFileSync(path.join(dir, "clip.json"), "utf8"));
+    assert.deepEqual(meta.playbackTrace, [{ event: "worker-end", scheduledMs: 1234 }]);
     assert.equal(meta.conversationId, 7);
     assert.equal(meta.from, 6400);
     assert.equal(meta.to, 46400);
@@ -1547,10 +1549,12 @@ test('clip storage preserves audio and valid segmentation despite malformed opti
       assert.equal(stored.continued, meta.continued);
       assert.equal(stored.reason, meta.reason);
     }
-    const valid = { utteranceId: 'one-utterance', index: 1, continued: true, reason: 'finished' };
+    const valid = { utteranceId: 'one-utterance', index: 1, continued: true, reason: 'finished', playbackTrace: [] };
     const malformed: Record<string, unknown>[] = [
       { index: -1 }, { index: 0.5 }, { index: '1' }, { continued: 'true' },
       { reason: 'silence' }, { utteranceId: {} }, { utteranceId: null },
+      { playbackTrace: 'not an array' }, { playbackTrace: Array(513).fill({ event: 'stop' }) },
+      { playbackTrace: [{ event: 'x'.repeat(128 * 1024) }] },
     ];
     for (const [n, metadata] of malformed.entries()) {
       const clipId = `tolerated-${n}`;
@@ -1558,7 +1562,7 @@ test('clip storage preserves audio and valid segmentation despite malformed opti
       const dir = path.join(root, 'clips', clipId);
       const stored = JSON.parse(fs.readFileSync(path.join(dir, 'clip.json'), 'utf8'));
       for (const [field, value] of Object.entries(valid)) {
-        assert.equal(stored[field], field in metadata ? null : value);
+        assert.deepEqual(stored[field], field in metadata ? null : value);
       }
       assert.equal(fs.readFileSync(path.join(dir, 'mic.flac'), 'utf8'), 'mic');
       assert.equal(fs.readFileSync(path.join(dir, 'ref.flac'), 'utf8'), 'ref');
@@ -1569,6 +1573,7 @@ test('clip storage preserves audio and valid segmentation despite malformed opti
     assert.equal(legacy.index, null);
     assert.equal(legacy.continued, null);
     assert.equal(legacy.reason, null);
+    assert.equal(legacy.playbackTrace, null);
   } finally { await served.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 

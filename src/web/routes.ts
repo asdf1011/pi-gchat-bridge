@@ -778,7 +778,7 @@ export async function handleWebRequest(
       mic?: unknown; ref?: unknown; encoding?: unknown; rate?: unknown;
       delayMs?: unknown; delayLocked?: unknown; heard?: unknown;
       utteranceId?: unknown; index?: unknown; continued?: unknown; reason?: unknown; gaps?: unknown;
-      turns?: unknown;
+      turns?: unknown; playbackTrace?: unknown;
     };
     try {
       body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -834,6 +834,13 @@ export async function handleWebRequest(
           }];
         })
       : null;
+    // An empty trace means no events; null means the trace is unavailable.
+    let playbackTrace: unknown[] | null = null;
+    if (Array.isArray(body.playbackTrace) && body.playbackTrace.length <= 512) {
+      try {
+        if (JSON.stringify(body.playbackTrace).length <= 128 * 1024) playbackTrace = body.playbackTrace;
+      } catch { /* Too deeply nested to serialize: keep the audio. */ }
+    }
     const base = nodePath.join(dir, "clips", clipId);
     try {
       fs.mkdirSync(base, { recursive: true });
@@ -841,7 +848,7 @@ export async function handleWebRequest(
       fs.writeFileSync(nodePath.join(base, "ref.flac"), Buffer.from(body.ref, "base64"));
       fs.writeFileSync(nodePath.join(base, "clip.json"), JSON.stringify({
         clipId,
-        utteranceId, index, continued, reason, gaps, turns,
+        utteranceId, index, continued, reason, gaps, turns, playbackTrace,
         conversationId: Number(conv),
         app,
         receivedAt: new Date(now).toISOString(),
