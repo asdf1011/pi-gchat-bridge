@@ -20,7 +20,7 @@ talk_app = use_repo_rule("//bazel:talk.bzl", "talk_app")
 talk_app(
     name = "talk",
     remote = "/workspace/webtalk.git",
-    commit = "0de8b08533df490d4b220956713d74fd1d63d6db",
+    commit = "50a71f980ca35a5b20b5633457d295e7cda60b4f",
 )
 
 # Browser revision comes from the Playwright package in package-lock.json.

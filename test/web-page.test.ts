@@ -55,7 +55,8 @@ test("identifiers the script assigns are declared", () => {
   for (const m of script.matchAll(/\(([^)]*)\)\s*=>/g)) params(m[1]!);
 
   const assigned = new Set<string>();
-  for (const m of script.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*=[^=]/g)) {
+  // `track => track.stop()` declares a callback parameter, not an assignment to track.
+  for (const m of script.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*=[^=>]/g)) {
     assigned.add(m[1]!);
   }
 

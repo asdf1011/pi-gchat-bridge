@@ -3488,6 +3488,8 @@ test('voice: consent persists across conversations and the diagnostics panel sta
   expect(disclosureBounds!.height).toBeGreaterThanOrEqual(44);
   expect(disclosureBounds!.x + disclosureBounds!.width).toBeLessThanOrEqual(390);
   await disclosure.click();
+  await expect(page.locator('#voice-list')).toBeVisible();
+  await expect(page.locator('#voice-diagnostics')).not.toBeChecked();
   await page.getByLabel('Record voice diagnostics', { exact: true }).check();
   await page.keyboard.press('Escape');
   await page.goto('/9/');

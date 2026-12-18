@@ -813,6 +813,11 @@
     padding: 0 .6rem; }
   #picker #voice-tools input { width: 1.1rem; height: 1.1rem; }
   #picker #voice-tools p { margin: .25rem .6rem; max-width: 36rem; }
+  #voice-devices { padding-bottom: .45rem; border-bottom: 1px solid #8883; margin-bottom: .5rem; }
+  #voice-devices select { flex: 1; min-width: 0; max-width: 100%; min-height: 2.3rem; color: inherit;
+    background: Canvas; border: 1px solid #8886; border-radius: .4rem; padding: .25rem; }
+  #voice-devices button { min-height: 2.5rem; margin: .25rem .6rem; font: inherit; cursor: pointer; }
+  #voice-devices #voice-calibrate:not([hidden]) { color: white; background: #225bac; padding: .55rem .9rem; }
   #picker #voice-status { display: block; padding: 0 .6rem; }
   #picker #voice-status:empty { display: none; }
   #picker #voice-tools-toggle { flex: none; display: inline-flex; align-items: center;
@@ -1429,7 +1434,17 @@
   <!-- Voice diagnostics: a preference set once, kept with the other voice controls rather than
        taking a strip of the conversation page. Hidden behind its button, and still remembered in
        this browser across reloads and conversations. -->
-  <div id="voice-tools" hidden role="group" aria-label="Voice diagnostics">
+  <div id="voice-tools" hidden role="group" aria-label="Talk settings">
+    <div id="voice-devices">
+      <p class="voice-head">Talk audio</p>
+      <p>Applies next time you turn Talk on. Listing briefly opens the microphone.</p>
+      <button type="button" id="voice-list">List devices</button>
+      <button type="button" id="voice-authorize" hidden>Allow a speaker</button>
+      <label>Microphone <select id="voice-input"><option value="">System default</option></select></label>
+      <label>Speaker <select id="voice-output"><option value="">System default</option></select></label>
+      <p id="voice-route" role="status"></p>
+      <button type="button" id="voice-calibrate" aria-describedby="voice-route" hidden>Play calibration phrase</button>
+    </div>
     <p class="voice-head">Voice diagnostics: <span id="voice-state">Off</span></p>
     <label><input id="voice-diagnostics" type="checkbox">Record voice diagnostics</label>
     <span id="voice-status" role="status" aria-live="polite"></span>
@@ -1448,8 +1463,8 @@
        surface could do to the conversation changed — only when. -->
   <div class="actions" id="picker-actions">
     <span id="picker-staged" role="status" aria-live="polite"></span>
-    <button id="voice-tools-toggle" type="button" title="Voice diagnostics"
-            aria-label="Voice diagnostics" aria-expanded="false" aria-controls="voice-tools">⚙</button>
+    <button id="voice-tools-toggle" type="button" title="Talk settings"
+            aria-label="Talk settings" aria-expanded="false" aria-controls="voice-tools">⚙</button>
     <!-- An icon rather than the word "Talk", because the control is a toggle whose *state*
          matters more than its name: a microphone that fills in and beats when sound is
          coming out says "on, and working" without being read.
@@ -2939,6 +2954,186 @@ const voiceToolsToggle = document.getElementById('voice-tools-toggle');
 const clipConversations = new Map();
 const voiceUploads = new Set();
 
+// Device identities stay local. The same-origin Talk frame takes one
+// snapshot at microphone startup; no device list or ID goes into postMessage.
+let talkDevices = null;
+let refreshVoicePair;
+async function builtInTalkRoot() {
+  // Only the built-in app may supply code to the chat page. A different frame
+  // can still speak, but its profiles do not belong to the built-in app.
+  const url = speechFrame?.dataset.loaded === 'true' ? speechFrame.src : await talkAppUrl();
+  if (!url) return null;
+  const app = new URL(url, location.href);
+  if (app.origin !== location.origin || app.pathname !== rel('talk/speech.html')) return null;
+  return new URL('.', app);
+}
+async function loadVoiceCalibration(root) {
+  const manifest = await (await fetch(new URL('app.json', root), { cache: 'no-store' })).json();
+  return import(new URL('calibrate.js?v=' + encodeURIComponent(manifest.build), root).href);
+}
+function setupVoiceDevices() {
+  const input = document.getElementById('voice-input');
+  const output = document.getElementById('voice-output');
+  const list = document.getElementById('voice-list');
+  const authorize = document.getElementById('voice-authorize');
+  const status = document.getElementById('voice-route');
+  const media = navigator.mediaDevices;
+  const canRoute = typeof window.AudioContext?.prototype?.setSinkId === 'function';
+  const key = 'pi.voice.devices.v1:' + mountRoot();
+  const choice = () => ({ input: input.value, output: output.value });
+  window.__webtalkDeviceChoice = () => talkDevices ?? choice();
+  authorize.hidden = !canRoute || !media?.selectAudioOutput;
+  const concrete = id => typeof id === 'string' && id && id !== 'default' && id !== 'communications';
+  function restore(select, id, fallback) {
+    if (!concrete(id)) return;
+    select.value = id;
+    if (!select.value) select.add(new Option(fallback, id, false, true));
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) || '{}');
+    restore(input, saved.input, 'Saved microphone — list to check');
+    restore(output, saved.output, 'Saved speaker — list to check');
+  } catch { /* defaults */ }
+  const calibrate = document.getElementById('voice-calibrate');
+  let tool;
+  let run;
+  let check = 0;
+  function stopCalibration() {
+    check++;
+    run?.abort();
+    run = null;
+    tool = null;
+    calibrate.hidden = true;
+    calibrate.textContent = 'Play calibration phrase';
+  }
+  // Never open a device to populate the panel. Only a click on the button
+  // can start capture. A late lookup for an earlier selection must not win.
+  async function checkPair(pair) {
+    const mine = check;
+    status.textContent = 'Checking local calibration…';
+    try {
+      const root = await builtInTalkRoot();
+      if (mine !== check) return;
+      if (!root) {
+        status.textContent = 'The calibration phrase is available only with built-in Talk.';
+        return;
+      }
+      const calibration = await loadVoiceCalibration(root);
+      const found = await calibration.saved(pair);
+      if (mine !== check) return;
+      tool = calibration;
+      if (found) {
+        status.textContent = 'Calibration saved on this device for this pair.';
+      } else if (talkOn || talk.classList.contains('speaking')) {
+        status.textContent = 'Turn Talk off and stop playback to calibrate this pair.';
+      } else {
+        status.textContent = 'No saved calibration. Stay quiet while the mic listens to an 11-second phrase. No recording is uploaded.';
+        calibrate.hidden = false;
+      }
+    } catch {
+      if (mine === check) status.textContent = 'Cannot check calibration. Check browser storage or reload.';
+    }
+  }
+  calibrate.onclick = async () => {
+    if (run) { run.abort(); return; }
+    if (talkOn || talk.classList.contains('speaking') || !tool || calibrate.hidden) return;
+    const current = run = new AbortController();
+    input.disabled = output.disabled = list.disabled = authorize.disabled = true;
+    calibrate.textContent = 'Cancel calibration';
+    status.textContent = 'Preparing microphone and speaker…';
+    let result;
+    try {
+      result = await tool.calibrate(choice(), current.signal, phase => {
+        if (current === run) status.textContent = phase === 'finishing' ? 'Microphone off. Checking calibration…' :
+          'Calibrating… Please stay quiet until the phrase ends.';
+      });
+    } catch { result = 'failed'; }
+    input.disabled = output.disabled = list.disabled = authorize.disabled = false;
+    if (current !== run) return;
+    run = null;
+    calibrate.textContent = 'Play calibration phrase';
+    calibrate.hidden = result === 'saved';
+    status.textContent = ({
+      saved: 'Calibration saved on this device for this pair.',
+      weak: 'No reliable echo measured. Check speaker volume and try again in a quiet room.',
+      device: 'Cannot verify the pair. Refresh devices and check permissions.',
+      cancelled: 'Calibration stopped. Microphone off.',
+      storage: 'Cannot save calibration. Check browser storage.',
+      timeout: 'Calibration timed out. Check the microphone and speaker.',
+    })[result] || 'Calibration failed. Please try again.';
+  };
+  window.addEventListener('pagehide', stopCalibration);
+  refreshVoicePair = open => open ? hint() : stopCalibration();
+  function hint() {
+    stopCalibration();
+    if (!canRoute && (input.value || output.value)) {
+      status.textContent = output.value
+        ? 'This browser cannot use the saved speaker. Select System default, then choose the speaker in system settings.'
+        : 'Choose the speaker in system settings. This browser cannot calibrate a selected pair.';
+      return;
+    }
+    if (input.value && output.value) {
+      if (!voiceToolsPanel.hidden) void checkPair(choice());
+      return;
+    }
+    status.textContent = input.value || output.value
+      ? 'Select both devices to reuse calibration.' : 'Confirm built-in phone audio at Talk start, or cancel for a fresh calibration.';
+  }
+  function save() {
+    if (!canRoute) output.disabled = !output.value;
+    hint();
+    try { localStorage.setItem(key, JSON.stringify(choice())); }
+    catch { status.textContent += ' Settings apply only in this tab.'; }
+  }
+  function add(select, device) {
+    if (!concrete(device.deviceId)) return false;
+    if (![...select.options].some(o => o.value === device.deviceId)) {
+      select.add(new Option(device.label || `Device ${select.length}`, device.deviceId));
+    }
+    return true;
+  }
+  async function discover(speaker) {
+    stopCalibration();
+    let stream;
+    input.disabled = output.disabled = list.disabled = authorize.disabled = true;
+    status.textContent = 'Waiting for permission…';
+    try {
+      if (speaker) {
+        const device = await media.selectAudioOutput();
+        if (!add(output, device)) throw Error();
+        output.value = device.deviceId;
+        save();
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        for (const [select, kind] of [[input, 'audioinput'], [output, 'audiooutput']]) {
+          const prior = select.value;
+          select.length = 1;
+          if (select === input || canRoute) {
+            for (const device of devices) if (device.kind === kind) add(select, device);
+          }
+          restore(select, prior, 'Unavailable — choose again');
+        }
+        list.textContent = 'Refresh devices';
+        hint();
+      }
+    } catch {
+      status.textContent = speaker ? 'No speaker selected. Check speaker permission.' :
+        'Cannot list devices. Check microphone permission.';
+    } finally {
+      stream?.getTracks().forEach(track => track.stop());
+      input.disabled = list.disabled = authorize.disabled = false;
+      output.disabled = !canRoute && !output.value;
+    }
+  }
+  input.onchange = output.onchange = save;
+  list.onclick = () => discover(false);
+  authorize.onclick = () => discover(true);
+  output.disabled = !canRoute && !output.value;
+  hint();
+}
+setupVoiceDevices();
+
 function paintVoiceDiagnostics() {
   voiceToggle.checked = voiceDiagnostics;
   document.getElementById('voice-state').textContent = voiceDiagnostics ? 'On' : 'Off';
@@ -2968,6 +3163,7 @@ function setVoiceToolsOpen(open) {
   voiceToolsPanel.hidden = !open;
   voiceToolsToggle.setAttribute('aria-expanded', String(open));
   picker.classList.toggle('voice-open', open);
+  refreshVoicePair?.(open);
 }
 voiceToolsToggle.addEventListener('click', () => setVoiceToolsOpen(voiceToolsPanel.hidden));
 voiceToggle.addEventListener('change', () => setVoiceDiagnostics(voiceToggle.checked));
@@ -3052,6 +3248,7 @@ function refreshSendButton() {
 /** Speaking state, shown on the header microphone and on the floating indicator. */
 function setSpeaking(on) {
   talk.classList.toggle('speaking', on);
+  if (!voiceToolsPanel.hidden) refreshVoicePair?.(true);
   indicator?.classList.toggle('speaking', on);
 }
 
@@ -3333,6 +3530,10 @@ function speechNeverStarted() {
  * means stop, clear anything queued and release the screen lock.
  */
 async function setTalking(on) {
+  // Manual pause releases the microphone but retains the output context.
+  // Never pair its old speaker with a new selection when capture resumes.
+  if (!on) talkDevices = null;
+  else if (!talkOn) talkDevices = window.__webtalkDeviceChoice?.() ?? null;
   talkOn = on;
   recordTalkEvent('requested', on ? 'talk on' : 'talk off');
   talk.setAttribute('aria-pressed', on ? 'true' : 'false');

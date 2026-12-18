@@ -77,6 +77,8 @@ async function loadPage(
     speechReadyOnNavigation?: boolean;
     speechAppOverride?: string;
     diagnosticsChoice?: 'on' | 'off';
+    canRouteSpeaker?: boolean;
+    savedDevices?: { input: string; output: string };
     /** Whether the fake server claims another page exists after this one. */
     more?: boolean;
     /** Persisted filter choice, including an intentional empty selection. */
@@ -128,6 +130,9 @@ async function loadPage(
     runScripts: "dangerously",
     pretendToBeVisual: true,
     beforeParse(win) {
+      if (options.canRouteSpeaker) Object.defineProperty(win, 'AudioContext', {
+        value: class { setSinkId() {} },
+      });
 
       // The speech frame. jsdom makes this navigation but never finishes loading the document, so
       // the page's wait for the app — which is the guard against posting into a frame that is
@@ -199,6 +204,7 @@ async function loadPage(
       (win as unknown as Record<string, unknown>).EventSource = StubEventSource;
 
       if (options.speechAppOverride) win.localStorage.setItem('pi.talk.app', options.speechAppOverride);
+      if (options.savedDevices) win.localStorage.setItem('pi.voice.devices.v1:/', JSON.stringify(options.savedDevices));
       if (options.diagnosticsChoice) win.localStorage.setItem('pi.voice.diagnostics.v1', options.diagnosticsChoice);
       // A draft that was saved before a reload, as localStorage would hold it.
       if (options.draft) {
@@ -4435,4 +4441,147 @@ test('echo calibration changes both Talk icons without disabling manual pause', 
   } finally {
     h?.close();
   }
+});
+
+test('Talk settings list physical devices only on request and release the permission stream', async () => {
+  const h = await loadPage({ pathname: '/7/',
+    conversations: [{ conversationId: 7, chatKey: 'k', model: 'm' }] });
+  try {
+    const win = h.dom.window;
+    const doc = win.document;
+    let opened = 0;
+    let stopped = 0;
+    Object.defineProperty(win.navigator, 'mediaDevices', { value: {
+      getUserMedia: async () => {
+        opened++;
+        return { getTracks: () => [{ stop() { stopped++; } }] };
+      },
+      enumerateDevices: async () => [
+        { kind: 'audioinput', deviceId: 'default', label: 'Alias' },
+        { kind: 'audioinput', deviceId: 'communications', label: 'Alias' },
+        { kind: 'audioinput', deviceId: 'physical-1', label: 'Microphone one' },
+      ],
+    } });
+    const input = doc.getElementById('voice-input') as HTMLSelectElement;
+    assert.equal(doc.getElementById('voice-devices')!.hidden, false);
+    assert.equal((doc.getElementById('voice-output') as HTMLSelectElement).disabled, true);
+    assert.equal(opened, 0);
+    doc.getElementById('voice-list')!.click();
+    await h.settle();
+    assert.equal(opened, 1);
+    assert.equal(stopped, 1);
+    assert.equal(input.options.length, 2);
+    input.value = 'physical-1';
+    input.dispatchEvent(new win.Event('change'));
+    assert.equal(JSON.parse(win.localStorage.getItem('pi.voice.devices.v1:/')!).input, 'physical-1');
+    await turnTalkOn(h);
+    await frame(h);
+    input.value = '';
+    input.dispatchEvent(new win.Event('change'));
+    assert.equal(win.__webtalkDeviceChoice().input, 'physical-1', 'current session keeps its pair');
+    doc.getElementById('talk')!.click();
+    await h.settle();
+    assert.equal(win.__webtalkDeviceChoice().input, '');
+    assert.ok(!JSON.stringify(h.requests).includes('physical-1'));
+  } finally {
+    h.close();
+  }
+});
+
+test('without speaker routing, a restored pair can be cleared without asking for another speaker', async () => {
+  const h = await loadPage({ savedDevices: { input: 'mic', output: 'spk' } });
+  try {
+    const win = h.dom.window;
+    const doc = win.document;
+    const output = doc.getElementById('voice-output') as HTMLSelectElement;
+    const status = doc.getElementById('voice-route')!;
+    doc.getElementById('voice-tools-toggle')!.click();
+    assert.match(status.textContent!, /Select System default/);
+    assert.equal(output.disabled, false);
+    output.value = '';
+    output.dispatchEvent(new win.Event('change'));
+    assert.equal(output.disabled, true);
+    assert.match(status.textContent!, /system settings/);
+    assert.doesNotMatch(status.textContent!, /Select both/);
+    assert.ok(doc.getElementById('voice-calibrate')!.hidden);
+  } finally { h.close(); }
+});
+
+test('only built-in Talk may supply a calibration module, even when the override changes after framing', async () => {
+  const h = await loadPage({ canRouteSpeaker: true, savedDevices: { input: 'mic', output: 'spk' } });
+  try {
+    const win = h.dom.window;
+    const doc = win.document;
+    const toggle = doc.getElementById('voice-tools-toggle')!;
+    const unavailable = async () => {
+      toggle.click();
+      await h.settle();
+      assert.match(doc.getElementById('voice-route')!.textContent!, /only with built-in Talk/);
+      assert.ok(doc.getElementById('voice-calibrate')!.hidden);
+      toggle.click();
+    };
+    await unavailable(); // Conversation app returned by the speech route.
+    win.localStorage.setItem('pi.talk.app', '/alternate/speech.html');
+    await unavailable();
+    win.localStorage.setItem('pi.talk.app', 'https://other.example/talk/speech.html');
+    await unavailable();
+    await turnTalkOn(h);
+    await frame(h);
+    win.localStorage.setItem('pi.talk.app', '/talk/speech.html');
+    await unavailable(); // Still using the cross-origin frame.
+    assert.ok(!h.requests.some(request => request.url.endsWith('/app.json')));
+  } finally { h.close(); }
+});
+
+test('only an unsaved pair offers the phrase; closing settings stops calibration', async () => {
+  const h = await loadPage({ pathname: '/preview/7/', canRouteSpeaker: true,
+    speechAppOverride: '/preview/talk/speech.html?v=release' });
+  try {
+    const win = h.dom.window;
+    const doc = win.document;
+    const button = doc.getElementById('voice-calibrate') as HTMLButtonElement;
+    const toggle = doc.getElementById('voice-tools-toggle')!;
+    const select = (id: string, device: string) => {
+      const el = doc.getElementById(id) as HTMLSelectElement;
+      el.add(new win.Option(device, device, false, true));
+      el.dispatchEvent(new win.Event('change'));
+    };
+    let complete!: (found: boolean) => void;
+    let plays = 0;
+    let cancelled = false;
+    const calibration = {
+      saved: ({ output }: { output: string }) => output === 'slow' ?
+        new Promise<boolean>(resolve => { complete = resolve; }) : output === 'known',
+      calibrate: (_pair: unknown, signal: AbortSignal) => new Promise(resolve => {
+        plays++;
+        signal.addEventListener('abort', () => { cancelled = true; resolve('cancelled'); });
+      }),
+    };
+    win.loadVoiceCalibration = async (root: URL) => {
+      assert.equal(root.pathname, '/preview/talk/');
+      return calibration;
+    };
+    toggle.click();
+    select('voice-input', 'mic');
+    assert.ok(button.hidden);
+    select('voice-output', 'slow');
+    await h.settle();
+    select('voice-output', 'known');
+    complete(false);
+    await h.settle();
+    assert.ok(button.hidden);
+    assert.match(doc.getElementById('voice-route')!.textContent!, /saved on this device/);
+    select('voice-output', 'new');
+    await h.settle();
+    assert.equal(button.hidden, false);
+    assert.equal(plays, 0);
+    button.click();
+    assert.equal(plays, 1);
+    assert.match(button.textContent!, /Cancel/);
+    assert.equal((doc.getElementById('voice-input') as HTMLSelectElement).disabled, true);
+    toggle.click();
+    await h.settle();
+    assert.ok(cancelled);
+    assert.equal((doc.getElementById('voice-input') as HTMLSelectElement).disabled, false);
+  } finally { h.close(); }
 });
