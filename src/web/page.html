@@ -2144,8 +2144,22 @@ async function scrollToEntry(entryId) {
   }
 }
 
-/** Follow a new fragment: an entry to show, or an artifact the panel already handles. */
-async function followHash() {
+/** Restore the drawer or transcript position on load and history traversal. */
+async function followLocation() {
+  const key = artifactKeyFromHash();
+  if (key) {
+    await restoreArtifact(key);
+    return;
+  }
+  if (history.state?.drawerDepth === 1) {
+    applyListState();
+    if (!artifactsOpen) {
+      await artifactsReady;
+      if (hasArtifacts && history.state?.drawerDepth === 1) await setArtifactsOpen(true);
+    }
+  } else if (artifactsOpen) {
+    await setArtifactsOpen(false);
+  }
   const entryId = entryIdFromHash();
   if (entryId !== undefined) {
     // Cleared first, so a hash change that *does* find its entry removes an older note.
@@ -2159,11 +2173,11 @@ async function followHash() {
     }
     return;
   }
-  void restoreArtifact(artifactKeyFromHash());
 }
 
-window.addEventListener('hashchange', () => {
-  void followHash();
+// popstate covers fragment navigation as well as list/conversation entries with identical URLs.
+window.addEventListener('popstate', () => {
+  void followLocation();
 });
 
 /** The note explaining that the linked message is not in this conversation. */
@@ -6298,8 +6312,8 @@ if (openId === undefined) {
     history.replaceState({}, '', location.pathname);
   }
   // A reload lands here with the fragment still naming something: a document that was open
-  // (`#key`), or a message a link points at (`#e1234`). `followHash` tells them apart.
-  void followHash();
+  // (`#key`), or a message a link points at (`#e1234`). `followLocation` tells them apart.
+  void followLocation();
 }
 </script>
 </body>

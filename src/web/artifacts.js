@@ -43,8 +43,6 @@ let artifactsBase = '';
  */
 let hasArtifacts = false;
 let artifactsOpen = false;
-/** Whether this page pushed the history entry the open document lives in. */
-let artifactsEntryPushed = false;
 
 const artifactsButton = document.getElementById('artifacts-toggle');
 const artifactsPanel = document.getElementById('artifacts');
@@ -488,7 +486,7 @@ function watchFrameLoads(frame) {
       return;
     }
     frameLoadsCaused = frameLoadsSeen;
-    if (artifactsOpen && artifactsPanel.classList.contains('showing-doc')) applyListState();
+    if (artifactsOpen && artifactsPanel.classList.contains('showing-doc')) showArtifactList();
   });
   // A navigation that fails still fires `load` in some browsers and not others; this is the
   // belt. A spinner left turning over a document that will never arrive is worse than no
@@ -597,16 +595,13 @@ function showArtifact(key, markdown, push = true, image = false, from = 'right',
   // A transcript entry per document, so the browser's own back gesture means what it
   // looks like it means: close the document, show the list.
   try {
-    const state = { artifact: key };
+    const state = push ? { artifact: key, drawerDepth: 2 } : { ...history.state, artifact: key };
     const address = '#' + encodeURIComponent(key);
     if (push) history.pushState(state, '', address);
     else history.replaceState(state, '', address);
   } catch {
     // A sandboxed or file: context can refuse either call; the drawer still works.
   }
-  // Whether this page added the entry. After a reload it did not — the entry was restored from the
-  // address — and one back gesture must not then leave the page entirely.
-  artifactsEntryPushed = push;
   // Nothing is being dragged, so nothing should be parked beside it.
   hideNeighbour();
   // A picture is framed as itself; everything else is a document the artifact host
@@ -661,48 +656,40 @@ function applyListState() {
   // should not require opening it first. With nothing highlighted there is no subject,
   // so it goes the same way as ↗.
   syncDownloadToHighlight();
-  // The frames stay loaded and out of the strip; only the *current* one is shown, so
-  // returning to the list is a matter of hiding the strip rather than unmounting a
-  // document that going back would have to reload.
-  artifactsEntryPushed = false;
 }
 
-/**
- * Back to the list.
- *
- * Goes through transcript when we own an entry, so the drawer's ← and the browser's
- * back gesture end in the same place.
- */
+// Only entries created by the drawer have a depth. A pasted file link has no
+// known predecessor, so the drawer controls must not traverse back from it.
+function openArtifactList() {
+  try {
+    history.pushState({ drawerDepth: 1 }, '');
+  } catch { /* History may be unavailable; the drawer still opens. */ }
+  if (!artifactsOpen) void setArtifactsOpen(true);
+}
+
 function showArtifactList() {
-  // A back gesture only means "close the document" when this page made the entry it would undo.
-  // Otherwise — a reload, a pasted link — going back would leave the conversation.
-  if (artifactsEntryPushed && history.state && history.state.artifact) {
+  if (history.state?.drawerDepth === 2) {
     history.back();
     return;
   }
-  applyListState();
+  // A directly linked document has no list underneath it. Keep this entry
+  // for the conversation before opening the list, just as the toggle does.
   try {
-    history.replaceState({}, '', location.pathname);
-  } catch {
-    // Refused in a sandboxed context; the drawer is already showing the list.
-  }
+    history.replaceState({}, '', location.pathname + location.search);
+  } catch { /* The list still works without history. */ }
+  applyListState();
+  openArtifactList();
 }
 
-// A back gesture after opening a document lands here.
-window.addEventListener('popstate', () => {
-  if (artifactsOpen) applyListState();
-});
-
-// The fragment is the address of a document, so a change to it is a request to show that document —
-// whether it came from a pasted link, an edited address, or forward/back between two files.
-window.addEventListener('hashchange', () => {
-  const key = artifactKeyFromHash();
-  if (!key) {
-    if (artifactsOpen && artifactsPanel.classList.contains('showing-doc')) applyListState();
+function closeArtifacts() {
+  const depth = history.state?.drawerDepth;
+  if (depth === 1 || depth === 2) {
+    history.go(-depth);
     return;
   }
-  if (!artifactsOpen || currentKey() !== key) void restoreArtifact(key);
-});
+  if (artifactKeyFromHash()) history.replaceState({}, '', location.pathname + location.search);
+  void setArtifactsOpen(false);
+}
 
 /**
  * The artifact the URL fragment names.
@@ -743,15 +730,12 @@ function entryIdFromHash() {
 async function restoreArtifact(key) {
   if (!key) return;
   await artifactsReady;
-  if (!hasArtifacts || !current) return;
+  if (!hasArtifacts || !current || artifactKeyFromHash() !== key) return;
   await setArtifactsOpen(true);
+  if (!artifactsOpen || artifactKeyFromHash() !== key) return;
   const row = [...artifactsList.children].find((li) => li.dataset.key === key);
   if (!row) {
-    try {
-      history.replaceState({}, '', location.pathname);
-    } catch {
-      // Same as everywhere else: a refusal costs the address, not the drawer.
-    }
+    showArtifactList();
     return;
   }
   showArtifact(
@@ -774,7 +758,6 @@ async function restoreArtifact(key) {
  */
 async function loadArtifacts(preserve) {
   const framed = preserve ? currentKey() : '';
-  artifactsList.innerHTML = '';
   if (!current) return;
   let rows;
   try {
@@ -782,6 +765,8 @@ async function loadArtifacts(preserve) {
   } catch {
     rows = [];
   }
+  if (!artifactsOpen) return;
+  artifactsList.innerHTML = '';
   if (!Array.isArray(rows) || rows.length === 0) {
     artifactsHint.hidden = false;
     artifactsHint.textContent = 'No files were written or edited in this conversation.';
@@ -850,11 +835,6 @@ async function loadArtifacts(preserve) {
     for (const li of artifactsList.children) li.classList.toggle('on', li.dataset.key === framed);
     return;
   }
-  // Open on the list: choosing is the first act, and the document takes the screen
-  // once chosen.
-  showArtifactList();
-  // `showArtifactList()` only reads the highlight when it does the work itself — a
-  // back gesture returns early — so the freshly built rows are re-synced here too.
   syncDownloadToHighlight();
 }
 
@@ -866,7 +846,6 @@ async function setArtifactsOpen(open) {
     await loadArtifacts();
   } else {
     applyListState();
-    if (history.state && history.state.artifact) history.replaceState({}, '', location.pathname);
   }
 }
 
@@ -919,8 +898,8 @@ artifactsResize.addEventListener('pointerdown', (event) => {
   artifactsResize.addEventListener('pointercancel', end);
 });
 
-artifactsButton.onclick = () => setArtifactsOpen(!artifactsOpen);
-document.getElementById('artifacts-close').onclick = () => setArtifactsOpen(false);
+artifactsButton.onclick = () => artifactsOpen ? closeArtifacts() : openArtifactList();
+document.getElementById('artifacts-close').onclick = closeArtifacts;
 artifactsBack.onclick = () => showArtifactList();
 
 /**
@@ -1335,7 +1314,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
   // Escape steps back one screen: document → list → closed.
   if (artifactsPanel.classList.contains('showing-doc')) showArtifactList();
-  else setArtifactsOpen(false);
+  else closeArtifacts();
 });
 
 // The panel is pointless without an artifact host to point at, so it stays

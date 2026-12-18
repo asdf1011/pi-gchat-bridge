@@ -1802,8 +1802,8 @@ test("artifacts: the pane follows the finger while dragging, not only on release
 });
 });
 
-test("artifacts: the browser's back gesture returns to the list", async ({ page }) => {
-  await stubApi(page);
+async function stubArtifactNavigation(page: Page): Promise<void> {
+  await stubApi(page, { history: [{ role: "user", text: "linked message", entryId: 41 }] });
   await page.route("**/api/environment", (route) =>
     route.fulfill({
       status: 200,
@@ -1819,11 +1819,41 @@ test("artifacts: the browser's back gesture returns to the list", async ({ page 
     }),
   );
   await page.route("https://artifacts.example/**", (route) =>
-    route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: "<p>doc</p>" }),
+    route.fulfill({ status: 200, contentType: "text/html", headers: ARTIFACT_DOCUMENT_HEADERS, body: '<a href="other">Follow link</a>' }),
   );
+}
 
-  await page.setViewportSize({ width: 390, height: 844 });
+test("artifacts: restoring the list still follows the linked message", async ({ page }) => {
+  await stubArtifactNavigation(page);
+  await page.goto("/7/#e41");
+  await page.locator("#artifacts-toggle").click();
+  await page.reload();
+  await expect(page.locator("#artifact-list li")).toBeVisible();
+  await expect(page.locator('[data-entry="41"]')).toHaveClass(/at-entry/);
+});
+
+test("artifacts: a frame navigation returns to the list's history entry", async ({ page }) => {
+  await stubArtifactNavigation(page);
   await page.goto("/7/");
+  await page.locator("#artifacts-toggle").click();
+  const row = page.locator("#artifact-list li");
+  await row.click();
+  await currentFrame(page).contentFrame().getByText("Follow link").click();
+  await expect(row).toBeVisible();
+  await expect(page).toHaveURL(/\/7\/$/);
+  await row.click();
+  await page.locator("#artifacts-back").click();
+  await expect(row).toBeVisible();
+  await page.locator("#artifacts-close").click();
+  await expect(page.locator("#artifacts")).toBeHidden();
+  await expect(page).toHaveURL(/\/7\/$/);
+});
+
+test("artifacts: browser Back and Forward traverse the file, list, and conversation", async ({ page }) => {
+  await stubArtifactNavigation(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.goto("/7/?context=test");
   await page.locator("#artifacts-toggle").click();
   await page.locator("#artifact-list li").first().click();
   await expect(page.locator("#artifacts-title")).toHaveText("CLOUDFLARE.md");
@@ -1833,12 +1863,27 @@ test("artifacts: the browser's back gesture returns to the list", async ({ page 
     "pi-gchat-bridge/CLOUDFLARE.md",
   );
 
-  await page.evaluate(() => window.history.back());
+  await page.goBack();
 
   // What the gesture means: back to the list — not a file's name over a blank page.
   await expect(page.locator("#artifacts-title")).toHaveText("Artifacts");
   expect(await page.evaluate(() => document.getElementById("artifacts")!.classList.contains("showing-doc"))).toBe(false);
   await expect(page.locator("#artifact-list li").first()).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/7\/\?context=test$/);
+  await expect(page.locator("#artifacts")).toBeHidden();
+  await page.goForward();
+  await expect(page.locator("#artifact-list li").first()).toBeVisible();
+  await page.goForward();
+  await expect(page.locator("#artifacts-title")).toHaveText("CLOUDFLARE.md");
+
+  // Close dismisses both levels. It must not leave a stale drawer entry
+  // between the conversation and the page that originally opened it.
+  await page.locator("#artifacts-close").click();
+  await expect(page.locator("#artifacts")).toBeHidden();
+  await expect(page).toHaveURL(/\/7\/\?context=test$/);
+  await page.goBack();
+  await expect(page.locator("#index")).toBeVisible();
 });
 
 test("artifacts: the drawer narrows the conversation instead of covering it", async ({ page }) => {
@@ -1901,7 +1946,7 @@ test("artifacts: dragging the left edge resizes the drawer, and it is remembered
   expect(log.width).toBeGreaterThan(200);
 
   await page.reload();
-  await page.locator("#artifacts-toggle").click();
+  await expect(page.locator("#artifacts")).toBeVisible();
   const remembered = (await page.locator("#artifacts").boundingBox())!.width;
   expect(Math.round(remembered)).toBeGreaterThan(Math.round(before) + 100);
 
