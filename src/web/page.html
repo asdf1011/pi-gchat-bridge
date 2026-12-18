@@ -887,6 +887,13 @@
   #talk-indicator.held { opacity: 1; }
   #talk-indicator.held::after { content: ''; position: absolute; top: .15rem; right: .15rem;
     width: .55rem; height: .55rem; border-radius: 50%; background: #e08a1e; }
+  /* Calibration isn't loading: the mic is open and both buttons still work. */
+  .talk-tuning { display: none; }
+  #conv-header #talk.calibrating { background: #ffbf47; color: #302006; border-color: transparent; box-shadow: none; }
+  #talk-indicator.calibrating { --mic: #d99400; animation: none; }
+  #conv-header #talk.calibrating .talk-mic, #conv-header #talk.calibrating .talk-waves,
+  #talk-indicator.calibrating .talk-bubbles, #talk-indicator.calibrating .dots { display: none; }
+  .calibrating .talk-tuning { display: inline; stroke-linecap: round; }
   #talk-indicator.failed { --mic: #c0392b; animation: none; }
   @media (prefers-reduced-motion: reduce) {
     #conv-header #talk.speaking .talk-waves path,
@@ -1279,6 +1286,10 @@
     <button id="talk" type="button" aria-pressed="false" title="Read answers aloud"
             aria-label="Read answers aloud">
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <g class="talk-tuning" aria-hidden="true">
+          <path d="M5 3v4m0 5v9M12 3v10m0 5v3M19 3v6m0 5v7"/>
+          <circle cx="5" cy="9.5" r="2.5"/><circle cx="12" cy="15.5" r="2.5"/><circle cx="19" cy="11.5" r="2.5"/>
+        </g>
         <g class="talk-mic">
           <rect x="9" y="2.5" width="6" height="11" rx="3"/>
           <path class="talk-stand" d="M6 10.5v1a6 6 0 0 0 12 0v-1"/>
@@ -1372,6 +1383,10 @@
 <button id="talk-indicator" type="button" hidden title="Pause reading answers"
         aria-label="Pause reading answers">
   <svg viewBox="0 0 24 24" focusable="false">
+    <g class="talk-tuning" aria-hidden="true">
+      <path d="M5 3v4m0 5v9M12 3v10m0 5v3M19 3v6m0 5v7"/>
+      <circle cx="5" cy="9.5" r="2.5"/><circle cx="12" cy="15.5" r="2.5"/><circle cx="19" cy="11.5" r="2.5"/>
+    </g>
     <g class="talk-bubbles">
       <path class="bubble-back" d="M3.5 4.5h10a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H8l-3 2.5V13.5H3.5a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2z"
             transform="translate(1.2 0)"/>
@@ -3049,6 +3064,7 @@ function setSpeaking(on) {
  * reader has no way to tell a working mode from a broken one.
  */
 function setMicState(state) {
+  if (state === 'off') interruptionHold = '';
   if (state === micState) return;
   micState = state;
   for (const el of [talk, indicator]) {
@@ -3066,6 +3082,11 @@ function setMicState(state) {
 
 /** The floating indicator is shown while the mode is on, and carries the same state. */
 let indicator;
+let interruptionHold = '';
+function holdLabel() {
+  if (!talkOn || talkPaused || micState !== 'waiting' || talk.classList.contains('failed')) return '';
+  return interruptionHold;
+}
 
 /**
  * The button's label and title: the action, then what is happening.
@@ -3079,9 +3100,9 @@ function refreshIndicatorLabel() {
   const action = talkPaused ? 'Resume' : 'Pause';
   const doing =
     talkProgressing() ? 'loading speech' :
-    micState === 'hearing' ? 'hearing you' :
+    holdLabel() || (micState === 'hearing' ? 'hearing you' :
     micState === 'waiting' ? 'listening' :
-    talkPaused ? 'paused' : 'reading aloud';
+    talkPaused ? 'paused' : 'reading aloud');
   indicator.setAttribute('aria-label', `${action} — ${doing}`);
   indicator.title = `${action} — ${doing}`;
 }
@@ -3222,6 +3243,9 @@ function paintTalkReady() {
   // (a spinner where the microphone was), the colour, and `aria-busy` for a screen reader --
   // which can see neither of the first two. Only the frame load disables the control: once the
   // listener exists, pressing it again is how the reader cancels a slow model download.
+  const hold = !loading && holdLabel();
+  talk.classList.toggle('calibrating', Boolean(hold));
+  indicator?.classList.toggle('calibrating', Boolean(hold));
   talk.classList.toggle('loading', loading);
   if (loading) talk.setAttribute('aria-busy', 'true');
   else talk.removeAttribute('aria-busy');
@@ -3231,8 +3255,8 @@ function paintTalkReady() {
     return;
   }
   if (!talk.classList.contains('failed')) {
-    talk.title = talkOn ? 'Stop reading answers aloud' : 'Read answers aloud';
-    talk.setAttribute('aria-label', talkOn ? 'Stop reading answers aloud' : 'Read answers aloud');
+    talk.title = talkOn ? 'Stop reading answers aloud' + (hold ? ` — ${hold}` : '') : 'Read answers aloud';
+    talk.setAttribute('aria-label', talk.title);
   }
 }
 
@@ -3607,6 +3631,14 @@ window.addEventListener('message', (event) => {
   if (['started', 'end', 'speech-start', 'speech-end', 'spoken-into'].includes(data.type)) {
     recordTalkEvent(data.type, data.at ?? '');
   }
+  if (data.type === 'interruption-state') {
+    if (!talkOn || talkPaused || micState === 'off') return;
+    interruptionHold = data.state === 'calibrating' ? 'Calibrating echo cancellation; voice interruption off' :
+      data.state === 'protected' ? 'Voice interruption off until echo clears' : '';
+    paintTalkReady();
+    refreshIndicatorLabel();
+    return;
+  }
   if (data.type === 'models') applyModelOptions(data);
   if (data.type === 'word') highlightWord(Number(data.index));
   if (data.type === 'started') setSpeaking(true);
@@ -3630,7 +3662,7 @@ window.addEventListener('message', (event) => {
     else if (data.state === 'off') setMicState('off');
     // A bare `on` with no turn detail is the device being opened: that is the waiting state.
     // Diagnostic `on`s carry a `turn N:` detail and describe a turn, not the device.
-    else if (data.state === 'on' && !/^turn \d+:/.test(String(data.detail ?? ''))) {
+    else if (data.state === 'on' && micState === 'off' && !/^turn \d+:/.test(String(data.detail ?? ''))) {
       setMicState('waiting');
     }
     return;

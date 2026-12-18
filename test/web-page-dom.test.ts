@@ -4405,3 +4405,34 @@ test('opting out sends speech as settled ordinary text without audio provenance'
     assert.equal(clipPosts(h).length, 0);
   } finally { h.close(); }
 });
+
+test('echo calibration changes both Talk icons without disabling manual pause', async () => {
+  let h: Harness | undefined;
+  try {
+    h = await loadPage({ conversations: [{ conversationId: 7, chatKey: 'k', model: 'm' }] });
+    await turnTalkOn(h);
+    await frame(h);
+    await fromSpeech(h, { type: 'listening', state: 'on', detail: 'microphone open' });
+    const header = h.dom.window.document.getElementById('talk') as HTMLButtonElement;
+    const floating = indicatorEl(h);
+    for (const state of ['calibrating', 'ready', 'calibrating', 'protected', 'idle', 'calibrating']) {
+      await fromSpeech(h, { type: 'interruption-state', state });
+      for (const el of [header, floating]) {
+        assert.ok(el.querySelector('.talk-tuning'));
+        assert.equal(el.classList.contains('calibrating'), ['calibrating', 'protected'].includes(state));
+        assert.equal(el.classList.contains('loading'), false);
+        assert.equal(el.getAttribute('aria-label'), el.title);
+        if (state === 'calibrating') assert.match(el.title, /Calibrating.*interruption off/);
+      }
+      assert.equal(header.disabled, false);
+    }
+    floating.click();
+    await h.settle();
+    await fromSpeech(h, { type: 'interruption-state', state: 'calibrating' });
+    assert.equal(listening(h), false);
+    assert.ok(!header.classList.contains('calibrating'));
+    assert.ok(!floating.classList.contains('calibrating'));
+  } finally {
+    h?.close();
+  }
+});
