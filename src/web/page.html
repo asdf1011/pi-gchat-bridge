@@ -109,7 +109,7 @@
      the rows past the fold on a phone, where the browser shows no scrollbar until
      something is already moving. */
   body.indexing { height: auto; min-height: 100dvh; }
-  /* One page per conversation: no list beside it. The header carries the way back
+  /* One page per conversation: no list beside it. The header carries the way home
      and the conversation's name, which is all the context the pane needs. */
   /* `min-width: 0` because a flex item's automatic minimum is its content: without
      it the conversation refuses to narrow and pushes the drawer off the edge. */
@@ -125,8 +125,13 @@
     position: sticky; top: 0; z-index: 3; background: Canvas;
     padding: .35rem max(.6rem, calc((100% - var(--content)) / 2));
     border-bottom: 1px solid #8884; }
-  #conv-header #back { text-decoration: none; color: inherit; font-size: 1.15rem;
+  /* A home icon, not a back arrow: the link goes to the conversation list, which is this
+     app's root, not to the browser's previous page. */
+  #conv-header #back { text-decoration: none; color: inherit; display: inline-flex;
+    align-items: center; justify-content: center;
     padding: .3rem .5rem; border-radius: .5rem; line-height: 1; }
+  #conv-header #back svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor;
+    stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
   #conv-header #back:hover { background: #8882; }
   #conv-title { flex: 1; min-width: 0; font-size: .92em; font-weight: 600;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1284,7 +1289,12 @@
 <div id="workspace">
 <div id="app" hidden>
   <header id="conv-header">
-    <a id="back" href="./" title="All conversations" aria-label="All conversations">←</a>
+    <a id="back" href="./" title="All conversations" aria-label="All conversations">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path d="M3 10.5 12 3l9 7.5"/>
+        <path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/>
+      </svg>
+    </a>
     <span id="conv-title"></span>
     <!-- Talking mode lives in the header, where the search button used to be: search belongs on
          the conversation list, and this is a mode you switch on while reading answers. -->
