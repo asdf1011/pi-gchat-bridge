@@ -277,6 +277,24 @@ node_test(
 )
 
 node_test(
+    name = "chat-delivery",
+    test = "test/chat-delivery.test.ts",
+    deps = [
+        "//src/chat:handler",
+        "//src/chat:router",
+        "//src/session-host:api",
+        "//src:config",
+        "//src:secret-store",
+        "//src:state",
+        "//src:types",
+    ],
+    fixtures = ":fixtures",
+    runtime_files = ":runtime_files",
+    node_modules = ":node_modules",
+    package_json = "package.json",
+)
+
+node_test(
     name = "checkout-preview",
     test = "test/checkout-preview.test.ts",
     deps = [

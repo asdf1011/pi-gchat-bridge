@@ -87,6 +87,7 @@ const router = new DurableRouter(seam, { model });
 logger.info(`[chat-host] default model ${model.provider}/${model.modelId}`);
 
 const painter = await startChatPainter({ seam, config, client: chat, dbPath });
+
 const handler = chatHandler({ seam, config, client: chat, router, state, secrets });
 
 const receiver =

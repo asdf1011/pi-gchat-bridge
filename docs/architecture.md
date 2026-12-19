@@ -54,6 +54,28 @@ behalf.
   putting revisions into an append-only log would make "what did the assistant say" ambiguous and
   make the log grow with turn length.
 
+### Inbound messages when the host is unreachable
+
+Pub/Sub owns retry and redelivery. The Chat adapter acknowledges a message only after the host
+accepts its submission; if the host cannot be reached the handler throws and the receiver leaves
+the message unacked, so Pub/Sub redelivers it under the subscription's retry policy. Redelivery is
+safe because the Chat message name is the submission's `requestId`, which the host dedupes — the
+host returns the same submission rather than starting a second turn.
+
+Pub/Sub does not order Chat events, so the adapter keeps one small piece of state in `state.json`:
+the oldest unacknowledged message per conversation. Only that head is submitted; later messages
+are left unacked and deferred until it succeeds, which preserves arrival order without copying
+message bodies into a local queue. A head that has gone undelivered for three days moves to a
+bounded local `purgatory` list of message ids/timestamps, unblocking the conversation; the
+purgatory list never stores message bodies. A Pub/Sub dead-letter topic is the place to retain
+bodies for inspection.
+
+**Dead-letter attempts and waiting messages.** Because a deferred message is left unacked, each
+of its Pub/Sub redeliveries counts as a delivery attempt even though it is only waiting behind the
+head. If the subscription has a dead-letter policy, its `maxDeliveryAttempts` must be left unset or
+set high enough to survive the pending window (a three-day wait at the subscription's maximum
+backoff), or waiting messages can be dead-lettered before the head ever succeeds.
+
 ## The seam
 
 Adapters reach the host through `SessionHost` (`src/session-host/api.ts`), and nothing else: a

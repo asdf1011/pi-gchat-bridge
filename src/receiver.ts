@@ -3,14 +3,12 @@ import type { IncomingMessage } from "./types.js";
 /**
  * Result of handling one incoming message.
  *
- * One value, because there is one outcome that means "this message is accounted for". A `"busy"`
- * return used to say "leave it unacked and let Pub/Sub redeliver", from a time when the bridge owned
- * the turn and could be too busy to take it: the durable engine always accepts (a message joins the
- * running turn rather than queueing behind it), so nothing produced it and the branch that handled it
- * was unreachable. A handler that instead *throws* still means "not accounted for", and the receiver
- * leaves that one unacked — which is the one case that is real.
+ * `"ok"` means the message is accounted for (delivered or deliberately dropped) and can be acked.
+ * `"deferred"` means it is still pending — usually because an earlier message for the same
+ * conversation is unacknowledged — so the receiver leaves it unacked for Pub/Sub to redeliver,
+ * without logging it as an error. Throwing has the same effect but signals a real failure.
  */
-export type HandleResult = "ok";
+export type HandleResult = "ok" | "deferred";
 
 /**
  * A source of incoming Chat messages. The bridge is agnostic to HOW messages

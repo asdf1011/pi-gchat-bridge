@@ -132,6 +132,9 @@ ts_module(
 ts_module(
     name = "state",
     src = "state.ts",
+    deps = [
+        "//src:logger",
+    ],
 )
 
 ts_module(

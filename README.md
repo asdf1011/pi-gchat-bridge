@@ -81,6 +81,15 @@ the same conversations are visible at `/web`.
   live in the durable store, so they survive restarts *and* crashes: an
   interrupted turn is resumed, not lost. See
   [Session model & persistence](#session-model--persistence).
+- **Messages survive a host outage** — the Chat adapter does not ack a message
+  until the conversation host accepts it; an unreachable host leaves it unacked
+  in Pub/Sub, which redelivers it under the subscription's retry policy. The Chat
+  message id is the submission's `requestId`, so redelivery is deduped instead of
+  answered twice. A small per-conversation order in the adapter's state keeps
+  pending messages in delivery order, and a head left undelivered for three days
+  moves to a bounded purgatory list of message ids so it cannot block the thread
+  forever. (Message bodies stay in Pub/Sub; use a dead-letter topic if you need
+  to retain them.)
 - **Interleaved messages (steer)** — sending a message while pi is working
   joins the *running* turn (`whenBusy: "steer"`): it is delivered after the
   current tool call finishes and before the next model call, so pi keeps its
@@ -388,7 +397,7 @@ decision for a bridge with shell access.
 | `BRIDGE_WEB_TOKEN` | — | Bearer token for web writes; empty = no check (rely on the proxy) |
 | `BRIDGE_WEB_PORT` | — (required) | Where the web adapter (`dist/web-host.js`) listens. The tunnel's ingress points here, not at `PORT` |
 | `BRIDGE_CHAT_PORT` | — (required) | Where the Chat adapter (`dist/chat-host.js`) listens — **and where `/notify` is served**. `cron/.env` points there. A request to `PORT`/notify answers with this address |
-| `BRIDGE_STATE_FILE` | `./state.json` | Legacy dedupe state — superseded by the store's submission ids || `PORT` | `8080` | Health endpoint (0 disables) |
+| `BRIDGE_STATE_FILE` | `./state.json` | Adapter state: processed-message dedupe, topic cards, pending delivery order and purgatory || `PORT` | `8080` | Health endpoint (0 disables) |
 | `ALLOWED_SPACES` | — | Comma-separated spaces (name or ID) the bridge responds in; empty = all |
 | `ALLOWED_USERS` | — | Comma-separated users (name or ID) allowed to trigger pi, including card clicks; empty = anyone |
 | `SECRET_USERS` | — | Comma-separated users allowed to use `/secret`; empty = same as `ALLOWED_USERS` |
