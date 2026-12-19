@@ -2,7 +2,7 @@
   "suite": "topic-title",
   "id": "local-model-timing",
   "mode": "direct",
-  "contract": "title-v3",
+  "contract": "title-v4",
   "source": "spaces_sPA7FKAAAAE_threads_12MBXYcYReY-eadb9eda.jsonl",
   "hasImage": false,
   "transcriptChars": 1163,

@@ -89,11 +89,11 @@ different instruction:
 ```bash
 node evals/extract-topic-cases.mjs --contract title-v3   # re-point all cases
 node evals/run.mjs                                       # measure v3
-node evals/extract-topic-cases.mjs --contract title-v1   # back to shipped
+node evals/extract-topic-cases.mjs --contract title-v4   # back to shipped
 ```
 
 Prompt texts live in `cases/topic-title/prompts/`. A unit test in
-`test/topic-summary.test.ts` asserts the contract that ships (`title-v1`) still
+`test/topic-summary.test.ts` asserts the contract that ships (`title-v4`) still
 matches `TOPIC_SYSTEM_PROMPT`, so the eval can't drift from the code.
 
 ## Results
@@ -101,7 +101,7 @@ matches `TOPIC_SYSTEM_PROMPT`, so the eval can't drift from the code.
 Runs are in `runs/` (`results.json` with raw outputs, `summary.json`,
 `report.md`).
 
-### `title-v1` (shipped)
+### `title-v1` (original)
 
 6 cases, 99.1% mean, sd 2.1, 5/6 fully passing, 6/6 produced output. Titles:
 
@@ -136,5 +136,18 @@ with."* fixes both and changes nothing else:
 - disk → *"Free Disk Space Report"*, photo → *"Sign requesting employees to
   monitor noise in a workspace"*
 
-99.1% mean as well — the score ties; only the judge separates them. Not yet
-adopted: `title-v1` is what ships.
+99.1% mean as well — the score ties; only the judge separates them.
+
+### `title-v4` (mobile)
+
+Asks for 3–5 words instead of up to 12, aiming for 35 characters or fewer.
+These are prompt targets, not truncation rules.
+
+One `lfm3-vl-2b-q8` run per case with `evals/run.mjs`, using the six transcripts
+without images to match the durable titler: 94.4% mean, 6/6 outputs, 3/6 fully
+passing. Four titles fit in 35 characters. Five passed `names-the-topic`,
+including “Noise Monitoring Sign”; “FreeDiskCheck” missed the disk-space
+labels. Two lost points for trailing punctuation that `cleanTitle` removes.
+
+The image-inclusive run timed out on the photo with an earlier six-word draft.
+The final prompt has not been scored with the image or the LLM judge.

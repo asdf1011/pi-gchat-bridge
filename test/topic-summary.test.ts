@@ -160,7 +160,6 @@ test("the topic-title eval prompt matches the prompt this code sends (cross-repo
   // evals/ keeps its own copy of the system prompt so its cases stay
   // self-contained. If the two drift, the eval quietly measures a prompt we no
   // longer ship — which is exactly the failure mode evals exist to prevent.
-  const evalPrompt = new URL("../evals/cases/topic-title/prompts/title-v3.txt", import.meta.url).pathname;
-  if (!fs.existsSync(evalPrompt)) return; // evals/ checked out without cases
+  const evalPrompt = new URL("../evals/cases/topic-title/prompts/title-v4.txt", import.meta.url);
   assert.equal(fs.readFileSync(evalPrompt, "utf8").trim(), TOPIC_SYSTEM_PROMPT);
 });

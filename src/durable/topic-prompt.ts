@@ -29,16 +29,16 @@ export const MAX_TITLE_CHARS = 200;
  * topic yet ("Hello" → "I'm in /workspace…"). Without it the model invents one:
  * that thread came back as "Workflow Design for AI Chat Interfaces".
  *
- * This is contract `title-v3` in evals/ (see evals/README.md for the v1 → v3
- * comparison). The word count is guidance, not a contract — cleanTitle only
- * enforces MAX_TITLE_CHARS.
+ * The length targets in `title-v4` leave room for the timestamp on mobile.
+ * They are guidance only — cleanTitle still enforces just MAX_TITLE_CHARS.
  */
 export const TOPIC_SYSTEM_PROMPT = [
-  "You write titles for chat conversations.",
-  "Read the user's first message and the assistant's reply, then reply with a title of at most 12 words.",
-  "Describe what the conversation is about, not who said what.",
+  "You write short titles for chat conversations.",
+  "Name the topic in 3 to 5 words, using the user's key terms.",
+  "Aim for 35 characters or fewer.",
+  "Give only the title, not the answer.",
   "No quotes, no trailing period, no preamble.",
-  "If they don't contain a topic yet, say what the conversation started with.",
+  "If there is no topic yet, name the opening, such as a greeting.",
 ].join(" ");
 
 export interface TopicSummaryConfig {

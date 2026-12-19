@@ -1153,6 +1153,7 @@ node_test(
 node_test(
     name = "topic-summary",
     test = "test/topic-summary.test.ts",
+    extra_sources = ["evals/cases/topic-title/prompts/title-v4.txt"],
     deps = [
         "//src/chat:cards",
         "//src/durable:topic-prompt",

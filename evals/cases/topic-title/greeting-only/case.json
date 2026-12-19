@@ -2,7 +2,7 @@
   "suite": "topic-title",
   "id": "greeting-only",
   "mode": "direct",
-  "contract": "title-v3",
+  "contract": "title-v4",
   "source": "spaces_sPA7FKAAAAE_threads_K0eqRPp5FNo-b9c60c51.jsonl",
   "hasImage": false,
   "transcriptChars": 134,

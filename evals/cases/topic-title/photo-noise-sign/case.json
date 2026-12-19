@@ -2,7 +2,7 @@
   "suite": "topic-title",
   "id": "photo-noise-sign",
   "mode": "direct",
-  "contract": "title-v3",
+  "contract": "title-v4",
   "source": "spaces_sPA7FKAAAAE_threads_2x_jDOV8T_8-16f63de7.jsonl",
   "hasImage": true,
   "transcriptChars": 673,

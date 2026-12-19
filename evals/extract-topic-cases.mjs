@@ -154,7 +154,7 @@ function transcriptFor(turn) {
 
 const made = [];
 for (const c of LORE) {
-  const contract = CONTRACT_OVERRIDE ?? c.contract ?? "title-v1";
+  const contract = CONTRACT_OVERRIDE ?? c.contract ?? "title-v4";
   const promptFile = path.join(PROMPT_DIR, `${contract}.txt`);
   if (!fs.existsSync(promptFile)) {
     console.warn(`skip ${c.id}: missing prompt for contract ${contract} (${promptFile})`);
