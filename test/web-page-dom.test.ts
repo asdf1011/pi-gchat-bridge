@@ -3808,80 +3808,32 @@ test("turning talking mode on mid-turn carries on with the rest of the answer", 
   }
 });
 
-test("turning talking mode on mid-turn says what a quiet turn is doing", async () => {
-  let h: Harness | undefined;
+test("Talk leaves tool commands on screen and speaks only assistant messages", async () => {
+  const h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
   try {
-    h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
     const source = h.sources[0]!;
-    // A tool running with no words in flight: the status line is the whole of what is on screen.
+    const tool = (line: string) => source.emit("tool", { name: "bash", status: "running", line });
     source.emit("text", { text: "", busy: true });
-    source.emit("tool", { name: "bash", status: "running", line: "$ npm test" });
-    await h.settle();
-    assert.deepEqual(h.spoken, []);
-
+    tool("$ npm test");
     await turnTalkOn(h);
     await frame(h);
+    assert.deepEqual(spoken(h), [], "switching on during a tool should be silent");
+    assert.equal(h.dom.window.document.querySelector(".msg.live .status.tool")?.textContent, "$ npm test");
 
-    assert.deepEqual(
-      spoken(h).map((message) => message.text),
-      ["$ npm test"],
-      "the status of the running tool is read when the mode is switched on",
-    );
-    assert.equal(spoken(h)[0]?.interrupt, true, "and cuts anything else that was playing");
-  } finally {
-    h?.close();
-  }
-});
-
-test("a status is said once, not on every repaint", async () => {
-  let h: Harness | undefined;
-  try {
-    h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
-    const source = h.sources[0]!;
-    await turnTalkOn(h);
+    source.emit("text", { text: "Checking now.", busy: true });
+    await frame(h);
     source.emit("text", { text: "", busy: true });
-    source.emit("tool", { name: "bash", status: "running", line: "$ npm test" });
-    source.emit("tool", { name: "bash", status: "running", line: "$ npm test" });
+    for (const line of ["$ timeout 60 search", "$ timeout 60 search", "$ jj log"]) {
+      tool(line);
+      await frame(h);
+    }
+    assert.deepEqual(spoken(h).map(m => m.text), ["Checking now."], "no tool interrupts the message");
+    source.emit("text", { text: "The answer is ready.", busy: true });
     await frame(h);
-
-    assert.deepEqual(
-      spoken(h).map((message) => message.text),
-      ["$ npm test"],
-      "the same line twice is one thing to say",
-    );
-  } finally {
-    h?.close();
-  }
-});
-
-test("a status waits while a message is being written, and a new block unblocks it", async () => {
-  let h: Harness | undefined;
-  try {
-    h = await loadPage({ conversations: [{ conversationId: 7, chatKey: "k", model: "m" }] });
-    const source = h.sources[0]!;
-    await turnTalkOn(h);
-
-    source.emit("text", { text: "Writing this. ", busy: true });
-    source.emit("tool", { name: "bash", status: "running", line: "$ jj log" });
+    source.emit("text", { text: "", busy: false });
     await frame(h);
-    assert.deepEqual(
-      spoken(h).map((message) => message.text),
-      ["Writing this."],
-      "a status under text being spoken is a voice interrupting itself",
-    );
-
-    // The text being written is replaced by an empty block — the next step of the turn — and the
-    // status that arrives with it is a new thing to say.
-    source.emit("text", { text: "", busy: true });
-    source.emit("tool", { name: "bash", status: "running", line: "$ jj log" });
-    await frame(h);
-    assert.deepEqual(
-      spoken(h).map((message) => message.text),
-      ["Writing this.", "$ jj log"],
-    );
-  } finally {
-    h?.close();
-  }
+    assert.deepEqual(spoken(h).map(m => m.text), ["Checking now.", "The answer is ready."]);
+  } finally { h.close(); }
 });
 
 /** Post a message as the speech app would, and let the page's handlers run. */

@@ -2810,10 +2810,7 @@ function connectStream(id) {
     // A frame that names a tool *after* the turn has ended is stale — the two
     // arrive as separate events and either can be last — so it sets nothing.
     statusLine = d && !turnEnded ? String(d.line || '') : '';
-    // No line yet means no command: the running one has finished, and a status is a thing that
-    // happens, not a state to be announced again.
-    if (statusLine === '') spokenStatus = '';
-    else if (talkOn) requestAnimationFrame(() => speakStatus(statusLine));
+    // Status is display-only. Never hand a command or tool arguments to speech.
     tool.textContent = '';
     paint();
   });
@@ -3598,9 +3595,6 @@ async function setTalking(on) {
   // A turn in flight is spoken from the point it was switched on -- see `afterSpeechFrame`, which
   // hands over `liveText` -- and the previous answer stays read. The per-message Read button is
   // how you ask for one already there.
-  // Unless we are mid-turn, in which case the stream is already ahead of us: the block being
-  // written is handed over in `afterSpeechFrame` because the frame was not listening until now,
-  // and the status of whatever the turn is running waits behind it — see `speakStatus`.
 }
 
 /**
@@ -3724,17 +3718,8 @@ function holdHeard(said) {
 }
 
 /**
- * Where the turn is up to, said aloud, once the speech frame is listening.
- *
- * The streamed path runs on every frame and the frame only exists after `ensureSpeechFrame`, so
- * switching talking mode on from the middle of a turn bought silence: the sentences in `liveText`
- * had arrived while nothing was able to send them, and the *next* frame — a status line, or the
- * turn ending — bought nothing either, because neither is text.
- *
- * So the mode reads the message already on screen at the moment it is switched on, exactly as it
- * would have said the sentences had the mode been on for them, and the difference that changes is
- * the shape of the text: `liveText` is the message being written and carries its own punctuation,
- * whereas a status line is one line of a running tool and has neither.
+ * Catch up on the current assistant message when the frame becomes ready.
+ * If only a tool is running, wait for the next message.
  */
 function afterSpeechFrame() {
   if (!talkOn) return;   // switched back off while the frame was loading
@@ -3753,12 +3738,7 @@ function afterSpeechFrame() {
     // hear it. `talkBlock` is empty, so this is a new block rather than a restart, and the app's
     // first sentence cuts anything left playing from the per-message Read button.
     speakStreamingBlock(liveText);
-    return;
   }
-  // Nothing in flight. A status line still says something useful about now -- "Running: jj log"
-  // is about the turn in progress, not about history -- so that is spoken. An answer already on
-  // screen is not: it was finished before the mode was switched on.
-  speakStatus(statusLine);
 }
 
 
@@ -4042,8 +4022,6 @@ let speechBlock = 0;
 
 let talkBlock = '';      // the current block's text, as last seen
 let lastLiveText = '';   // the last block seen with any text in it
-/** The status line already handed over, so a repaint does not say the same command twice. */
-let spokenStatus = '';
 
 /**
  * Hand over every sentence of the current block that is now complete.
@@ -4100,34 +4078,6 @@ function speakStreamingBlock(text) {
   }
 }
 
-/**
- * Say what the turn is doing while it is doing it, for a reader who cannot see the row.
- *
- * `statusLine` was deliberately left out of the stream (`jj log -r @` recited is noise), and that
- * is still right for a turn watched from the beginning: the answer is being spoken, and the
- * commands behind it are shown. It is wrong for the case this exists for — switching the mode on
- * mid-turn, or a turn that has gone quiet after a tool call — where the status is the *only* thing
- * on screen and a silent mode reads as a broken one.
- *
- * Sent as its own block, like any other, so the next sentence of the message cuts it off rather
- * than waiting for a tool line to finish being read. Only when nothing is being written, too: a
- * status under text that is already speaking is a voice interrupting itself to read a command.
- */
-function speakStatus(line) {
-  const text = String(line || '').trim();
-  if (!talkOn || !speechReady || speechFrame?.contentWindow === undefined) return false;
-  if (text === '' || text === spokenStatus) return false;
-  if (liveText.trim() !== '') return false;
-  spokenStatus = text;
-  talkBlock = '';
-  talkBlockId += 1;
-  speechFrame.contentWindow.postMessage(
-    { type: 'speak', text, block: talkBlockId, interrupt: true },
-    '*',
-  );
-  return true;
-}
-
 /** Flush whatever a block ended on, which has no closing punctuation to make it "complete". */
 function speakRemainder(text) {
   if (!talkOn || !speechReady || speechFrame?.contentWindow === undefined) return;
@@ -4159,9 +4109,6 @@ function applyView(view) {
   // the row survived on `statusLine` alone: a "Running: …" under an answer that had
   // already finished, which only a new turn painted over.
   turnEnded = !d.busy;
-  // A turn that has finished has no command still running, whatever the next `tool` frame is
-  // going to say — and the mode is about to read the end of the turn, which must not be cut
-  // short by a status that is already over.
   if (turnEnded) statusLine = '';
   // The *transition* is the trigger, not the state: `applyView` runs on every frame, and
   // `turnEnded` stays true between turns, so testing the state alone would re-read the same
@@ -4170,7 +4117,6 @@ function applyView(view) {
   if (talkOn && liveText !== '') {
     requestAnimationFrame(() => speakStreamingBlock(liveText));
   }
-  if (liveText === '') spokenStatus = '';   // a new block: the next status is a new thing to say
   if (turnEnded && !wasEnded) {
     // The turn is over: whatever the last block ended on has no closing punctuation to make it
     // look complete, and nothing else is coming to finish it.
@@ -4190,9 +4136,6 @@ function applyView(view) {
       talkBlock = '';
       talkBlockId += 1;
       lastLiveText = '';
-      // A turn that ends on a tool line rather than on words: switching the mode on for a status
-      // and never hearing the answer it belonged to, because nothing after it was text.
-      if (ended === '') requestAnimationFrame(() => speakStatus(statusLine));
     });
   }
 }
