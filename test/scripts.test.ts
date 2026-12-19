@@ -174,3 +174,49 @@ test("the restart window's verdict distinguishes the three outcomes", () => {
   assert.equal(none.status, 0, "no owner is not evidence of a failed restart");
   assert.match(none.log, /CANNOT SAY/, "and it does not claim to know");
 });
+
+/**
+ * The idle gate's allowlist of long-lived children.
+ *
+ * A permanent child the gate does not recognise keeps it shut until the deadline, and a deploy
+ * armed behind it never lands. The adapters earned their place in the list that way, and the
+ * Antigravity provider's `agy acp --stdio` session joined them for the same reason: pi-antigravity
+ * keeps one ACP child for the life of the bridge, between turns too. This runs the script's own
+ * classifier rather than matching its source, so the list can be reworded without breaking the
+ * test, and asserts on the other side that ordinary work is still work.
+ */
+test("the idle gate ignores long-lived adapters and provider sessions", () => {
+  const script = path.join(projectRoot, ".restart-when-idle.sh");
+  const lines = fs.readFileSync(script, "utf8").split("\n");
+  const start = lines.findIndex((line) => line.startsWith("is_long_lived_child()"));
+  assert.ok(start > 0, "is_long_lived_child must be findable by its definition");
+  const end = lines.findIndex((line, at) => at > start && line === "}");
+  assert.ok(end > start, "is_long_lived_child must end with a closing brace");
+  const fn = lines.slice(start, end + 1).join("\n");
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "long-lived-"));
+  try {
+    const probe = path.join(dir, "probe.sh");
+    fs.writeFileSync(
+      probe,
+      `${fn}\nfor c in "$@"; do if is_long_lived_child "$c"; then echo ignored; else echo busy; fi; done\n`,
+      { mode: 0o755 },
+    );
+    const cases: Array<[string, string]> = [
+      ["/root/.local/bin/agy acp --stdio ", "ignored"],
+      ["/usr/local/bin/node /workspace/deploy/pi-gchat-bridge/dist/web-host.js", "ignored"],
+      ["/usr/local/bin/node /workspace/deploy/pi-gchat-bridge/dist/chat-host.js", "ignored"],
+      ["/usr/bin/bash -c sleep 30", "busy"],
+      ["/root/.local/bin/agy --version ", "busy"],
+    ];
+    const out = execFileSync("bash", [probe, ...cases.map(([cmd]) => cmd)], {
+      encoding: "utf8",
+      timeout: 15_000,
+    })
+      .trim()
+      .split("\n");
+    assert.deepEqual(out, cases.map(([, expected]) => expected));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

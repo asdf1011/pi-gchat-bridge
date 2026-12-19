@@ -173,8 +173,27 @@ self_pids() {
   descendants_of "$$"
 }
 
-# Children worth waiting for: not the adapters (they are replaced *by* the restart),
-# and not this script's own call chain.
+# Long-lived children the gate must not wait for: the adapters (they are replaced *by*
+# the restart) and the model provider sessions the bridge keeps open between turns.
+# One list, because `--check` must classify them the same way `busy_children` does.
+is_long_lived_child() {
+  case "$1" in
+    # Adapters, one per surface. The chat adapter joined them when it was forked:
+    # without it the gate saw a permanent child and never found the bridge idle, so
+    # three restarts queued up and none of them fired.
+    *dist/web-host.js*) return 0 ;;
+    *dist/chat-host.js*) return 0 ;;
+    # The Google Antigravity provider (pi-antigravity) spawns `agy acp --stdio` and
+    # keeps the ACP session alive for the life of the bridge, between turns too. A
+    # permanent child nobody waited for is a gate that never opens.
+    *"agy acp --stdio"*) return 0 ;;
+  esac
+  return 1
+}
+
+# Children worth waiting for: not the long-lived ones above (they are replaced *by* the
+# restart, or belong to a provider whose session the restart ends anyway), and not this
+# script's own call chain.
 busy_children() {
   local bridge="$1" pid cmd self
   self=" $(self_pids | tr '\n' ' ') "
@@ -184,13 +203,7 @@ busy_children() {
     # is exactly the case this waits for, so a missing cmdline is not an error.
     cmd=$( { tr '\0' ' ' < "/proc/$pid/cmdline"; } 2>/dev/null )
     [ -z "$cmd" ] && continue
-    case "$cmd" in
-      # Long-lived adapters, one per surface. The chat adapter joined them when it was
-      # forked: without this line the gate saw a permanent child and never found the
-      # bridge idle, so three restarts queued up and none of them fired.
-      *dist/web-host.js*) continue ;;
-      *dist/chat-host.js*) continue ;;
-    esac
+    is_long_lived_child "$cmd" && continue
     echo "$pid $cmd"
   done
 }
@@ -217,9 +230,7 @@ if [ "$CHECK" = 1 ]; then
   for p in $(descendants_of "$BRIDGE"); do
     case "$self" in *" $p "*) continue ;; esac
     cmd=$( { tr '\0' ' ' < "/proc/$p/cmdline"; } 2>/dev/null )
-    case "$cmd" in
-      *dist/web-host[.]js*|*dist/chat-host[.]js*) echo "  $p ${cmd:0:60}" ;;
-    esac
+    if is_long_lived_child "$cmd"; then echo "  $p ${cmd:0:60}"; fi
   done
   echo "work in flight:"
   busy_children "$BRIDGE" | sed 's/^/  /' || true
