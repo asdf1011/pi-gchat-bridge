@@ -123,7 +123,27 @@ an attacker would like to have.
 
 ## Backends
 
-An app may declare an HTTP server, started on the first request and stopped after it is idle:
+An app may declare an HTTP server, started on the first request and stopped after it is idle.
+
+**A backend is disposable, like a CGI process: started when a request needs it, killed when it
+is not, started again on the next request.** That is the rule the rest of this section follows
+from, and it applies to every app served through the artifact origin — a test instance, a
+preview, a small tool:
+
+- **Killing one is always safe.** Nothing that matters may live only in the process — keep state
+  in files that outlive it. The only cost of a kill is the next cold start.
+- **Easy to start means the manager starts it**, on the first request. A backend that has to be
+  started by hand, or kept alive with `idleStopMs: 0`, is a zombie waiting to happen.
+- **The idle TTL is what stops it lingering**, and on a shared deployment it also bounds how long
+  the deploy idle gate waits — once the backend is idle. The gate counts every descendant of the
+  live bridge other than the long-lived adapters and provider sessions it recognises as work in
+  flight, so a live backend holds `npm run deploy` for its remaining TTL after the last lease is
+  released, plus the gate's quiet period. **The idle timer starts only when nothing holds a
+  lease**: a streaming response — an open preview conversation's SSE stream — holds one for as
+  long as the tab is open, so `idleStopMs` never fires and the gate keeps waiting until the tabs
+  close or the backend is killed. Keep the TTL finite and short — seconds for a preview, never
+  `0` — and do not add backends to the gate's long-lived-children list. A deploy that restarts
+  the live bridge kills the backend with it; the next request cold-starts it.
 
 ```json
 {
@@ -134,7 +154,7 @@ An app may declare an HTTP server, started on the first request and stopped afte
     "cwd": ".",
     "env": { "MODE": "preview" },
     "ready": { "line": "LISTENING", "timeoutMs": 120000 },
-    "idleStopMs": 300000
+    "idleStopMs": 30000
   }
 }
 ```
@@ -248,7 +268,12 @@ overrides make it a mounted test instance and nothing else:
 the app URL: the app manager only starts the proxy.
 
 The page is read at process start, so restart the scratch bridge after editing
-`src/web/page.html`. Nothing here writes the live store or live tree.
+`src/web/page.html` — killing it is the restart, and it is always safe. Run it detached (its
+own session, ideally under a small loop that restarts it if it exits) so that it is reparented
+away from the live bridge: the deploy idle gate counts descendants of the live bridge as work in
+flight, and a scratch bridge started inside that tree would hold the gate shut, while one in
+its own session never does. Under a loop it comes back by itself after a crash or a kill.
+Nothing here writes the live store or live tree.
 
 ### 3. Put an app backend in front of it
 
@@ -265,7 +290,8 @@ two-file app in the conversation's artifact directory bridges the gap:
   "server": {
     "cmd": ["node", "proxy.mjs"],
     "env": { "BRIDGE_WEB_PORT": "18182" },
-    "ready": { "line": "LISTENING", "timeoutMs": 10000 }
+    "ready": { "line": "LISTENING", "timeoutMs": 10000 },
+    "idleStopMs": 30000
   }
 }
 ```
@@ -295,10 +321,15 @@ nothing, since the TCP probe is enough on its own. `req.url` already carries
 `/apps/<conversation>/preview/...`, which the bridge strips using `BRIDGE_MOUNT_PREFIX`. Keep
 `server.log` in the app's `.gitignore`.
 
-Leave `idleStopMs` at its default five minutes (or a short bounded value); **do not set it to
-`0`**. The deploy idle gate counts every child of the bridge other than the web and chat hosts as
-work in flight, so an always-on proxy makes `npm run deploy` wait out its whole budget and refuse
-to swap. Let the proxy idle out before deploying; the next request cold-starts it.
+Give the proxy a **short, bounded** `idleStopMs` — 30 s is plenty, the five-minute default also
+works, it just makes an idle deploy wait longer — and **never `0`**, for the reasons in
+[Backends](#backends): the proxy is disposable, killing it is always safe, and its TTL is what
+keeps it out of the deploy idle gate's way once it is idle. A preview conversation page holds an
+SSE stream, and a stream is a lease, so the TTL does not start counting until every open preview
+tab has closed or navigated away; until then the gate keeps waiting. The proxy is a child of the
+live bridge, so a deploy that restarts the bridge kills it there and then; the next visit
+cold-starts it. The scratch bridge is in its own session (see above), so a deploy does not touch
+it, and killing it to pick up a page edit costs nothing the scratch store does not still have.
 
 Open the app root top-level on the artifact origin (not on `pi.hl.id.au`); the index offers
 **New chat**, or seed a conversation through `POST /apps/<conversation>/preview/api/conversations`.

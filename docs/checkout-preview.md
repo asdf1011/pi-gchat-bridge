@@ -34,7 +34,7 @@ Its `app.json` names the **absolute path to your checkout's built launcher**:
   "server": {
     "cmd": ["node", "/absolute/path/to/your/checkout/dist/scripts/checkout-preview.js"],
     "ready": { "line": "PREVIEW_READY", "timeoutMs": 30000 },
-    "idleStopMs": 300000
+    "idleStopMs": 30000
   }
 }
 ```
